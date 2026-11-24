@@ -1,6 +1,6 @@
 # Densha 99 — System Architecture & Module Contracts
 
-**Held by:** the Orchestrator (Fable 5.2). **Status:** v1, approved for Stage 0.
+**Held by:** the Orchestrator (Fable 5.2). **Status:** v1.1 (2026-11-24: amendments A1/A2 from the Stage 0 design gate, rulings R17..R20).
 **Changing it:** a coder proposes an amendment in its stage design; the orchestrator edits this file. A contract is never changed by writing code that disagrees with it.
 
 Where this file and `docs/direction.md` disagree about *look or feel*, direction wins. Where they disagree about *widths, clocks or units*, this file wins. Conflicts found between the older docs are settled in `docs/open-decisions.md` §5.
@@ -12,7 +12,7 @@ Where this file and `docs/direction.md` disagree about *look or feel*, direction
 1. **One clock.** Every flip-flop in the design is clocked by `clk_pix` (40 MHz). The 100 MHz oscillator feeds the MMCM and nothing else. No derived or gated clocks; slow things use clock-enable pulses.
 2. **One reset.** `rst` is synchronous, active-high, generated in `densha_top` from `CPU_RESETN` (2-FF synchronised, inverted) OR-ed with `not locked`.
 3. **`ieee.numeric_std` only.** Never `std_logic_unsigned` / `std_logic_arith`. Arithmetic ports are `unsigned` / `signed` with the exact widths below; `std_logic_vector` is for bit-bags (switches, LEDs, segments) and board pins.
-4. **No `/`, `mod`, `rem`** on signals or variables anywhere in `src/`. Constant-by-constant arithmetic in a package is fine. Multiplication by a signal is allowed only in the frame-setup and line-setup phases, never in the per-pixel path.
+4. **No `/`, `mod`, `rem`** on signals or variables anywhere in `src/`. Constant-by-constant arithmetic in a package is fine. Multiplication by a signal is allowed only in the frame-setup and line-setup phases, never in the per-pixel path. A **bit-serial** divide (shift, compare, subtract, one quotient bit per clock) is allowed in frame setup only (ruling R17); it is a subtractor and a shift register, not the `/` operator.
 5. **No latches, no inferred memories without a reset story.** Every `case` has `when others`; every combinational process assigns every output on every path.
 6. **No silent wrap.** Every subtraction on `unsigned` is guarded or saturating; every counter states its maximum next to its declaration.
 7. **Asynchronous inputs** (`SW`, `BTN*`, `CPU_RESETN`) pass through a 2-FF synchroniser before any logic.
@@ -146,7 +146,7 @@ type view_t is record                      -- everything a frame is drawn from
   time_late  : std_logic;                  -- clock has passed zero and is counting up
   score_bcd  : unsigned(23 downto 0);      -- 6 digits
   banner     : banner_t;
-  wipe       : unsigned(9 downto 0);       -- scanlines of game view revealed, 0..600
+  wipe       : unsigned(9 downto 0);       -- shutter opening, 0..600: rows 300-(wipe>>1) .. 299+(wipe>>1) show the game
   rank       : unsigned(2 downto 0);       -- 0 = A .. 4 = E, result screen
   fx_flash   : std_logic;                  -- red flash (collision)
   fx_shake   : std_logic;                  -- screen shake (collision)
@@ -196,9 +196,9 @@ Every entity also has `clk : in std_logic; rst : in std_logic;`.
 
 Three phases, and work may only happen in the phase that can afford it:
 
-1. **Frame setup** (once, after `setup`): anything that needs a search or a multiply per object. Sequential, multi-cycle.
-2. **Line setup** (after each `line_tick`, 256 cycles, prepares the *next* row): everything that depends on the row but not the column. Edges, depth, tie phase, which text row. Results are registered.
-3. **Pixel path** (every cycle): comparisons of `col` against registered values, small ROM lookups, a priority mux. Adds, compares, shifts and LUTs only. `RENDER_LATENCY` is a package constant, at most 4.
+1. **Frame setup** (once, after `setup`): anything that needs a divide or a multiply per object. Sequential, multi-cycle.
+2. **Line setup** (after each `line_tick`, prepares the *next* row): everything that depends on the row but not the column. Edges, depth, tie phase, which text line, the 50-cell text line buffer. Results are registered. Budget: **240 cycles** of the 256 in horizontal blanking, counted by the twin and asserted.
+3. **Pixel path** (every cycle): comparisons of `col` against registered values, small ROM lookups, a priority mux. Adds, compares, shifts and LUTs only. `RENDER_LATENCY` is a package constant, at most 4 (the approved Stage 0 design uses 3). The one accumulator allowed here is the platform's lateral-distance adder for the chevrons.
 
 ### `console_input`
 | Port | Dir | Type | Meaning |
@@ -279,12 +279,12 @@ Builds on the course `leddec16` from Lab 4 (which scans four digits of hex); thi
 
 Camera: on the track centreline at `pos_mm`, looking straight ahead. Horizon at screen row `HORIZON_Y = 240`, vanishing point at column `CX = 400`.
 
-For a screen row `y > 240`, let **`r = y − 240`** (1..260 inside the viewport). Then for a point on the ground:
+For a screen row `y > 240`, let **`r = y − 240`** (1..259 inside the viewport: rows 241..499). Then for a point on the ground:
 
-- **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. This is the only division in the picture and it is done offline: `ZLUT[r]`, a ROM of 260 words. With the defaults `FOCAL = 512 px`, `CAM_H = 2048 mm`, `ZLUT[r] = round(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 260`.
+- **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. For ground rows this division is done offline: `ZLUT[r]`, a ROM indexed by `r`. With the defaults `FOCAL = 512 px`, `CAM_H = 2048 mm`, `ZLUT[r] = round(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 260`.
 - **Lateral scale**: a point `w` mm off the centreline lands `(w × r) >> 11` pixels from `CX`. Linear in `r`, so every straight line along the track (rails, ballast edge, embankment edge, platform edge) is a straight line to the vanishing point, one multiply or one accumulator per line.
 
-So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> 11`. Finding that `r` for an object is a search down the monotonic ZLUT during frame setup, which is a division done by looking instead of dividing.
+So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> 11`. Finding that scale for an object is done once per object in frame setup by a bit-serial divide: `r_q = 2²⁴ / z`, which is `r` with four fractional bits, so every size and offset is `(dimension × r_q) >> 15` and objects grow smoothly instead of a row at a time. Only the object's foot snaps to a whole row (`r_q >> 4`). The divide needs `z > 2048 mm` for a 13-bit quotient; nearer objects are culled before it runs, and so are objects too far to be worth a pixel. An object's foot must land on the ground row whose `ZLUT` depth brackets it; a test pins the agreement between the divide and the ROM for every depth in range.
 
 Moving things:
 
@@ -292,7 +292,9 @@ Moving things:
 - **Catenary poles:** same idea at a larger power-of-two pitch, placed by frame setup.
 - **Raised surfaces** (the platform top): a plane at height `h` above the rails behaves like the ground seen from a camera `CAM_H − h` high. Choose `h` so that `CAM_H − h` is a power of two (platform at 1024 mm) and its depth is just `ZLUT[r] >> 1`.
 
-Two hazards the design draft must answer: ties near the horizon alias once one row spans more than half a tie pitch (below about `r = 32` with the defaults; the fix is to stop drawing them there), and an object's `r` moves in whole rows, which is coarse near the horizon.
+Two hazards, and their approved answers: ties near the horizon alias once one row spans more than half a tie pitch, so below `R_TIE_MIN = 32` the bed is drawn in one fixed blend colour and ties are not sampled; an object's whole-row `r` is coarse near the horizon, which is what the fractional `r_q` above is for.
+
+The route table holds **five platforms** (origin, a passed local, stop 1, a passed local, stop 2), each with a `stopping` flag, and the **whistle signs**. Only stopping platforms carry the chevron stop line. `pos_mm` is unsigned and a game starts at 0, so the origin's stop line is at 0 and nothing on the route sits behind it. One platform is drawn at a time: the first whose far end is still ahead.
 
 `FOCAL`, `CAM_H`, the gauge, pitches and object sizes are tunable for the look, provided `FOCAL × CAM_H` and every pitch stay powers of two.
 
