@@ -67,7 +67,7 @@ Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
 - 1 km/h = **301 815 UV**. 100 km/h = 30 181 513 UV (25 bits).
 - 1 km/h/s = **5 004 UV per frame** (table values are rounded individually, see below).
 - Speed limits are compared in UV against pre-multiplied constants (`45 × 301815`, `95 × 301815`). Speed is never converted to km/h to make a decision.
-- For display only: `speed_kmh = (vel × 14230) >> 32` (2³² ÷ 301 815 = 14 230.46; floor; error under 0.004 %).
+- For display only: `speed_kmh = (vel × 14231) >> 32` (2³² ÷ 301 815 = 14 230.46, rounded **up**, ruling R22). With this constant a train sitting exactly on a decision threshold `k × 301815` displays `k` for every `k` in 0..127, so the number the player reads agrees with the limit the game enforces; the price is that the display turns over at most 0.005 km/h early. The product is 40 bits.
 - Metres and centimetres for display come from reciprocal multiplies of `dist_mm` (÷1000, ÷10). The twin must prove each reciprocal exact over its whole input range by exhaustive test, and the same constant goes into VHDL.
 - The game clock is a phase accumulator: each frame `acc += 663168`; while `acc ≥ 4 000 000`, subtract it and tick one tenth. Exact, no divider. The clock digits are counted in BCD directly.
 - "8 Hz" blink is `frame_ctr(2)`: 7.54 Hz. "2 Hz" is `frame_ctr(4)`: 1.88 Hz.
@@ -281,14 +281,15 @@ Camera: on the track centreline at `pos_mm`, looking straight ahead. Horizon at 
 
 For a screen row `y > 240`, let **`r = y − 240`** (1..259 inside the viewport: rows 241..499). Then for a point on the ground:
 
-- **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. For ground rows this division is done offline: `ZLUT[r]`, a ROM indexed by `r`. With the defaults `FOCAL = 512 px`, `CAM_H = 2048 mm`, `ZLUT[r] = round(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 260`.
+- **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. For ground rows this division is done offline: `ZLUT[r]`, a ROM indexed by `r`. With `FOCAL × CAM_H = 2²⁰`, `ZLUT[r] = floor(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 259`. Floor, not round, so that the ROM and the object divide below agree on which row a depth belongs to.
 - **Lateral scale**: a point `w` mm off the centreline lands `(w × r) >> 11` pixels from `CX`. Linear in `r`, so every straight line along the track (rails, ballast edge, embankment edge, platform edge) is a straight line to the vanishing point, one multiply or one accumulator per line.
 
 So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> 11`. Finding that scale for an object is done once per object in frame setup by a bit-serial divide: `r_q = 2²⁴ / z`, which is `r` with four fractional bits, so every size and offset is `(dimension × r_q) >> 15` and objects grow smoothly instead of a row at a time. Only the object's foot snaps to a whole row (`r_q >> 4`). The divide needs `z > 2048 mm` for a 13-bit quotient; nearer objects are culled before it runs, and so are objects too far to be worth a pixel. An object's foot must land on the ground row whose `ZLUT` depth brackets it; a test pins the agreement between the divide and the ROM for every depth in range.
 
 Moving things:
 
-- **Sleepers:** a row shows a tie when a chosen bit of `ZLUT[r] + pos_mm` is set. Tie pitch is a power of two in mm (default 2¹¹ = 2.048 m), so "modulo" is a bit-select.
+- **Sleepers:** a row shows a tie when chosen bits of `ZLUT[r] + pos_mm` match. Tie pitch is a power of two in mm (2¹¹ = 2.048 m, tie 512 mm long), so "modulo" is a bit-select.
+- **Grass bands:** the embankment alternates two greens on a larger power-of-two pitch by the same bit-select. This is the main speed cue outside the track bed (ruling R21).
 - **Catenary poles:** same idea at a larger power-of-two pitch, placed by frame setup.
 - **Raised surfaces** (the platform top): a plane at height `h` above the rails behaves like the ground seen from a camera `CAM_H − h` high. Choose `h` so that `CAM_H − h` is a power of two (platform at 1024 mm) and its depth is just `ZLUT[r] >> 1`.
 
