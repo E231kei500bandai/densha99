@@ -40,3 +40,26 @@ def motion_frames(base=CRUISING, vel=VEL_85, n=4, step=1):
         for _ in range(step):
             pos_q = hw.add(pos_q, vel, 40, name="pos_q")
     return out
+
+
+# B3 = SW9..7 up; P0; EB pair down
+SW_P0_B3 = 0b0000_0011_1000_0000
+
+STATION_STOP = View(
+    mode=Mode.M_APPROACH,
+    frame_ctr=0x51,
+    pos_mm=C.ROUTE[2].stop_line - 8_000,     # 8 m short of the STEVENS stop line
+    leg=0,
+    speed_bcd=0x012,
+    dist_bcd=0x0008,
+    err_bcd=0x999,                            # 800 cm short saturates at 999
+    sw=SW_P0_B3,
+    p_notch=0,
+    b_notch=3,
+    aspect=Aspect.A_YELLOW,
+    limit_bcd=0x45,
+    time_bcd=0x2471,                          # 2:47.1
+    score_bcd=0x001250,
+    banner=Banner.BN_BRAKE_ZONE,
+    wipe=600,
+)

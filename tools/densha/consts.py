@@ -64,8 +64,8 @@ SHELF_BORDER_ROWS = 3           # cyan rule at the top of the shelf
 # ----------------------------------------------------------- §7 projection
 CX = 400
 HORIZON_Y = 240
-LOG2_FOCAL = 9                  # FOCAL = 512 px
-LOG2_CAM_H = 11                 # CAM_H = 2048 mm; lateral px = (w * r) >> 11
+LOG2_FOCAL = 10                 # FOCAL = 1024 px  (camera C, R24 working default)
+LOG2_CAM_H = 10                 # CAM_H = 1024 mm; lateral px = (w * r) >> 10
 # camera candidates for the look pass (R24): (LOG2_FOCAL, LOG2_CAM_H)
 CAMERAS = (("A", 9, 11), ("B", 9, 10), ("C", 10, 10))
 R_MAX = 259                     # last ground row: 240 + 259 = 499
@@ -81,7 +81,7 @@ Z_FAR = 174_762                 # floor(2^24 / (R_OBJ_MIN << RQ_FRAC))
 Z_BITS = 18                     # an object depth that reaches the divide fits 18 bits
 DIV_REM_BITS = 19               # divider partial remainder (< 2 * Z_FAR)
 
-PLATFORM_PLANE_SHIFT = 1        # platform top is a plane CAM_H >> 1 below the eye
+PLATFORM_PLANE_SHIFT = 1        # platform top is a plane CAM_H >> 1 below the eye (h = CAM_H / 2)
 
 # track (mm from the centreline)
 RAIL_HALF_GAUGE = 533           # 1067 mm gauge
@@ -107,9 +107,24 @@ BEAM_BOT = 6_000
 BEAM_TOP = 6_300
 HEIGHT_BITS = 13                # every height above is < 8192 mm
 
-# platform (drawn from Stage 0 M3)
-PLATFORM_EDGE = 1_600
-PLATFORM_YELLOW = 300
+# platform: right side, top at h = CAM_H / 2 (512 mm on camera C)
+PLATFORM_EDGE = 1_600           # lateral of the edge face
+PLATFORM_YELLOW = 300           # safety strip width on the top surface
+PLATFORM_BACK = 7_600           # lateral of the far side of the top surface
+CHEV_HALF = 300                 # chevron band: stop line depth +- 300 mm on the top surface
+CHEV_LOG2 = 9                   # chevron stripes 512 mm wide (bit 9 of lateral + |depth offset|)
+ACC_BITS = 30                   # chevron lateral accumulator, signed: (col - CX) * z_t
+
+# whistle sign: left side, a post and a board
+SIGN_LAT = 2_000
+SIGN_POST_HALF_W = 50
+SIGN_BOARD_HALF_W = 300
+SIGN_BOARD_BOT = 1_800
+SIGN_BOARD_TOP = 2_500
+
+# departure shutter (R18): opens from row 300 outwards
+WIPE_CENTRE = 300
+WIPE_EDGE_ROWS = 4
 
 SHAKE_DY = 4                    # rows; scene moves +-4 rows when fx_shake
 
@@ -148,3 +163,13 @@ COL_RAIL = 0xFFF
 COL_TIE = 0x743
 COL_TIE_FAR = 0x655             # the bed below R_TIE_MIN: 25 % tie, 75 % ballast
 COL_GANTRY = 0x334
+COL_PLATFORM = 0x999            # concrete top
+COL_WALL = 0x555                # platform front face
+COL_YELLOW = 0xFD0              # safety edge
+COL_CHEV_RED = 0xE22
+COL_CHEV_WHITE = 0xFFE            # distinct from the rails
+COL_SIGN_POST = 0x667
+COL_SIGN_BOARD = 0xEEF
+COL_SHUTTER = 0x113
+COL_GOLD = 0xFC2
+FLASH_MASK = 0xF00              # fx_flash forces red full on alternate 4-frame phases

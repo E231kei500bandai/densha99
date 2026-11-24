@@ -57,7 +57,7 @@ def test_camera_candidates_derive_their_own_bounds():
     assert b.fh == 1 << 19 and b.z_min == 1025 and b.z_far == (1 << 23) // 96
     c = tables.CAMERAS["C"]
     assert c.fh == 1 << 20 and c.log2_cam_h == 10 and c.zlut == tables.DEFAULT.zlut
-    assert tables.CAMERAS["A"] == tables.DEFAULT
+    assert tables.CAMERAS["C"] == tables.DEFAULT     # R24 working default
     for p in tables.CAMERAS.values():
         assert p.z_far < (1 << C.Z_BITS) and 2 * p.z_far < (1 << C.DIV_REM_BITS)
 

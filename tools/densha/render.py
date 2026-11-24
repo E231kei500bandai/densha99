@@ -2,33 +2,41 @@
 
 Written in the three phases the VHDL will have:
 
-  frame_setup(view)    once per frame, sequential: the divider and the
-                       per-object multiplies. Returns FrameRegs.
+  frame_setup(view)    once per frame, sequential: platform and sign lookup,
+                       the bit-serial divider and the per-object multiplies.
+                       Returns FrameRegs.
   line_setup(y, fr)    once per row, in horizontal blanking: everything that
                        depends on the row and not the column. Returns LineRegs.
   pixel_row(lr, fr)    every column: compares against registered values,
-                       small ROM lookups, a priority mux. Vectorised over the
-                       800 columns with numpy; each array stands for one
-                       per-pixel wire and is width-checked as that wire.
+                       small ROM lookups, one accumulator (chevrons), a
+                       priority mux. Vectorised over the 800 columns with
+                       numpy; each array stands for one per-pixel wire or
+                       register and is width-checked as that wire.
 
-Integers only, every intermediate value width-checked (hw.py). Both phases
-count the cycles the VHDL would spend, and the counts are asserted against
-the budgets in consts.py.
+Integers only, every intermediate value width-checked (hw.py). Both setup
+phases count the cycles the VHDL would spend, and the counts are asserted
+against the budgets in consts.py.
 """
 import numpy as np
 
 from . import consts as C
 from . import hw
 from . import tables
+from .view import Mode
 
 BAND_VISOR = 0
 BAND_SKY = 1
 BAND_GROUND = 2
 BAND_SHELF = 3
 
+SHUT_OPEN = 0           # the row shows the game
+SHUT_EDGE = 1           # gold leading edge
+SHUT_CLOSED = 2         # shutter colour
+
 ROW_BITS = 13           # signed screen-row values for object extents (-4096..4095)
 COL_BITS = 11           # unsigned column offsets from CX (0..2047)
-RQ_SHIFT_BASE = C.RQ_FRAC
+COL_SAT = (1 << COL_BITS) - 1
+DEPTH_BITS = 25         # signed depths relative to the camera, +-16.7 km
 
 
 class Regs(object):
@@ -41,6 +49,12 @@ class Regs(object):
         return "Regs({})".format(self.__dict__)
 
 
+def _sat_col(v):
+    """Column offsets past the screen saturate: the comparator only needs 'off
+    screen', and a saturating register keeps the width honest."""
+    return COL_SAT if v > COL_SAT else hw.u(v, COL_BITS, "col")
+
+
 # ----------------------------------------------------------------- divider
 def rq_of_depth(z, p):
     """r_q = 2^(log2_fh + RQ_FRAC) / z by bit-serial restoring division
@@ -48,7 +62,8 @@ def rq_of_depth(z, p):
 
     The numerator is a power of two: the partial remainder starts as its top
     bits, 2^(log2_fh + RQ_FRAC - RQ_BITS), which is below z because
-    z >= z_min, and every numerator bit shifted in after that is 0. Depths outside [z_min, z_far] must be culled before this runs.
+    z >= z_min, and every numerator bit shifted in after that is 0.
+    Depths outside [z_min, z_far] must be culled before this runs.
     Returns (r_q, cycles)."""
     if z < p.z_min or z > p.z_far:
         raise hw.WidthError("depth {} outside divider range {}..{}".format(z, p.z_min, p.z_far))
@@ -66,6 +81,11 @@ def rq_of_depth(z, p):
     return q, C.RQ_BITS
 
 
+def _obj_lateral(w, rq, p):
+    """Column offset of lateral w mm at object scale r_q (one multiply)."""
+    return _sat_col(hw.mul(w, rq, 26, name="obj.lat*") >> (p.log2_cam_h + C.RQ_FRAC))
+
+
 def _row_at_height(h, rq, p):
     """Screen row of a point h mm above the rails at scale r_q:
     HORIZON + ((CAM_H - h) * r_q) >> (log2_cam_h + RQ_FRAC). Arithmetic shift
@@ -73,37 +93,114 @@ def _row_at_height(h, rq, p):
     cam_h = 1 << p.log2_cam_h
     dh = hw.s(cam_h - h, 15, "dh")
     prod = hw.mul(dh, rq, 29, signed=True, name="h*rq")
-    return hw.add(C.HORIZON_Y, prod >> (p.log2_cam_h + RQ_SHIFT_BASE), ROW_BITS,
+    return hw.add(C.HORIZON_Y, prod >> (p.log2_cam_h + C.RQ_FRAC), ROW_BITS,
                   signed=True, name="row")
+
+
+def _post(lat, half_w, rq, p):
+    """(inner, outer) column offsets of an upright post; never thinner than 1 px.
+    Width is its own multiply so it never grows as the post recedes."""
+    outer = _obj_lateral(lat + half_w, rq, p)
+    width = hw.mul(2 * half_w, rq, 26, name="post.w*") >> (p.log2_cam_h + C.RQ_FRAC)
+    if width == 0:
+        width = 1
+    inner = outer - width if outer >= width else 0
+    return hw.u(inner, COL_BITS, "post.inner"), outer
 
 
 def gantry_slot(z, p):
     """Everything frame setup registers for one gantry at depth z.
-    Five multiplies after the divide."""
+    Five multiplies after the divide. foot_r (the right post's foot) is moved up
+    onto the platform by frame_setup when a platform spans this depth."""
     rq, cyc = rq_of_depth(z, p)
-    sh = p.log2_cam_h + RQ_SHIFT_BASE
-    outer = hw.mul(C.GANTRY_LAT + C.GANTRY_HALF_W, rq, 26, name="g.outer*") >> sh
-    width = hw.mul(2 * C.GANTRY_HALF_W, rq, 26, name="g.width*") >> sh
-    if width == 0:
-        width = 1                                   # a post is never thinner than 1 px
-    outer = hw.u(outer, COL_BITS, "g.outer")
-    inner = hw.u(outer - width if outer >= width else 0, COL_BITS, "g.inner")
+    inner, outer = _post(C.GANTRY_LAT, C.GANTRY_HALF_W, rq, p)
     foot = hw.u(C.HORIZON_Y + (rq >> C.RQ_FRAC), 10, "g.foot")
     top = _row_at_height(C.GANTRY_H, rq, p)
     btop = _row_at_height(C.BEAM_TOP, rq, p)
     bbot = _row_at_height(C.BEAM_BOT, rq, p)
-    return Regs(valid=True, z=z, rq=rq, outer=outer, inner=inner, foot=foot, top=top,
-                btop=btop, bbot=bbot, cycles=cyc + 5)
+    return Regs(valid=True, z=z, rq=rq, outer=outer, inner=inner, foot=foot, foot_r=foot,
+                top=top, btop=btop, bbot=bbot, cycles=cyc + 5)
 
 
-_EMPTY_SLOT = Regs(valid=False, z=0, rq=0, outer=0, inner=0, foot=0, top=0, btop=0, bbot=0)
+def sign_slot(z, p):
+    """A whistle sign at depth z: one post and one board, left side only."""
+    rq, cyc = rq_of_depth(z, p)
+    inner, outer = _post(C.SIGN_LAT, C.SIGN_POST_HALF_W, rq, p)
+    b_in, b_out = _post(C.SIGN_LAT, C.SIGN_BOARD_HALF_W, rq, p)
+    foot = hw.u(C.HORIZON_Y + (rq >> C.RQ_FRAC), 10, "s.foot")
+    btop = _row_at_height(C.SIGN_BOARD_TOP, rq, p)
+    bbot = _row_at_height(C.SIGN_BOARD_BOT, rq, p)
+    return Regs(valid=True, z=z, rq=rq, inner=inner, outer=outer, b_in=b_in, b_out=b_out,
+                foot=foot, btop=btop, bbot=bbot, cycles=cyc + 6)
+
+
+_EMPTY_GANTRY = Regs(valid=False, z=0, rq=0, outer=0, inner=0, foot=0, foot_r=0, top=0,
+                     btop=0, bbot=0)
+_EMPTY_SIGN = Regs(valid=False, z=0, rq=0, inner=0, outer=0, b_in=0, b_out=0, foot=0,
+                   btop=0, bbot=0)
 
 
 # ------------------------------------------------------------- frame setup
+def _platform(pos, p):
+    """The one platform drawn: the first in ROUTE whose far end is still ahead
+    (a sequential walk, one compare per entry). Its depths, and the wall's two
+    end columns from the divider. Returns (regs, cycles)."""
+    cycles = 0
+    for i, pf in enumerate(C.ROUTE):
+        cycles += 1
+        if pf.end > pos:
+            break
+    else:
+        return Regs(valid=False, index=-1, stopping=0, z_a=0, z_b=0, z_s=0,
+                    wall=False, xa=0, xb=0), cycles
+
+    z_a = hw.sub(pf.start, pos, DEPTH_BITS, signed=True, name="pf.z_a")
+    z_b = hw.sub(pf.end, pos, DEPTH_BITS, signed=True, name="pf.z_b")
+    z_s = hw.sub(pf.stop_line, pos, DEPTH_BITS, signed=True, name="pf.z_s")
+    cycles += 3
+
+    # wall depth clip as two columns: the wall is drawn for depths in
+    # [max(z_a, z_min), min(z_b, z_far)]; nearer than z_min it is off-screen
+    # anyway, farther than z_far it is culled like any object.
+    wall = z_a <= p.z_far and z_b >= p.z_min
+    xa = xb = 0
+    if wall:
+        if z_a < p.z_min:
+            xa = COL_SAT
+        else:
+            rq, c = rq_of_depth(z_a, p)
+            xa = _obj_lateral(C.PLATFORM_EDGE, rq, p)
+            cycles += c + 1
+        rq, c = rq_of_depth(z_b if z_b <= p.z_far else p.z_far, p)
+        xb = _obj_lateral(C.PLATFORM_EDGE, rq, p)
+        cycles += c + 1
+    return Regs(valid=True, index=i, stopping=pf.stopping, z_a=z_a, z_b=z_b, z_s=z_s,
+                wall=wall, xa=xa, xb=xb), cycles
+
+
+def _sign(pos, p):
+    """The next whistle sign at depth >= z_min, if it is within z_far."""
+    cycles = 0
+    for w in C.WHISTLE:
+        cycles += 1
+        z = hw.sub(w, pos, DEPTH_BITS, signed=True, name="sign.z")
+        if z >= p.z_min:
+            if z <= p.z_far:
+                s = sign_slot(z, p)
+                return s, cycles + s.cycles
+            break
+    return _EMPTY_SIGN, cycles
+
+
 def frame_setup(view, p=tables.DEFAULT):
     """Once per frame, on `setup`. Sequential; returns FrameRegs with .cycles."""
     cycles = 1                                              # latch the view
     pos = view.pos_mm
+
+    pf, c = _platform(pos, p)
+    cycles += c
+    sign, c = _sign(pos, p)
+    cycles += c
 
     # first gantry at depth >= z_min: g = (((pos + z_min - 1) >> pitch) + 1) << pitch
     sh = C.GANTRY_PITCH_LOG2
@@ -117,8 +214,14 @@ def frame_setup(view, p=tables.DEFAULT):
         if z <= p.z_far:
             slot = gantry_slot(z, p)
             cycles += slot.cycles
+            if pf.valid and pf.z_a <= z <= pf.z_b:
+                # the right post stands on the platform top: same depth, plane
+                # CAM_H >> 1 below the eye, so its foot row is r >> 1
+                slot.foot_r = hw.u(C.HORIZON_Y + (slot.rq >> (C.RQ_FRAC + C.PLATFORM_PLANE_SHIFT)),
+                                   10, "g.foot_r")
+            cycles += 1
         else:
-            slot = _EMPTY_SLOT
+            slot = _EMPTY_GANTRY
             cycles += 1
         gantries.append(slot)
         z = hw.add(z, pitch, 26, name="g.z")
@@ -126,9 +229,17 @@ def frame_setup(view, p=tables.DEFAULT):
     dy = 0
     if view.fx_shake:
         dy = C.SHAKE_DY if view.frame_ctr & 1 else -C.SHAKE_DY
+    flash = bool(view.fx_flash and (view.frame_ctr >> 2) & 1)
+
+    # departure shutter (R18): rows lo..hi-1 show the game
+    half = view.wipe >> 1
+    lo = hw.sub(C.WIPE_CENTRE, half, 11, signed=True, name="wipe.lo")
+    hi = hw.add(C.WIPE_CENTRE, half, 11, signed=True, name="wipe.hi")
+    shutter = view.mode != Mode.M_CALIB
     cycles += 1
 
-    return Regs(view=view, pos=pos, gantries=gantries, dy=dy, cycles=cycles)
+    return Regs(view=view, pos=pos, pf=pf, sign=sign, gantries=gantries, dy=dy, flash=flash,
+                wipe_lo=lo, wipe_hi=hi, shutter=shutter, cycles=cycles)
 
 
 # -------------------------------------------------------------- line setup
@@ -140,14 +251,26 @@ def _sky_colour(ys):
     return col
 
 
+def _shutter_state(y, fr):
+    if not fr.shutter:
+        return SHUT_OPEN
+    lo, hi = fr.wipe_lo, fr.wipe_hi
+    if lo <= y < hi:
+        return SHUT_OPEN
+    if lo - C.WIPE_EDGE_ROWS <= y < lo or hi <= y < hi + C.WIPE_EDGE_ROWS:
+        return SHUT_EDGE
+    return SHUT_CLOSED
+
+
 def line_setup(y, fr, p=tables.DEFAULT):
     """Registers for row y, computed in the blanking before it. Returns LineRegs
     with .cycles."""
-    cycles = 1                                              # band decode, shake clamp
+    cycles = 2                                              # band decode; shutter compares
+    shut = _shutter_state(y, fr)
     if y <= C.VISOR_BOT:
-        return Regs(band=BAND_VISOR, y=y, ys=y, cycles=cycles)
+        return Regs(band=BAND_VISOR, y=y, ys=y, shut=shut, cycles=cycles)
     if y >= C.SHELF_TOP:
-        return Regs(band=BAND_SHELF, y=y, ys=y, cycles=cycles)
+        return Regs(band=BAND_SHELF, y=y, ys=y, shut=shut, cycles=cycles)
 
     # the scene row this screen row shows; during a shake the rows the scene moved
     # away from repeat the last scene row (C3)
@@ -157,27 +280,34 @@ def line_setup(y, fr, p=tables.DEFAULT):
     if ys > C.VIEW_BOT:
         ys = C.VIEW_BOT
 
-    # gantry row bands: one compare pair per slot, all slots in parallel
-    post_on = []
+    # object row bands: one compare set per slot, all slots in parallel
+    post_l = []
+    post_r = []
     beam_on = []
     for g in fr.gantries:
-        post_on.append(g.valid and g.top <= ys <= g.foot)
+        post_l.append(g.valid and g.top <= ys <= g.foot)
+        post_r.append(g.valid and g.top <= ys <= g.foot_r)
         beam_on.append(g.valid and g.btop <= ys <= g.bbot)
+    s = fr.sign
+    sign_post = s.valid and s.bbot <= ys <= s.foot
+    sign_board = s.valid and s.btop <= ys <= s.bbot
     cycles += 1
+    objs = dict(post_l=post_l, post_r=post_r, beam_on=beam_on, sign_post=sign_post,
+                sign_board=sign_board)
 
     if ys <= C.HORIZON_Y:
         hup = hw.u(C.HORIZON_Y - ys, 8, "hup")
         cycles += 1
-        return Regs(band=BAND_SKY, y=y, ys=ys, hup=hup, sky=_sky_colour(ys),
-                    post_on=post_on, beam_on=beam_on, cycles=cycles)
+        return Regs(band=BAND_SKY, y=y, ys=ys, shut=shut, hup=hup, sky=_sky_colour(ys),
+                    top_on=False, wall_on=False, chev_on=False, cycles=cycles, **objs)
 
     r = hw.u(ys - C.HORIZON_Y, 9, "r")
     z = hw.rom(p.zlut, r, "ZLUT")
     cycles += 1
     sh = p.log2_cam_h
 
-    def lateral(w):
-        return hw.u(hw.mul(w, r, 21, name="lat*") >> sh, COL_BITS, "lat")
+    def lateral(w, shift=sh):
+        return _sat_col(hw.mul(w, r, 22, name="lat*") >> shift)
 
     rail_in = lateral(C.RAIL_HALF_GAUGE - C.RAIL_HEAD_HALF)
     rail_out = lateral(C.RAIL_HALF_GAUGE + C.RAIL_HEAD_HALF)
@@ -200,36 +330,54 @@ def line_setup(y, fr, p=tables.DEFAULT):
         grass = C.COL_EMBANKMENT
     cycles += 1
 
-    return Regs(band=BAND_GROUND, y=y, ys=ys, r=r, z=z, rail_in=rail_in, rail_out=rail_out,
-                tie_off=tie_off, bal_off=bal_off, tie_on=tie_on, far_bed=far_bed, grass=grass,
-                post_on=post_on, beam_on=beam_on, cycles=cycles)
+    # platform: the top is the ground seen from CAM_H >> 1, so its depth in this
+    # row is ZLUT[r] >> 1 and its laterals are (w * r) >> (log2_cam_h - 1). The
+    # wall in this row spans exactly the columns between the edge's ground line
+    # (one shift more) and its top line, clipped by the frame's end columns.
+    pf = fr.pf
+    top_on = wall_on = chev_on = False
+    edge_g = edge_t = yel = back = 0
+    zt = dz = 0
+    if pf.valid:
+        zt = z >> C.PLATFORM_PLANE_SHIFT
+        top_on = pf.z_a <= zt <= pf.z_b
+        prod = hw.mul(C.PLATFORM_EDGE, r, 22, name="pf.edge*")
+        edge_t = _sat_col(prod >> (sh - C.PLATFORM_PLANE_SHIFT))
+        edge_g = _sat_col(prod >> sh)
+        yel = lateral(C.PLATFORM_EDGE + C.PLATFORM_YELLOW, sh - C.PLATFORM_PLANE_SHIFT)
+        back = lateral(C.PLATFORM_BACK, sh - C.PLATFORM_PLANE_SHIFT)
+        wall_on = pf.wall and edge_t > edge_g
+        if top_on and pf.stopping:
+            dz = hw.sub(zt, pf.z_s, DEPTH_BITS, signed=True, name="chev.dz")
+            if dz < 0:
+                dz = -dz
+            chev_on = dz <= C.CHEV_HALF
+        cycles += 4                                         # depth compare, 3 multiplies
+        if chev_on:
+            cycles += 1                                     # accumulator start value
+
+    return Regs(band=BAND_GROUND, y=y, ys=ys, shut=shut, r=r, z=z, rail_in=rail_in,
+                rail_out=rail_out, tie_off=tie_off, bal_off=bal_off, tie_on=tie_on,
+                far_bed=far_bed, grass=grass, top_on=top_on, wall_on=wall_on, chev_on=chev_on,
+                edge_g=edge_g, edge_t=edge_t, yel=yel, back=back, zt=zt, dz=dz,
+                cycles=cycles, **objs)
 
 
 # ------------------------------------------------------------ pixel stage
-COLS = np.arange(C.H_ACTIVE, dtype=np.int32)
+COLS = np.arange(C.H_ACTIVE, dtype=np.int64)
 # |col - CX|: in VHDL a subtract and a mux on the col counter
 K = hw.check_array(np.where(COLS >= C.CX, COLS - C.CX, C.CX - COLS), COL_BITS, name="k")
+LEFT = COLS < C.CX
+RIGHT = ~LEFT
 HILL_IDX = COLS >> C.HILL_COL_SHIFT
 
 
-def pixel_row(lr, fr, p=tables.DEFAULT):
-    """One row of 12-bit pixels from the registered line values."""
-    if lr.band == BAND_VISOR:
-        out = np.full(C.H_ACTIVE, C.COL_VISOR, dtype=np.int32)
-        if lr.y > C.VISOR_BOT - C.VISOR_BORDER_ROWS:
-            out[:] = C.COL_CYAN
-        return out
-    if lr.band == BAND_SHELF:
-        out = np.full(C.H_ACTIVE, C.COL_SHELF, dtype=np.int32)
-        if lr.y < C.SHELF_TOP + C.SHELF_BORDER_ROWS:
-            out[:] = C.COL_CYAN
-        return out
-
+def _scene(lr, fr, p):
     if lr.band == BAND_SKY:
-        hill = np.asarray(p.hill, dtype=np.int32)[HILL_IDX]          # HILL ROM, col >> 2
+        hill = np.asarray(p.hill, dtype=np.int64)[HILL_IDX]          # HILL ROM, col >> 2
         out = np.where(lr.hup < hill, C.COL_HILL, lr.sky)
     else:
-        out = np.full(C.H_ACTIVE, lr.grass, dtype=np.int32)
+        out = np.full(C.H_ACTIVE, lr.grass, dtype=np.int64)
         out = np.where(K < lr.bal_off, C.COL_BALLAST, out)
         bed = K < lr.tie_off
         if lr.far_bed:
@@ -238,14 +386,64 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
             out = np.where(bed, C.COL_TIE, out)
         out = np.where((K >= lr.rail_in) & (K < lr.rail_out), C.COL_RAIL, out)
 
+        pf = fr.pf
+        if lr.wall_on:
+            wall = RIGHT & (K >= lr.edge_g) & (K < lr.edge_t) & (K >= pf.xb) & (K <= pf.xa)
+            out = np.where(wall, C.COL_WALL, out)
+        if lr.top_on:
+            top = RIGHT & (K >= lr.edge_t) & (K < lr.back)
+            out = np.where(top, C.COL_PLATFORM, out)
+            out = np.where(top & (K < lr.yel), C.COL_YELLOW, out)
+            if lr.chev_on:
+                # Stands for the chevron accumulator: a signed ACC_BITS register
+                # loaded with (0 - CX) * z_t by line setup and incremented by z_t
+                # every column (C10). acc >> log2_focal is lateral mm on the
+                # platform plane; adding |z_t - z_s| bends the stripes into a V.
+                acc = hw.check_array((COLS - C.CX) * lr.zt, C.ACC_BITS, signed=True,
+                                     name="chev.acc")
+                stripe = ((acc >> (p.log2_fh - p.log2_cam_h)) + lr.dz) >> C.CHEV_LOG2
+                chev = top & (K >= lr.yel)
+                out = np.where(chev & ((stripe & 1) == 1), C.COL_CHEV_RED, out)
+                out = np.where(chev & ((stripe & 1) == 0), C.COL_CHEV_WHITE, out)
+
+    # whistle sign, left side
+    s = fr.sign
+    if lr.sign_board:
+        out = np.where(LEFT & (K >= s.b_in) & (K < s.b_out), C.COL_SIGN_BOARD, out)
+    if lr.sign_post:
+        out = np.where(LEFT & (K >= s.inner) & (K < s.outer), C.COL_SIGN_POST, out)
+
     # gantries over everything in the scene
     gantry = np.zeros(C.H_ACTIVE, dtype=bool)
-    for g, post, beam in zip(fr.gantries, lr.post_on, lr.beam_on):
-        if post:
-            gantry |= (K >= g.inner) & (K < g.outer)
+    for g, pl, pr, beam in zip(fr.gantries, lr.post_l, lr.post_r, lr.beam_on):
+        posts = (K >= g.inner) & (K < g.outer)
+        if pl:
+            gantry |= LEFT & posts
+        if pr:
+            gantry |= RIGHT & posts
         if beam:
             gantry |= K < g.outer
-    out = np.where(gantry, C.COL_GANTRY, out)
+    return np.where(gantry, C.COL_GANTRY, out)
+
+
+def pixel_row(lr, fr, p=tables.DEFAULT):
+    """One row of 12-bit pixels from the registered line values."""
+    if lr.shut == SHUT_CLOSED:
+        out = np.full(C.H_ACTIVE, C.COL_SHUTTER, dtype=np.int64)
+    elif lr.shut == SHUT_EDGE:
+        out = np.full(C.H_ACTIVE, C.COL_GOLD, dtype=np.int64)
+    elif lr.band == BAND_VISOR:
+        out = np.full(C.H_ACTIVE, C.COL_VISOR, dtype=np.int64)
+        if lr.y > C.VISOR_BOT - C.VISOR_BORDER_ROWS:
+            out[:] = C.COL_CYAN
+    elif lr.band == BAND_SHELF:
+        out = np.full(C.H_ACTIVE, C.COL_SHELF, dtype=np.int64)
+        if lr.y < C.SHELF_TOP + C.SHELF_BORDER_ROWS:
+            out[:] = C.COL_CYAN
+    else:
+        out = _scene(lr, fr, p)
+    if fr.flash:
+        out = out | C.FLASH_MASK
     return hw.check_array(out, 12, name="rgb")
 
 
