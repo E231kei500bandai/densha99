@@ -282,22 +282,22 @@ Camera: on the track centreline at `pos_mm`, looking straight ahead. Horizon at 
 For a screen row `y > 240`, let **`r = y − 240`** (1..259 inside the viewport: rows 241..499). Then for a point on the ground:
 
 - **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. For ground rows this division is done offline: `ZLUT[r]`, a ROM indexed by `r`. With `FOCAL × CAM_H = 2²⁰`, `ZLUT[r] = floor(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 259`. Floor, not round, so that the ROM and the object divide below agree on which row a depth belongs to.
-- **Lateral scale**: a point `w` mm off the centreline lands `(w × r) >> 11` pixels from `CX`. Linear in `r`, so every straight line along the track (rails, ballast edge, embankment edge, platform edge) is a straight line to the vanishing point, one multiply or one accumulator per line.
+- **Lateral scale**: a point `w` mm off the centreline lands `(w × r) >> log2(CAM_H)` pixels from `CX` (`>> 10` for the working camera). Linear in `r`, so every straight line along the track (rails, ballast edge, embankment edge, platform edge) is a straight line to the vanishing point, one multiply or one accumulator per line.
 
-So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> 11`. Finding that scale for an object is done once per object in frame setup by a bit-serial divide: `r_q = 2²⁴ / z`, which is `r` with four fractional bits, so every size and offset is `(dimension × r_q) >> 15` and objects grow smoothly instead of a row at a time. Only the object's foot snaps to a whole row (`r_q >> 4`). The divide needs `z > 2048 mm` for a 13-bit quotient; nearer objects are culled before it runs, and so are objects too far to be worth a pixel. An object's foot must land on the ground row whose `ZLUT` depth brackets it; a test pins the agreement between the divide and the ROM for every depth in range.
+So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> log2(CAM_H)`. Finding that scale for an object is done once per object in frame setup by a bit-serial divide: `r_q = 2²⁴ / z`, which is `r` with four fractional bits, so every size and offset is `(dimension × r_q) >> (log2(CAM_H) + 4)` and objects grow smoothly instead of a row at a time. Only the object's foot snaps to a whole row (`r_q >> 4`). The divide needs `z > 2048 mm` for a 13-bit quotient; nearer objects are culled before it runs, and so are objects too far to be worth a pixel. An object's foot must land on the ground row whose `ZLUT` depth brackets it; a test pins the agreement between the divide and the ROM for every depth in range.
 
 Moving things:
 
 - **Sleepers:** a row shows a tie when chosen bits of `ZLUT[r] + pos_mm` match. Tie pitch is a power of two in mm (2¹¹ = 2.048 m, tie 512 mm long), so "modulo" is a bit-select.
 - **Grass bands:** the embankment alternates two greens on a larger power-of-two pitch by the same bit-select. This is the main speed cue outside the track bed (ruling R21).
 - **Catenary poles:** same idea at a larger power-of-two pitch, placed by frame setup.
-- **Raised surfaces** (the platform top): a plane at height `h` above the rails behaves like the ground seen from a camera `CAM_H − h` high. Choose `h` so that `CAM_H − h` is a power of two (platform at 1024 mm) and its depth is just `ZLUT[r] >> 1`.
+- **Raised surfaces** (the platform top): a plane at height `h` above the rails behaves like the ground seen from a camera `CAM_H − h` high. Choose `h` so that `CAM_H − h` is a power of two (platform at half the camera height) and its depth is just `ZLUT[r] >> 1`.
 
 Two hazards, and their approved answers: ties near the horizon alias once one row spans more than half a tie pitch, so below `R_TIE_MIN = 32` the bed is drawn in one fixed blend colour and ties are not sampled; an object's whole-row `r` is coarse near the horizon, which is what the fractional `r_q` above is for.
 
 The route table holds **five platforms** (origin, a passed local, stop 1, a passed local, stop 2), each with a `stopping` flag, and the **whistle signs**. Only stopping platforms carry the chevron stop line. `pos_mm` is unsigned and a game starts at 0, so the origin's stop line is at 0 and nothing on the route sits behind it. One platform is drawn at a time: the first whose far end is still ahead.
 
-`FOCAL`, `CAM_H`, the gauge, pitches and object sizes are tunable for the look, provided `FOCAL × CAM_H` and every pitch stay powers of two.
+`FOCAL`, `CAM_H`, the gauge, pitches and object sizes are tunable for the look, provided `FOCAL × CAM_H` and every pitch stay powers of two. **Working camera (ruling R24): `FOCAL = 1024`, `CAM_H = 1024`, platform top at 512 mm.** The camera is a `consts.py` choice and every render test runs under all three candidate cameras, so changing it is a one-line edit.
 
 ---
 
