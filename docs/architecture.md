@@ -297,6 +297,8 @@ Two hazards, and their approved answers: ties near the horizon alias once one ro
 
 The route table holds **five platforms** (origin, a passed local, stop 1, a passed local, stop 2), each with a `stopping` flag, and the **whistle signs**. Only stopping platforms carry the chevron stop line. `pos_mm` is unsigned and a game starts at 0, so the origin's stop line is at 0 and nothing on the route sits behind it. One platform is drawn at a time: the first whose far end is still ahead.
 
+**The stop sight (ruling R25).** The stop line itself is at depth 0 when the train is on it, which is under the camera and can never be seen. So the thing the driver aims at is painted `STOP_SIGHT_Z = 6000 mm` beyond the stop line: a **stop bar** across the track bed (ground plane; red on the ballast, white between the rails, 300 mm deep, drawn with comparators against edges line setup already has) and the platform chevrons at the same depth. The HUD draws a fixed **sight**: two pairs of gold marks flanking the track bed at the rows where the bar's edges sit when the error is ±300 mm. The bar wholly inside the sight is a PERFECT stop; a metre of error is about 30 rows. The sight rows are computed offline from `STOP_SIGHT_Z` and the camera and live in `consts.py`. The sight is drawn in `M_APPROACH` and `M_SCORE`; the bar and chevrons exist only at stopping platforms.
+
 `FOCAL`, `CAM_H`, the gauge, pitches and object sizes are tunable for the look, provided `FOCAL × CAM_H` and every pitch stay powers of two. **Working camera (ruling R24): `FOCAL = 1024`, `CAM_H = 1024`, platform top at 512 mm.** The camera is a `consts.py` choice and every render test runs under all three candidate cameras, so changing it is a one-line edit.
 
 ---
