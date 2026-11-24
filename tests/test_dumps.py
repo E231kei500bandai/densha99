@@ -22,7 +22,19 @@ def test_committed_dump_matches_a_fresh_render(name):
     path = os.path.join(SHOT_DIR, name + ".rgb12")
     with open(path) as f:
         want = f.read()
-    assert want == densha_sim.rgb12_text(render.render(SHOTS[name]))
+    got = densha_sim.rgb12_text(render.render(SHOTS[name]))
+    # never assert == on the texts: pytest's difflib explanation over 480 000
+    # lines runs for hours (roadmap Stage 1 carry-in 9)
+    same = want == got
+    if not same:
+        w, g = want.split("\n"), got.split("\n")
+        bad = [i for i in range(min(len(w), len(g))) if w[i] != g[i]]
+        i = bad[0] if bad else min(len(w), len(g))
+        msg = "{} pixels differ; first (row {}, col {}) want {} got {}; regenerate with " \
+              "python3 tools/densha_sim.py".format(len(bad), i // 800, i - (i // 800) * 800,
+                                                  w[i] if i < len(w) else None,
+                                                  g[i] if i < len(g) else None)
+    assert same, msg if not same else ""
 
 
 def test_dump_format():

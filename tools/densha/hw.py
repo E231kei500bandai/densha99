@@ -59,6 +59,9 @@ def rom(table, idx, name="rom"):
 def check_array(arr, bits, signed=False, name="array"):
     """Width check for a vectorised (per-column) value: the register it stands
     for must hold every element."""
+    if arr.dtype.kind not in ("i", "u"):
+        raise WidthError("{} has dtype {}; the hardware path is integers only".format(
+            name, arr.dtype))
     if arr.size == 0:
         return arr
     lo = int(arr.min())

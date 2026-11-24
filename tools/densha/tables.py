@@ -79,10 +79,11 @@ def build_params(log2_cam_h=C.LOG2_CAM_H, log2_focal=C.LOG2_FOCAL):
         hill=build_hill(),
         sight_far=C.HORIZON_Y + r_far,
         sight_near=C.HORIZON_Y + r_near,
-        # inside the ballast at the narrowest row the bracket touches (the row
-        # above the far arm), so every bracket pixel stands on ballast
-        sight_kv=((C.BALLAST_HALF * (r_far - C.SIGHT_ARM_HALF_ROWS)) >> log2_cam_h)
-                 - 1 - C.SIGHT_EDGE_MARGIN,
+        # inside both the ballast edge and the platform face (B1) at the
+        # narrowest row the bracket touches (the row above the far arm), so every
+        # bracket pixel stands on ballast whether or not a platform is there
+        sight_kv=((min(C.BALLAST_HALF, C.PLATFORM_EDGE) * (r_far - C.SIGHT_ARM_HALF_ROWS))
+                  >> log2_cam_h) - 1 - C.SIGHT_EDGE_MARGIN,
     )
 
 

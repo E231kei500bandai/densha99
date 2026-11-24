@@ -124,7 +124,8 @@ SIGHT_ARM_LEN = 24              # px, arms point inward at the two sight rows
 SIGHT_ARM_HALF_ROWS = 1         # arms 3 rows thick
 SIGHT_STROKE_W = 3              # px, the vertical stroke joining the arms
 SIGHT_EDGE_MARGIN = 2           # px inside the ballast edge at the row above the far arm
-ACC_BITS = 30                   # chevron lateral accumulator, signed: (col - CX) * z_t
+ACC_BITS = 29                   # chevron lateral accumulator, signed: (col - CX) * z_t;
+                                # extreme -400 * 2^19 needs 29 bits
 
 # whistle sign: left side, a post and a board
 SIGN_LAT = 2_000

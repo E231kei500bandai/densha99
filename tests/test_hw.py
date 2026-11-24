@@ -54,3 +54,10 @@ def test_array_check():
         hw.check_array(np.array([0, 4096]), 12)
     with pytest.raises(hw.WidthError):
         hw.check_array(np.array([-1]), 12)
+
+
+def test_array_check_refuses_non_integer_dtypes():
+    with pytest.raises(hw.WidthError):
+        hw.check_array(np.array([1.0, 2.0]), 12)
+    with pytest.raises(hw.WidthError):
+        hw.check_array(np.array([True, False]), 12)

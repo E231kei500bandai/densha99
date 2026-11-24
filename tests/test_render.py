@@ -258,3 +258,20 @@ def test_motion_frames_advance_by_one_frame_of_85_kmh():
     fs = motion_frames(step=1)
     steps = [b.pos_mm - a.pos_mm for a, b in zip(fs, fs[1:])]
     assert all(s in (391, 392) for s in steps)
+
+
+# --------------------------------------------------------- N3 saturation
+def test_saturated_post_is_culled_not_narrowed(p):
+    rq = (1 << C.RQ_BITS) - 1
+    # smallest lateral whose outer edge passes column offset 2047 on this camera
+    big = ((2048 << (p.log2_cam_h + C.RQ_FRAC)) + rq - 1) // rq - C.GANTRY_HALF_W
+    assert render._obj_lateral(big + C.GANTRY_HALF_W, rq, p) == render.COL_SAT
+    inner, outer = render._post(big, C.GANTRY_HALF_W, rq, p)
+    assert inner == outer                                  # empty interval: nothing drawn
+
+
+def test_saturated_rail_is_culled():
+    rin, rout = render.rail_span(1 << 13, (1 << 13) + 64, C.R_MAX, 10)
+    assert rin == rout
+    rin, rout = render.rail_span(100, 100, 1, 10)          # sub-pixel rail: 1 px wide
+    assert rout == rin + 1

@@ -307,12 +307,29 @@ def test_sight_is_a_bracket_each_side(mode, p):
     assert set(_bracket(f, p)) == expect
 
 
-def test_every_bracket_pixel_stands_on_ballast(p):
-    f = render.render(STATION_STOP, p)
-    fr = render.frame_setup(STATION_STOP, p)
-    for y, k, _ in _bracket(f, p):
-        lr = render.line_setup(y, fr, p)
-        assert lr.band == render.BAND_GROUND and k < lr.bal_off and k >= lr.rail_out
+UNDER_SIGHT = {C.COL_BALLAST, C.COL_TIE, C.COL_TIE_FAR, C.COL_STOP_RED, C.COL_STOP_WHITE}
+
+
+@pytest.mark.parametrize("v", [STATION_STOP, PERFECT_STOP], ids=["station", "perfect"])
+def test_every_bracket_pixel_stands_on_ballast(v, p):
+    """B1: render with the sight and again in M_RUN (no sight); every pixel the
+    sight changes covers ballast, a tie, or the stop bar - never the platform
+    wall, its top, or grass."""
+    with_sight = render.render(v, p)
+    without = render.render(v.replace(mode=Mode.M_RUN), p)
+    diff = with_sight != without
+    assert diff.any()
+    assert (with_sight[diff] == C.COL_SIGHT).all()
+    under = set(np.unique(without[diff]).tolist())
+    assert under <= UNDER_SIGHT, sorted(hex(c) for c in under - UNDER_SIGHT)
+
+
+def test_sight_pixels_on_wall_count_is_zero():
+    for name, p in sorted(tables.CAMERAS.items()):
+        for v in (STATION_STOP, PERFECT_STOP):
+            with_sight = render.render(v, p)
+            without = render.render(v.replace(mode=Mode.M_RUN), p)
+            assert ((with_sight != without) & (without == C.COL_WALL)).sum() == 0, name
 
 
 def test_overrun_past_the_sight_renders_without_bar(p):

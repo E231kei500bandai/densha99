@@ -44,14 +44,20 @@ def test_platform_alongside_runs_off_the_right_edge(p):
     assert set(right.tolist()) & {C.COL_WALL, C.COL_PLATFORM, C.COL_YELLOW}
 
 
-def test_platform_top_rows_follow_the_raised_plane(p):
-    """A row is on the platform top exactly when ZLUT[r] >> 1 is within the
-    platform's depth span."""
-    fr = render.frame_setup(STATION_STOP, p)
-    for r in range(1, C.R_MAX + 1):
-        lr = render.line_setup(C.HORIZON_Y + r, fr, p)
-        zt = p.zlut[r] >> C.PLATFORM_PLANE_SHIFT
-        assert lr.top_on == (fr.pf.z_a <= zt <= fr.pf.z_b)
+def test_platform_top_rows_hand_computed():
+    """Camera C, by hand: FH = 2^20, the top plane's depth is (2^20 // r) >> 1.
+    8 m short of STEVENS the platform's far end is 18 000 mm ahead; the first
+    row with (2^20 // r) >> 1 <= 18 000 is r = 30 (17 476; r = 29 gives 18 078),
+    so the top starts at row 270. 20 m short of its near end the top spans
+    z 20 000 .. 180 000 mm: r = 3 (174 762) .. r = 26 (20 164), rows 243..266."""
+    f = render.render(STATION_STOP)
+    assert f[270, 799] == C.COL_PLATFORM and f[269, 799] not in PLATFORM
+    v = CRUISING.replace(pos_mm=STOP1.start - 20_000)
+    f = render.render(v)
+    assert f[243, 430] in (C.COL_PLATFORM, C.COL_YELLOW)
+    assert f[242, 430] not in PLATFORM
+    assert f[266, 600] == C.COL_PLATFORM
+    assert f[267, 600] not in PLATFORM
 
 
 def test_chevron_rows_bracket_the_sight_depth(p):
@@ -125,9 +131,10 @@ def test_whistle_sign_culled_outside_divider_range(p):
 
 
 def test_sign_passed_is_gone(p):
-    v = CRUISING.replace(pos_mm=C.WHISTLE[0] + 1)
-    fr = render.frame_setup(v, p)
-    assert not fr.sign.valid or fr.sign.z >= p.z_min
+    before = render.render(CRUISING.replace(pos_mm=C.WHISTLE[0] - 10_000), p)
+    after = render.render(CRUISING.replace(pos_mm=C.WHISTLE[0] + 1), p)
+    assert colours(before) & SIGN
+    assert not (colours(after) & SIGN)
 
 
 # ------------------------------------------------------------ shutter (R18)
@@ -174,14 +181,76 @@ def test_budgets_with_platform_and_sign(p, name, v):
     assert st["line_setup_worst"] <= C.LINE_SETUP_BUDGET
 
 
-def test_chevron_accumulator_width_is_declared():
-    """C10: the vectorised (col - CX) * z_t stands for the chevron accumulator and
-    is width-checked; the widest one any stopping platform can produce fits."""
-    worst = (C.CX + 1) * (tables.DEFAULT.zlut[1] >> C.PLATFORM_PLANE_SHIFT)
-    assert worst < (1 << (C.ACC_BITS - 1))
+def test_chevron_accumulator_driven_to_its_extreme(p):
+    """C10/N5: put the sight at the deepest top-plane row (r = 1, z_t = 2^19 on
+    camera C) so the accumulator reaches -CX * z_t at column 0. The render's own
+    width check passes, and the same value with one more bit of lateral raises."""
+    zt = p.zlut[1] >> C.PLATFORM_PLANE_SHIFT
+    v = STATION_STOP.replace(pos_mm=STOP1.stop_line - (zt - C.STOP_SIGHT_Z))
+    fr = render.frame_setup(v, p)
+    lr = render.line_setup(C.HORIZON_Y + 1, fr, p)
+    assert lr.chev_on and lr.zt == zt
+    render.render(v, p)                                   # the checked width holds
+    hw.check_array(np.array([-C.CX * zt], dtype=np.int64), C.ACC_BITS, signed=True)
+
+
+def test_accumulator_width_is_tight_over_the_cameras():
+    """ACC_BITS is set by the deepest camera (A and C, z_t = 2^19): one more bit
+    of lateral there raises."""
+    zt = max(q.zlut[1] >> C.PLATFORM_PLANE_SHIFT for q in tables.CAMERAS.values())
+    extreme = np.array([-C.CX * zt], dtype=np.int64)
+    hw.check_array(extreme, C.ACC_BITS, signed=True)
+    with pytest.raises(hw.WidthError):
+        hw.check_array(extreme * 2, C.ACC_BITS, signed=True)
 
 
 def test_motion_sheet_steps_eight_frames():
     fs = motion_frames(step=8)
     steps = [b.pos_mm - a.pos_mm for a, b in zip(fs, fs[1:])]
     assert all(3130 <= s <= 3132 for s in steps)
+
+
+# ----------------------------------------------- N1 painter's order (R29)
+def _without_far_gantries(v, p):
+    fr = render.frame_setup(v, p)
+    fr.gantries = [g if not g.behind_pf else render._EMPTY_GANTRY for g in fr.gantries]
+    return render.render_regs(fr, p)
+
+
+def _far_gantry_over_platform(v, p):
+    f = render.render(v, p)
+    ref = _without_far_gantries(v, p)
+    over = (f != ref) & np.isin(ref, [C.COL_WALL, C.COL_PLATFORM, C.COL_YELLOW,
+                                       C.COL_CHEV_RED, C.COL_CHEV_WHITE])
+    return int(over.sum())
+
+
+def test_far_gantry_behind_platform_reviewer_case():
+    v = CRUISING.replace(pos_mm=2_374_500)
+    fr = render.frame_setup(v)
+    assert any(g.behind_pf for g in fr.gantries)
+    assert _far_gantry_over_platform(v, tables.DEFAULT) == 0
+
+
+def test_far_gantries_never_paint_over_the_platform_on_the_approach():
+    p = tables.DEFAULT
+    for pos in range(STOP1.start - 150_000, STOP1.end, 1_500):
+        assert _far_gantry_over_platform(CRUISING.replace(pos_mm=pos), p) == 0, pos
+
+
+def test_behind_flag_only_beyond_the_far_end():
+    fr = render.frame_setup(STATION_STOP)
+    for g in fr.gantries:
+        if g.valid:
+            assert g.behind_pf == (g.z > fr.pf.z_b)
+
+
+def test_far_gantries_still_drawn_above_the_horizon():
+    """Moving far gantries under the platform must not drop their upper parts:
+    above the horizon (where no platform is) they draw as before."""
+    v = CRUISING.replace(pos_mm=2_374_500)
+    p = tables.DEFAULT
+    f = render.render(v, p)
+    ref = _without_far_gantries(v, p)
+    sky = slice(C.VIEW_TOP, C.HORIZON_Y + 1)
+    assert ((f[sky] != ref[sky]) & (f[sky] == C.COL_GANTRY)).any()

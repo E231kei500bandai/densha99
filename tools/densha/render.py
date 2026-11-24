@@ -84,7 +84,9 @@ def rq_of_depth(z, p):
 
 def _obj_lateral(w, rq, p):
     """Column offset of lateral w mm at object scale r_q (one multiply)."""
-    return _sat_col(hw.mul(w, rq, 26, name="obj.lat*") >> (p.log2_cam_h + C.RQ_FRAC))
+    # 27 bits: on camera A (shift 15) a product that saturates the column
+    # (>= 2048 << 15 = 2^26) must still fit, so saturation is reached, not a raise
+    return _sat_col(hw.mul(w, rq, 27, name="obj.lat*") >> (p.log2_cam_h + C.RQ_FRAC))
 
 
 def _row_at_height(h, rq, p):
@@ -100,13 +102,17 @@ def _row_at_height(h, rq, p):
 
 def _post(lat, half_w, rq, p):
     """(inner, outer) column offsets of an upright post; never thinner than 1 px.
-    Width is its own multiply so it never grows as the post recedes."""
+    Width is its own multiply so it never grows as the post recedes. A post whose
+    outer edge saturates is off-screen: it is culled (empty interval), never
+    redrawn as a sliver at the saturation column (N3)."""
     outer = _obj_lateral(lat + half_w, rq, p)
+    if outer == COL_SAT:
+        return COL_SAT, COL_SAT
     width = hw.mul(2 * half_w, rq, 26, name="post.w*") >> (p.log2_cam_h + C.RQ_FRAC)
     if width == 0:
         width = 1
-    inner = outer - width if outer >= width else 0
-    return hw.u(inner, COL_BITS, "post.inner"), outer
+    inner = hw.sub(outer, width, COL_BITS, name="post.inner") if outer >= width else 0
+    return inner, outer
 
 
 def gantry_slot(z, p):
@@ -120,7 +126,7 @@ def gantry_slot(z, p):
     btop = _row_at_height(C.BEAM_TOP, rq, p)
     bbot = _row_at_height(C.BEAM_BOT, rq, p)
     return Regs(valid=True, z=z, rq=rq, outer=outer, inner=inner, foot=foot, foot_r=foot,
-                top=top, btop=btop, bbot=bbot, cycles=cyc + 5)
+                top=top, btop=btop, bbot=bbot, behind_pf=False, cycles=cyc + 5)
 
 
 def sign_slot(z, p):
@@ -136,9 +142,21 @@ def sign_slot(z, p):
 
 
 _EMPTY_GANTRY = Regs(valid=False, z=0, rq=0, outer=0, inner=0, foot=0, foot_r=0, top=0,
-                     btop=0, bbot=0)
+                     btop=0, bbot=0, behind_pf=False)
 _EMPTY_SIGN = Regs(valid=False, z=0, rq=0, inner=0, outer=0, b_in=0, b_out=0, foot=0,
                    btop=0, bbot=0)
+
+
+def rail_span(w_in, w_out, r, shift):
+    """(in, out) column offsets of a rail at ground row r; at least 1 px wide,
+    and culled (empty) when its inner edge saturates (N3)."""
+    rin = _sat_col(hw.mul(w_in, r, 23, name="rail.in*") >> shift)
+    rout = _sat_col(hw.mul(w_out, r, 23, name="rail.out*") >> shift)
+    if rin == COL_SAT:
+        return COL_SAT, COL_SAT
+    if rout <= rin:
+        rout = hw.add(rin, 1, COL_BITS, name="rail.out")    # never thinner than 1 px
+    return rin, rout
 
 
 # ------------------------------------------------------------- frame setup
@@ -215,6 +233,9 @@ def frame_setup(view, p=tables.DEFAULT):
         if z <= p.z_far:
             slot = gantry_slot(z, p)
             cycles += slot.cycles
+            # painter's order (R29): a gantry beyond the platform's far end is
+            # drawn under the platform's wall and top
+            slot.behind_pf = bool(pf.valid and z > pf.z_b)
             if pf.valid and pf.z_a <= z <= pf.z_b:
                 # the right post stands on the platform top: same depth, plane
                 # CAM_H >> 1 below the eye, so its foot row is r >> 1
@@ -233,7 +254,7 @@ def frame_setup(view, p=tables.DEFAULT):
     flash = bool(view.fx_flash and (view.frame_ctr >> 2) & 1)
 
     # departure shutter (R18): rows lo..hi-1 show the game
-    half = view.wipe >> 1
+    half = hw.u(view.wipe >> 1, 9, "wipe.half")
     lo = hw.sub(C.WIPE_CENTRE, half, 11, signed=True, name="wipe.lo")
     hi = hw.add(C.WIPE_CENTRE, half, 11, signed=True, name="wipe.hi")
     shutter = view.mode != Mode.M_CALIB
@@ -276,7 +297,9 @@ def _shutter_state(y, fr):
     lo, hi = fr.wipe_lo, fr.wipe_hi
     if lo <= y < hi:
         return SHUT_OPEN
-    if lo - C.WIPE_EDGE_ROWS <= y < lo or hi <= y < hi + C.WIPE_EDGE_ROWS:
+    lo_e = hw.sub(lo, C.WIPE_EDGE_ROWS, 11, signed=True, name="wipe.lo_edge")
+    hi_e = hw.add(hi, C.WIPE_EDGE_ROWS, 11, signed=True, name="wipe.hi_edge")
+    if lo_e <= y < lo or hi <= y < hi_e:
         return SHUT_EDGE
     return SHUT_CLOSED
 
@@ -305,9 +328,12 @@ def _cell_code(cell, fr):
     if kind == "sel":
         return hw.rom(cell[2], val, "sel"), None
     if kind == "dig":
-        nib = (val >> (cell[2] << 2)) & 0xF
+        # cell[2] and cell[3] are layout constants: in VHDL a fixed slice of the field
+        hw.u(val, 24, "dig.field")
+        shifted = val >> (cell[2] << 2)
+        nib = hw.u(shifted & 0xF, 4, "dig.nibble")
         top = cell[3]
-        if top >= 0 and (val >> (cell[2] << 2)) & ((1 << ((top - cell[2] + 1) << 2)) - 1) == 0:
+        if top >= 0 and shifted & ((1 << ((top - cell[2] + 1) << 2)) - 1) == 0:
             return tables.SPACE, None
         return nib, None                                   # nibble = glyph code (font.py)
     if kind == "notch":
@@ -354,7 +380,7 @@ def _text_line(y, fr):
             attrs[col] = a if own is None else own
             shadow[col] = f.shadow
             cycles += 1
-    grow = (y - line.y0) >> line.scale
+    grow = hw.u(hw.sub(y, line.y0, 10, name="text.dy") >> line.scale, 3, "text.grow")
     return dict(text_on=True, scale=line.scale, grow=grow, codes=codes, attrs=attrs,
                 shadow=shadow), cycles
 
@@ -425,10 +451,8 @@ def line_setup(y, fr, p=tables.DEFAULT):
     def lateral(w, shift=sh):
         return _sat_col(hw.mul(w, r, 22, name="lat*") >> shift)
 
-    rail_in = lateral(C.RAIL_HALF_GAUGE - C.RAIL_HEAD_HALF)
-    rail_out = lateral(C.RAIL_HALF_GAUGE + C.RAIL_HEAD_HALF)
-    if rail_out <= rail_in:
-        rail_out = rail_in + 1                              # a rail is never thinner than 1 px
+    rail_in, rail_out = rail_span(C.RAIL_HALF_GAUGE - C.RAIL_HEAD_HALF,
+                                  C.RAIL_HALF_GAUGE + C.RAIL_HEAD_HALF, r, sh)
     tie_off = lateral(C.TIE_HALF_LEN)
     bal_off = lateral(C.BALLAST_HALF)
     cycles += 4                                             # four multiplies
@@ -455,7 +479,7 @@ def line_setup(y, fr, p=tables.DEFAULT):
     edge_g = edge_t = yel = back = 0
     zt = dz = 0
     if pf.valid:
-        zt = z >> C.PLATFORM_PLANE_SHIFT
+        zt = hw.u(z >> C.PLATFORM_PLANE_SHIFT, C.ZLUT_BITS - C.PLATFORM_PLANE_SHIFT, "zt")
         top_on = pf.z_a <= zt <= pf.z_b
         prod = hw.mul(C.PLATFORM_EDGE, r, 22, name="pf.edge*")
         edge_t = _sat_col(prod >> (sh - C.PLATFORM_PLANE_SHIFT))
@@ -466,7 +490,7 @@ def line_setup(y, fr, p=tables.DEFAULT):
         if top_on and fr.aim_on:
             dz = hw.sub(zt, fr.aim, DEPTH_BITS, signed=True, name="chev.dz")
             if dz < 0:
-                dz = -dz
+                dz = hw.sub(0, dz, DEPTH_BITS, signed=True, name="chev.|dz|")
             chev_on = dz <= C.CHEV_HALF
         cycles += 4                                         # depth compare, 3 multiplies
         if chev_on:
@@ -500,6 +524,8 @@ def _scene(lr, fr, p):
     if lr.band == BAND_SKY:
         hill = np.asarray(p.hill, dtype=np.int64)[HILL_IDX]          # HILL ROM, col >> 2
         out = np.where(lr.hup < hill, C.COL_HILL, lr.sky)
+        # no platform reaches above the horizon, so far gantries draw here as usual
+        out = np.where(_gantry_mask(lr, fr, True), C.COL_GANTRY, out)
     else:
         out = np.full(C.H_ACTIVE, lr.grass, dtype=np.int64)
         out = np.where(K < lr.bal_off, C.COL_BALLAST, out)
@@ -513,6 +539,9 @@ def _scene(lr, fr, p):
             out = np.where((K >= lr.rail_out) & (K < lr.bal_off), C.COL_STOP_RED, out)
         out = np.where((K >= lr.rail_in) & (K < lr.rail_out), C.COL_RAIL, out)
 
+        # gantries beyond the platform's far end go under the platform (R29)
+        out = np.where(_gantry_mask(lr, fr, True), C.COL_GANTRY, out)
+
         pf = fr.pf
         if lr.wall_on:
             wall = RIGHT & (K >= lr.edge_g) & (K < lr.edge_t) & (K >= pf.xb) & (K <= pf.xa)
@@ -525,10 +554,13 @@ def _scene(lr, fr, p):
                 # Stands for the chevron accumulator: a signed ACC_BITS register
                 # loaded with (0 - CX) * z_t by line setup and incremented by z_t
                 # every column (C10). acc >> log2_focal is lateral mm on the
-                # platform plane; adding |z_t - z_s| bends the stripes into a V.
+                # platform plane; adding |z_t - aim| bends the stripes into a V.
                 acc = hw.check_array((COLS - C.CX) * lr.zt, C.ACC_BITS, signed=True,
                                      name="chev.acc")
-                stripe = ((acc >> (p.log2_fh - p.log2_cam_h)) + lr.dz) >> C.CHEV_LOG2
+                lat = hw.check_array(acc >> (p.log2_fh - p.log2_cam_h), C.ACC_BITS, signed=True,
+                                     name="chev.lat")
+                stripe = hw.check_array((lat + lr.dz) >> C.CHEV_LOG2, C.ACC_BITS, signed=True,
+                                        name="chev.stripe")
                 chev = top & (K >= lr.yel)
                 out = np.where(chev & ((stripe & 1) == 1), C.COL_CHEV_RED, out)
                 out = np.where(chev & ((stripe & 1) == 0), C.COL_CHEV_WHITE, out)
@@ -540,9 +572,16 @@ def _scene(lr, fr, p):
     if lr.sign_post:
         out = np.where(LEFT & (K >= s.inner) & (K < s.outer), C.COL_SIGN_POST, out)
 
-    # gantries over everything in the scene
+    # gantries not behind the platform: over everything in the scene
+    return np.where(_gantry_mask(lr, fr, False), C.COL_GANTRY, out)
+
+
+def _gantry_mask(lr, fr, behind):
+    """Columns covered by the gantries whose behind_pf flag equals `behind`."""
     gantry = np.zeros(C.H_ACTIVE, dtype=bool)
     for g, pl, pr, beam in zip(fr.gantries, lr.post_l, lr.post_r, lr.beam_on):
+        if g.behind_pf != behind:
+            continue
         posts = (K >= g.inner) & (K < g.outer)
         if pl:
             gantry |= LEFT & posts
@@ -550,7 +589,7 @@ def _scene(lr, fr, p):
             gantry |= RIGHT & posts
         if beam:
             gantry |= K < g.outer
-    return np.where(gantry, C.COL_GANTRY, out)
+    return gantry
 
 
 FONT = np.asarray(tables.FONT, dtype=np.int64)
@@ -561,12 +600,12 @@ PALETTE = np.asarray(C.HUD_PALETTE, dtype=np.int64)
 def _text(lr, out):
     """S1: cell = col >> (3 + scale), read the line buffer. S2: glyph ROM row.
     S3: select the column bit, mux ink / shadow / underlying pixel."""
-    cell = COLS >> (3 + lr.scale)
-    gcol = (COLS >> lr.scale) & 7
+    cell = hw.check_array(COLS >> (3 + lr.scale), 6, name="text.cell")
+    gcol = hw.check_array((COLS >> lr.scale) & 7, 3, name="text.gcol")
     codes = np.asarray(lr.codes, dtype=np.int64)[cell]
     attrs = np.asarray(lr.attrs, dtype=np.int64)[cell]
     shadow = np.asarray(lr.shadow, dtype=np.int64)[cell]
-    bit = 7 - gcol
+    bit = hw.check_array(7 - gcol, 3, name="text.bit")
     ink = (FONT[codes, lr.grow] >> bit) & 1
     shd = ((FONT_OUT[codes, lr.grow] >> bit) & 1) & shadow
     out = np.where(shd == 1, PALETTE[C.A_SHADOW], out)
@@ -612,11 +651,15 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
 # ------------------------------------------------------------------ frame
 def render(view, p=tables.DEFAULT):
     """The whole 800x600 frame as a (600, 800) array of 12-bit values."""
-    fr = frame_setup(view, p)
+    return render_regs(frame_setup(view, p), p)
+
+
+def render_regs(fr, p=tables.DEFAULT):
+    """Line setup and pixel stage for every row, from frame registers."""
     frame = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.uint16)
     for y in range(C.V_ACTIVE):
         frame[y] = pixel_row(line_setup(y, fr, p), fr, p)
-    return frame
+    return hw.check_array(frame, 12, name="frame")
 
 
 def stats(view, p=tables.DEFAULT):
