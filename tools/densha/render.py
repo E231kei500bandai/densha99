@@ -28,6 +28,7 @@ BAND_VISOR = 0
 BAND_SKY = 1
 BAND_GROUND = 2
 BAND_SHELF = 3
+BAND_CALIB = 4
 
 SHUT_OPEN = 0           # the row shows the game
 SHUT_EDGE = 1           # gold leading edge
@@ -249,11 +250,15 @@ def frame_setup(view, p=tables.DEFAULT):
     screen = tables.SCREEN_CALIB if view.mode == Mode.M_CALIB else tables.SCREEN_DRIVE
     banner = hw.rom(tables.BANNER_LINES, int(view.banner), "BANNER")
     blink = (view.frame_ctr >> 2) & 1
-    cycles += 1
+    # posture checks for the controller check screen (R20): two compares
+    thr_ok = int((view.sw >> 10) & 0x3F == 0)
+    brk_ok = int(view.sw & 0x3FF == 0x3FF)
+    derived = {"thr_ok": thr_ok, "brk_ok": brk_ok, "all_ok": thr_ok & brk_ok}
+    cycles += 2
 
     return Regs(view=view, pos=pos, pf=pf, sign=sign, gantries=gantries, dy=dy, flash=flash,
                 wipe_lo=lo, wipe_hi=hi, shutter=shutter, aim_on=aim_on, aim=aim, sight=sight,
-                screen=screen, banner=banner, blink=blink, cycles=cycles)
+                screen=screen, banner=banner, blink=blink, derived=derived, cycles=cycles)
 
 
 # -------------------------------------------------------------- line setup
@@ -276,30 +281,45 @@ def _shutter_state(y, fr):
     return SHUT_CLOSED
 
 
-def _cell_code(cell, v):
-    """One line-buffer cell from its compiled item and the view: a mux, a nibble
-    select, a compare. Returns (code, lit) where lit=False dims a notch cell."""
+def _val(fr, name):
+    """A view field, or one of the frame-setup derived values."""
+    if name in fr.derived:
+        return fr.derived[name]
+    return int(getattr(fr.view, name))
+
+
+def _cell_code(cell, fr):
+    """One line-buffer cell from its compiled item: a mux, a nibble select, a
+    compare. Returns (code, attr) where attr None means the field's own."""
     kind = cell[0]
     if kind == "c":
-        return cell[1], True
-    val = int(getattr(v, cell[1]))
+        return cell[1], None
+    if kind == "rcp":
+        up = (fr.view.sw >> cell[1]) & 1
+        if up == cell[2]:
+            return tables.CODES["!" if up else "."], C.A_GREEN
+        if not fr.blink:
+            return tables.SPACE, C.A_RED                   # wrong: blinks
+        return tables.CODES["!" if up else "."], C.A_RED
+    val = _val(fr, cell[1])
     if kind == "sel":
-        return hw.rom(cell[2], val, "sel"), True
+        return hw.rom(cell[2], val, "sel"), None
     if kind == "dig":
         nib = (val >> (cell[2] << 2)) & 0xF
         top = cell[3]
         if top >= 0 and (val >> (cell[2] << 2)) & ((1 << ((top - cell[2] + 1) << 2)) - 1) == 0:
-            return tables.SPACE, True
-        return nib, True                                   # nibble = glyph code (font.py)
+            return tables.SPACE, None
+        return nib, None                                   # nibble = glyph code (font.py)
     if kind == "notch":
-        lit = val > cell[2]
-        return tables.CODES["BLOCK"] if lit else tables.CODES["BOX"], lit
+        if val > cell[2]:
+            return tables.CODES["BLOCK"], None
+        return tables.CODES["BOX"], C.A_DIM
     raise ValueError(kind)
 
 
-def _attr(attr, v):
+def _attr(attr, fr):
     if isinstance(attr, C.AttrSel):
-        return hw.rom(attr.attrs, int(getattr(v, attr.field)), "attr")
+        return hw.rom(attr.attrs, _val(fr, attr.field), "attr")
     return attr
 
 
@@ -316,23 +336,22 @@ def _text_line(y, fr):
             line = ln
     if line is None:
         return dict(text_on=False), cycles
-    v = fr.view
     n = line.ncells
     codes = [tables.SPACE] * n
     attrs = [0] * n
     shadow = [0] * n
     for f in line.fields:
         cycles += 1                                         # enable / blink / attr
-        if f.enable is not None and (int(getattr(v, f.enable.field)) & f.enable.mask) == 0:
+        if f.enable is not None and (_val(fr, f.enable.field) & f.enable.mask) == 0:
             continue
         if f.blink and not fr.blink:
             continue
-        a = _attr(f.attr, v)
+        a = _attr(f.attr, fr)
         for i, cell in enumerate(f.cells):
             col = hw.u(f.col + i, 6, "cell")
-            code, lit = _cell_code(cell, v)
+            code, own = _cell_code(cell, fr)
             codes[col] = hw.u(code, C.GLYPH_CODE_BITS, "code")
-            attrs[col] = a if lit else C.A_DIM
+            attrs[col] = a if own is None else own
             shadow[col] = f.shadow
             cycles += 1
     grow = (y - line.y0) >> line.scale
@@ -355,15 +374,15 @@ def line_setup(y, fr, p=tables.DEFAULT):
     shut = _shutter_state(y, fr)
     text, c = _text_line(y, fr)
     cycles += c
-    sight_k = None
-    if fr.sight:
-        h = C.SIGHT_TICK_HALF_ROWS
-        if p.sight_far - h <= y <= p.sight_far + h:
-            sight_k = p.sight_k_far
-        elif p.sight_near - h <= y <= p.sight_near + h:
-            sight_k = p.sight_k_near
+    # sight bracket (R27): rows against per-camera constants
+    h = C.SIGHT_ARM_HALF_ROWS
+    sight_arm = fr.sight and (p.sight_far - h <= y <= p.sight_far + h or
+                              p.sight_near - h <= y <= p.sight_near + h)
+    sight_vert = fr.sight and p.sight_far - h <= y <= p.sight_near + h
     cycles += 1
-    common = dict(y=y, shut=shut, sight_k=sight_k, **text)
+    common = dict(y=y, shut=shut, sight_arm=sight_arm, sight_vert=sight_vert, **text)
+    if fr.view.mode == Mode.M_CALIB:
+        return Regs(band=BAND_CALIB, ys=y, cycles=cycles, **common)
     if y <= C.VISOR_BOT:
         return Regs(band=BAND_VISOR, ys=y, cycles=cycles, **common)
     if y >= C.SHELF_TOP:
@@ -560,6 +579,12 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
         out = np.full(C.H_ACTIVE, C.COL_SHUTTER, dtype=np.int64)
     elif lr.shut == SHUT_EDGE:
         out = np.full(C.H_ACTIVE, C.COL_GOLD, dtype=np.int64)
+    elif lr.band == BAND_CALIB:
+        out = np.full(C.H_ACTIVE, C.COL_TERM, dtype=np.int64)
+        b = C.CALIB_BORDER
+        edge = (COLS < b) | (COLS >= C.H_ACTIVE - b) | (lr.y < b) | (lr.y >= C.V_ACTIVE - b)
+        gold = fr.derived["all_ok"] and fr.blink
+        out = np.where(edge, C.COL_GOLD if gold else C.COL_CYAN, out)
     elif lr.band == BAND_VISOR:
         out = np.full(C.H_ACTIVE, C.COL_VISOR, dtype=np.int64)
         if lr.y > C.VISOR_BOT - C.VISOR_BORDER_ROWS:
@@ -570,10 +595,13 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
             out[:] = C.COL_CYAN
     else:
         out = _scene(lr, fr, p)
-        if lr.sight_k is not None:
-            # fixed per camera: two comparators against constants
-            tick = (K >= lr.sight_k) & (K < lr.sight_k + C.SIGHT_TICK_LEN)
-            out = np.where(tick, C.COL_SIGHT, out)
+        if lr.sight_vert:
+            # fixed per camera: comparators against constants
+            kv = p.sight_kv
+            mark = (K > kv - C.SIGHT_STROKE_W) & (K <= kv)
+            if lr.sight_arm:
+                mark |= (K > kv - C.SIGHT_ARM_LEN) & (K <= kv)
+            out = np.where(mark, C.COL_SIGHT, out)
     if lr.shut == SHUT_OPEN and lr.text_on:
         out = _text(lr, out)
     if fr.flash:

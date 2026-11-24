@@ -23,8 +23,7 @@ Params = namedtuple("Params", [
     "hill",         # silhouette height (px above horizon) per 4 columns
     "sight_far",    # stop sight rows (R25): ground row of STOP_SIGHT_Z + 1.5 x tolerance
     "sight_near",   #                         and STOP_SIGHT_Z - 1.5 x tolerance
-    "sight_k_far",  # ballast-edge offset at each sight row: the tick starts there
-    "sight_k_near",
+    "sight_kv",     # column offset of the bracket's outer edge (vertical stroke), R27
 ])
 
 
@@ -80,8 +79,10 @@ def build_params(log2_cam_h=C.LOG2_CAM_H, log2_focal=C.LOG2_FOCAL):
         hill=build_hill(),
         sight_far=C.HORIZON_Y + r_far,
         sight_near=C.HORIZON_Y + r_near,
-        sight_k_far=(C.BALLAST_HALF * r_far) >> log2_cam_h,
-        sight_k_near=(C.BALLAST_HALF * r_near) >> log2_cam_h,
+        # inside the ballast at the narrowest row the bracket touches (the row
+        # above the far arm), so every bracket pixel stands on ballast
+        sight_kv=((C.BALLAST_HALF * (r_far - C.SIGHT_ARM_HALF_ROWS)) >> log2_cam_h)
+                 - 1 - C.SIGHT_EDGE_MARGIN,
     )
 
 
@@ -130,6 +131,8 @@ def _cells(item):
         return [("notch", item.field, item.index)]
     if isinstance(item, C.Lamp):
         return [("c", CODES["LAMP"])]
+    if isinstance(item, C.Rcp):
+        return [("rcp", item.bit, item.want)]
     raise TypeError(item)
 
 
@@ -168,7 +171,7 @@ def compile_banners():
 
 
 SCREEN_DRIVE = compile_screen(C.HUD_DRIVE)
-SCREEN_CALIB = ()                   # the controller check screen arrives in M5
+SCREEN_CALIB = compile_screen(C.HUD_CALIB)
 BANNER_LINES = compile_banners()
 
 DEFAULT = build_params()

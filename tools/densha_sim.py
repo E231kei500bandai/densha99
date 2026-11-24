@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Densha 99 software twin: render the Stage 0 shots.
 
-    python3 tools/densha_sim.py            write the shots, print their paths
+    python3 tools/densha_sim.py            write the four shots (PNG + .rgb12) and the
+                                           motion sheet, print their paths
+    python3 tools/densha_sim.py --tags     also write docs/shots/look_all_tags.png
+                                           (every shelf tag at once, for layout review)
     python3 tools/densha_sim.py --alt      also write docs/shots/alt_camh1024.png
                                            (CAM_H = 1024, for the taste gate)
     python3 tools/densha_sim.py --look     also write docs/shots/look_camera.png
                                            (cameras A, B, C side by side, R24)
     python3 tools/densha_sim.py --stats    print frame/line setup cycle counts
 
-Frames are 12-bit; a 4-bit channel c is written to PNG as c * 17.
+Frames are 12-bit; a 4-bit channel c is written to PNG as c * 17. The .rgb12
+dump is one pixel per line, three upper-case hex digits (R G B), row-major,
+800 x 600 lines: the format Stage 1's testbench output is compared against.
 """
 import argparse
 import os
@@ -21,9 +26,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from densha import render, tables          # noqa: E402
-from densha.fixtures import CRUISING, STATION_STOP, PERFECT_STOP, motion_frames  # noqa: E402
+from densha.fixtures import (CRUISING, STATION_STOP, PERFECT_STOP, SHOTS,  # noqa: E402
+                             motion_frames)
+from densha.view import Banner, Mode  # noqa: E402
 
-SHOTS = os.path.join(os.path.dirname(HERE), "docs", "shots")
+HEX3 = np.array(["{:03X}".format(i) for i in range(4096)])
+
+SHOTS_DIR = os.path.join(os.path.dirname(HERE), "docs", "shots")
 
 
 def to_rgb8(frame):
@@ -33,9 +42,26 @@ def to_rgb8(frame):
 
 
 def save_png(frame, name):
-    path = os.path.join(SHOTS, name)
+    path = os.path.join(SHOTS_DIR, name)
     Image.fromarray(to_rgb8(frame), "RGB").save(path, optimize=False, compress_level=9)
     return path
+
+
+def rgb12_text(frame):
+    """The raw 12-bit dump: 'RGB' per pixel, one per line, row-major."""
+    return "\n".join(HEX3[frame.reshape(-1).astype(np.int64)].tolist()) + "\n"
+
+
+def save_dump(frame, stem):
+    path = os.path.join(SHOTS_DIR, stem + ".rgb12")
+    with open(path, "w", newline="\n") as f:
+        f.write(rgb12_text(frame))
+    return path
+
+
+ALL_TAGS = STATION_STOP.replace(power_cut=1, eb_armed=1, gap_mask=(1 << 12) | (1 << 5), ats=1,
+                                overspeed=1, time_late=1, banner=Banner.BN_EMERGENCY,
+                                frame_ctr=0b100, mode=Mode.M_APPROACH)
 
 
 def contact_sheet(frames, gutter=8):
@@ -62,7 +88,7 @@ def camera_sheet(gutter=8):
         label = "{}   FOCAL {}   CAM_H {}".format(n, 1 << (p.log2_fh - p.log2_cam_h),
                                                    1 << p.log2_cam_h)
         draw.text((i * (w + gutter) + 16, 24), label, fill=(255, 255, 255))
-    path = os.path.join(SHOTS, "look_camera.png")
+    path = os.path.join(SHOTS_DIR, "look_camera.png")
     img.save(path)
     return path
 
@@ -71,15 +97,20 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--alt", action="store_true", help="also render the CAM_H = 1024 frame")
     ap.add_argument("--look", action="store_true", help="also render the camera sheet")
+    ap.add_argument("--tags", action="store_true", help="also render every shelf tag at once")
     ap.add_argument("--stats", action="store_true", help="print setup cycle counts")
     a = ap.parse_args(argv)
-    os.makedirs(SHOTS, exist_ok=True)
+    os.makedirs(SHOTS_DIR, exist_ok=True)
 
-    paths = [save_png(render.render(CRUISING), "sim_cruising.png"),
-             save_png(render.render(STATION_STOP), "sim_station_stop.png"),
-             save_png(render.render(PERFECT_STOP), "sim_perfect_stop.png"),
-             save_png(contact_sheet([render.render(v) for v in motion_frames(step=8)]),
-                      "sim_motion.png")]
+    paths = []
+    for stem in sorted(SHOTS):
+        frame = render.render(SHOTS[stem])
+        paths.append(save_png(frame, stem + ".png"))
+        paths.append(save_dump(frame, stem))
+    paths.append(save_png(contact_sheet([render.render(v) for v in motion_frames(step=8)]),
+                          "sim_motion.png"))
+    if a.tags:
+        paths.append(save_png(render.render(ALL_TAGS), "look_all_tags.png"))
     if a.alt:
         paths.append(save_png(render.render(CRUISING, tables.CAMERAS["B"]),
                               "alt_camh1024.png"))
@@ -88,8 +119,7 @@ def main(argv=None):
     for p in paths:
         print(p)
     if a.stats:
-        fixtures = [("cruising", CRUISING), ("station", STATION_STOP),
-                    ("perfect", PERFECT_STOP)] + [
+        fixtures = sorted(SHOTS.items()) + [("all_tags", ALL_TAGS)] + [
             ("motion" + str(i), v) for i, v in enumerate(motion_frames(step=8))]
         for name, v in fixtures:
             st = render.stats(v)

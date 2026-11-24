@@ -85,3 +85,25 @@ PERFECT_STOP = View(
     banner=Banner.BN_PERFECT,
     wipe=600,
 )
+
+
+# throttle bank correct (all down), brake bank one switch short: SW5 still down
+CALIBRATION = View(
+    mode=Mode.M_CALIB,
+    frame_ctr=0x04,                           # blink phase on: the wrong receptor shows red
+    sw=0b0000_0011_1101_1111,
+    p_notch=0,
+    b_notch=7,
+    eb_armed=0,
+    eb_dump=1,
+    banner=Banner.BN_NONE,
+    wipe=0,
+)
+
+# the required shots, by file stem
+SHOTS = {
+    "sim_cruising": CRUISING,
+    "sim_station_stop": STATION_STOP,
+    "sim_perfect_stop": PERFECT_STOP,
+    "sim_calibration": CALIBRATION,
+}

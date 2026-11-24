@@ -96,20 +96,20 @@ def test_visor_and_shelf_read_correctly():
     assert " 1:32.4" in text_at(v, 14)
     l2 = text_at(v, 42)
     assert "NEXT STEVENS" in l2 and "001250" in l2
-    s1 = text_at(v, 510)
+    s1 = text_at(v, 506)
     assert "P5" in s1 and "B0" in s1 and "LIMIT 95" in s1
-    s2 = text_at(v, 530)
+    s2 = text_at(v, 524)
     assert "1900M" in s2 and " 85 KM/H" in s2
 
 
 def test_bcd_digit_above_9_shows_its_hex_glyph():
-    assert "A5F KM/H" in text_at(CRUISING.replace(speed_bcd=0xA5F), 530)
+    assert "A5F KM/H" in text_at(CRUISING.replace(speed_bcd=0xA5F), 524)
 
 
 def test_leading_zeros_blank_and_the_units_digit_never_does():
-    assert "  5 KM/H" in text_at(CRUISING.replace(speed_bcd=0x005), 530)
-    assert "  0 KM/H" in text_at(CRUISING.replace(speed_bcd=0x000), 530)
-    assert "   8M" in text_at(CRUISING.replace(dist_bcd=0x0008), 530)
+    assert "  5 KM/H" in text_at(CRUISING.replace(speed_bcd=0x005), 524)
+    assert "  0 KM/H" in text_at(CRUISING.replace(speed_bcd=0x000), 524)
+    assert "   8M" in text_at(CRUISING.replace(dist_bcd=0x0008), 524)
 
 
 def test_late_clock_shows_plus():
@@ -117,7 +117,7 @@ def test_late_clock_shows_plus():
 
 
 def _notch_codes(v, col, n):
-    lr = render.line_setup(510, render.frame_setup(v))
+    lr = render.line_setup(506, render.frame_setup(v))
     return lr.codes[col:col + n]
 
 
@@ -135,10 +135,10 @@ def test_brake_notch_cells(bn, lit):
 
 
 @pytest.mark.parametrize("field,value,row,text", [
-    ("power_cut", 1, 584, "POWER CUT!"),
-    ("ats", 1, 584, "ATS"),
-    ("overspeed", 1, 584, "OVERSPEED!"),
-    ("eb_armed", 1, 566, "EMG ARMED [ ! ]"),
+    ("power_cut", 1, 580, "POWER CUT!"),
+    ("ats", 1, 580, "ATS"),
+    ("overspeed", 1, 580, "OVERSPEED!"),
+    ("eb_armed", 1, 562, "EMG ARMED [ ! ]"),
 ])
 def test_shelf_tags_follow_their_flags(field, value, row, text):
     on = CRUISING.replace(frame_ctr=0b100, **{field: value})
@@ -149,17 +149,17 @@ def test_shelf_tags_follow_their_flags(field, value, row, text):
 def test_gap_tags_sit_next_to_their_bank():
     thr = CRUISING.replace(frame_ctr=0b100, gap_mask=1 << 12)
     brk = CRUISING.replace(frame_ctr=0b100, gap_mask=1 << 5)
-    t = text_at(thr, 566)
-    b = text_at(brk, 566)
+    t = text_at(thr, 562)
+    b = text_at(brk, 562)
     assert t[1:16] == "NOTCH GAP [ ! ]" and "NOTCH GAP" not in t[16:]
-    assert b[19:34] == "NOTCH GAP [ ! ]" and "NOTCH GAP" not in b[:19]
+    assert b[18:33] == "NOTCH GAP [ ! ]" and "NOTCH GAP" not in b[:18]
     # blink: dark on the other phase
-    assert "NOTCH GAP" not in text_at(thr.replace(frame_ctr=0), 566)
+    assert "NOTCH GAP" not in text_at(thr.replace(frame_ctr=0), 562)
 
 
 def test_eb_lights_on_dump():
-    assert "EB" in text_at(CRUISING.replace(eb_dump=1, frame_ctr=0b100), 510)[38:40]
-    assert text_at(CRUISING.replace(frame_ctr=0b100), 510)[38:40] == "  "
+    assert "EB" in text_at(CRUISING.replace(eb_dump=1, frame_ctr=0b100), 506)[38:40]
+    assert text_at(CRUISING.replace(frame_ctr=0b100), 506)[38:40] == "  "
 
 
 # ---------------------------------------------------------------- banners
@@ -247,7 +247,8 @@ def test_bar_leaves_the_sight_beyond_tolerance(p):
 
 
 def test_bar_spans_the_ballast_white_between_rails_red_outside(p):
-    v = STATION_STOP.replace(pos_mm=STOP1.stop_line)
+    # M_RUN: no sight bracket over the bar (the bracket is drawn above it, R27)
+    v = STATION_STOP.replace(pos_mm=STOP1.stop_line, mode=Mode.M_RUN)
     f = render.render(v, p)
     fr = render.frame_setup(v, p)
     for y in range(C.HORIZON_Y + 1, C.VIEW_BOT + 1):
@@ -284,15 +285,34 @@ def test_sight_absent_outside_approach_and_score(mode, p):
     assert C.COL_SIGHT not in f
 
 
+def _bracket(f, p):
+    """Sight pixels, as (row, k, side) triples."""
+    ys, xs = np.nonzero(f == C.COL_SIGHT)
+    return list(zip(ys.tolist(), np.abs(xs - C.CX).tolist(), (xs < C.CX).tolist()))
+
+
 @pytest.mark.parametrize("mode", [Mode.M_APPROACH, Mode.M_SCORE])
-def test_sight_ticks_drawn_both_sides(mode, p):
+def test_sight_is_a_bracket_each_side(mode, p):
+    """R27: '[' left and ']' right: arms at the two sight rows (3 rows, 24 px,
+    pointing inward) joined by a 3 px vertical stroke at the outer column."""
     f = render.render(STATION_STOP.replace(mode=mode), p)
-    for row, k0 in ((p.sight_far, p.sight_k_far), (p.sight_near, p.sight_k_near)):
-        for y in range(row - C.SIGHT_TICK_HALF_ROWS, row + C.SIGHT_TICK_HALF_ROWS + 1):
-            left = f[y, C.CX - k0 - C.SIGHT_TICK_LEN + 1:C.CX - k0 + 1]
-            assert (left == C.COL_SIGHT).all()
-            right = f[y, C.CX + k0:min(C.CX + k0 + C.SIGHT_TICK_LEN, 800)]
-            assert (right == C.COL_SIGHT).all()
+    kv = p.sight_kv
+    h = C.SIGHT_ARM_HALF_ROWS
+    expect = set()
+    for y in range(p.sight_far - h, p.sight_near + h + 1):
+        arm = abs(y - p.sight_far) <= h or abs(y - p.sight_near) <= h
+        width = C.SIGHT_ARM_LEN if arm else C.SIGHT_STROKE_W
+        for k in range(kv - width + 1, kv + 1):
+            expect |= {(y, k, True), (y, k, False)}
+    assert set(_bracket(f, p)) == expect
+
+
+def test_every_bracket_pixel_stands_on_ballast(p):
+    f = render.render(STATION_STOP, p)
+    fr = render.frame_setup(STATION_STOP, p)
+    for y, k, _ in _bracket(f, p):
+        lr = render.line_setup(y, fr, p)
+        assert lr.band == render.BAND_GROUND and k < lr.bal_off and k >= lr.rail_out
 
 
 def test_overrun_past_the_sight_renders_without_bar(p):

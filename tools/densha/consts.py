@@ -119,8 +119,11 @@ CHEV_LOG2 = 8                   # chevron stripes 256 mm wide (bit 8 of lateral 
 STOP_SIGHT_Z = 6_000
 STOP_BAR_HALF = 150             # ground-plane stop bar: aim depth +- 150 mm
 SIGHT_TOL = 300                 # the sight marks bracket a +-300 mm error
-SIGHT_TICK_LEN = 32             # px, just outside the ballast edge, both sides
-SIGHT_TICK_HALF_ROWS = 1        # 3 rows thick
+# the sight is a bracket each side of the bed (R27): "[" left, "]" right
+SIGHT_ARM_LEN = 24              # px, arms point inward at the two sight rows
+SIGHT_ARM_HALF_ROWS = 1         # arms 3 rows thick
+SIGHT_STROKE_W = 3              # px, the vertical stroke joining the arms
+SIGHT_EDGE_MARGIN = 2           # px inside the ballast edge at the row above the far arm
 ACC_BITS = 30                   # chevron lateral accumulator, signed: (col - CX) * z_t
 
 # whistle sign: left side, a post and a board
@@ -244,7 +247,7 @@ HUD_DRIVE = (
               A_GOLD, None, 0, 0),
     )),
     # shelf, line 1: notch brackets
-    TextLine(510, 1, (
+    TextLine(506, 1, (
         Field(1, (Txt("POWER"),), A_GREY, None, 0, 0),
         Field(7, tuple(Notch("p_notch", i) for i in range(6)), A_GREEN, None, 0, 0),
         Field(14, (Txt("P"), Dig("p_notch", 0, -1)), A_GREEN, None, 0, 0),
@@ -256,7 +259,7 @@ HUD_DRIVE = (
         Field(48, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), A_YELLOW, None, 0, 0),
     )),
     # shelf, line 2 (4x): distance and speed
-    TextLine(530, 2, (
+    TextLine(524, 2, (
         Field(1, (Dig("dist_bcd", 3, 3), Dig("dist_bcd", 2, 3), Dig("dist_bcd", 1, 3),
                   Dig("dist_bcd", 0, -1), Txt("M")), A_WHITE, None, 0, 0),
         Field(13, (Dig("speed_bcd", 2, 2), Dig("speed_bcd", 1, 2), Dig("speed_bcd", 0, -1)),
@@ -264,13 +267,13 @@ HUD_DRIVE = (
         Field(17, (Txt("KM/H"),), A_GREY, None, 0, 0),
     )),
     # shelf, line 3: bank gap tags, next to their banks (C8)
-    TextLine(566, 1, (
+    TextLine(562, 1, (
         Field(1, (Txt("NOTCH GAP [ ! ]"),), A_ORANGE, En("gap_mask", 0xFC00), 1, 0),
-        Field(19, (Txt("NOTCH GAP [ ! ]"),), A_ORANGE, En("gap_mask", 0x03FC), 1, 0),
-        Field(35, (Txt("EMG ARMED [ ! ]"),), A_RED, En("eb_armed", 1), 0, 0),
+        Field(18, (Txt("NOTCH GAP [ ! ]"),), A_ORANGE, En("gap_mask", 0x03FC), 1, 0),
+        Field(34, (Txt("EMG ARMED [ ! ]"),), A_RED, En("eb_armed", 1), 0, 0),
     )),
     # shelf, line 4: status tags
-    TextLine(584, 1, (
+    TextLine(580, 1, (
         Field(1, (Txt("POWER CUT!"),), A_ORANGE, En("power_cut", 1), 0, 0),
         Field(19, (Txt("ATS"),), A_RED, En("ats", 1), 1, 0),
         Field(35, (Txt("OVERSPEED!"),), A_RED, En("overspeed", 1), 1, 0),
@@ -295,4 +298,63 @@ BANNERS = (                     # indexed by banner_t; BN_NONE draws nothing
     Banner("EMERGENCY BRAKE!", A_RED, 1),
     Banner("ATS BRAKE!", A_RED, 1),
     Banner("TIME OVER", A_RED, 0),
+)
+
+# ---- the controller check screen (M_CALIB; direction §4, ruling R20)
+#   Rcp(bit, want): switch `bit`'s receptor, '!' when up and '.' when down; green
+#   when it matches the departure posture `want`, red and blinking when it does not.
+# Derived values a field may name besides view fields (computed in frame setup):
+#   thr_ok = sw(15..10) all down; brk_ok = sw(9..0) all up; all_ok = both.
+Rcp = namedtuple("Rcp", "bit want")
+COL_TERM = 0x013                # terminal background
+CALIB_BORDER = 4                # px; cyan, gold while all_ok on the blink phase
+CALIB_THROTTLE_Y0 = 176
+CALIB_BRAKE_Y0 = 208
+CALIB_RECEPTOR_Y0 = 288         # the 4x receptor row
+CALIB_STATUS_Y0 = 384
+CALIB_START_Y0 = 416
+
+HUD_CALIB = (
+    TextLine(24, 1, (Field(9, (Txt("DENSHA 99  HARDWARE DIAGNOSTICS"),), A_CYAN, None, 0, 0),)),
+    TextLine(48, 1, (Field(8, (Txt("-- CONTROLLER CALIBRATION CHECK --"),), A_WHITE, None, 0, 0),)),
+    TextLine(88, 1, (Field(3, (Txt("SET THE CONSOLE FOR DEPARTURE:"),), A_GREY, None, 0, 0),)),
+    TextLine(CALIB_THROTTLE_Y0, 1, (
+        Field(3, (Txt("THROTTLE"),), A_WHITE, None, 0, 0),
+        Field(13, (Txt("SW15-10"),), A_GREY, None, 0, 0),
+        Field(22, (Txt("["),), A_GREY, None, 0, 0),
+        Field(23, tuple(Rcp(b, 0) for b in range(15, 9, -1)), A_WHITE, None, 0, 0),
+        Field(29, (Txt("]"),), A_GREY, None, 0, 0),
+        Field(35, (Sel("thr_ok", ("[ NG ]", "[ OK ]")),), AttrSel("thr_ok", (A_RED, A_GREEN)),
+              None, 0, 0),
+        Field(42, (Txt("NEUTRAL"),), A_GREY, None, 0, 0),
+    )),
+    TextLine(CALIB_BRAKE_Y0, 1, (
+        Field(3, (Txt("BRAKES"),), A_WHITE, None, 0, 0),
+        Field(13, (Txt("SW9-0"),), A_GREY, None, 0, 0),
+        Field(22, (Txt("["),), A_GREY, None, 0, 0),
+        Field(23, tuple(Rcp(b, 1) for b in range(9, -1, -1)), A_WHITE, None, 0, 0),
+        Field(33, (Txt("]"),), A_GREY, None, 0, 0),
+        Field(35, (Sel("brk_ok", ("[ NG ]", "[ OK ]")),), AttrSel("brk_ok", (A_RED, A_GREEN)),
+              None, 0, 0),
+        Field(42, (Txt("PARKED"),), A_GREY, None, 0, 0),
+    )),
+    TextLine(256, 1, (Field(3, (Txt("CONSOLE RECEPTORS"),), A_GREY, None, 0, 0),)),
+    TextLine(CALIB_RECEPTOR_Y0, 2, (
+        Field(2, tuple(Rcp(b, 0) for b in range(15, 9, -1)), A_WHITE, None, 0, 1),
+        Field(9, tuple(Rcp(b, 1) for b in range(9, 1, -1)), A_WHITE, None, 0, 1),
+        Field(18, (Rcp(1, 1), Rcp(0, 1)), A_WHITE, None, 0, 1),
+    )),
+    TextLine(328, 1, (
+        Field(4, (Txt("THROTTLE (P0)"),), A_GREY, None, 0, 0),
+        Field(18, (Txt("AIR BRAKES (B8)"),), A_GREY, None, 0, 0),
+        Field(35, (Txt("CORNER EB"),), A_GREY, None, 0, 0),
+    )),
+    TextLine(CALIB_STATUS_Y0, 1, (
+        Field(7, (Sel("all_ok", (">> SET THE SWITCHES SHOWN IN RED <<",
+                                 ">>  BOTH BANKS VERIFIED - READY  <<")),),
+              AttrSel("all_ok", (A_ORANGE, A_GREEN)), None, 0, 0),
+    )),
+    TextLine(CALIB_START_Y0, 1, (
+        Field(11, (Txt("PRESS [START] (BTNC) TO PLAY"),), A_GOLD, En("all_ok", 1), 1, 0),
+    )),
 )
