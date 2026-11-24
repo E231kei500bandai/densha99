@@ -19,13 +19,15 @@ def test_reciprocal_div10_exact_over_whole_range():
 
 
 def test_kmh_display_constant():
-    assert C.KMH_FROM_UV_K == (1 << C.KMH_FROM_UV_S) // C.UV_PER_KMH
-    # Pins the contract formula as written (architecture §3). K = 14230 is the
-    # floor of 2^32 / 301815, so an exact k km/h displays k - 1 (reported to the
-    # orchestrator at M1; display-only, Stage 2 decides).
-    for kmh in range(0, 101):
-        shown = (kmh * C.UV_PER_KMH * C.KMH_FROM_UV_K) >> C.KMH_FROM_UV_S
-        assert shown in (kmh - 1, kmh)
+    """R22: a train exactly on k km/h reads k, and the display never runs backwards."""
+    def display(vel):
+        return (vel * C.KMH_FROM_UV_K) >> C.KMH_FROM_UV_S
+    for kmh in range(0, 128):
+        assert display(kmh * C.UV_PER_KMH) == kmh
+    vel = np.arange(0, 128 * C.UV_PER_KMH, 997, dtype=np.int64)
+    shown = (vel * C.KMH_FROM_UV_K) >> C.KMH_FROM_UV_S
+    assert (np.diff(shown) >= 0).all()
+    assert int(vel[-1]) * C.KMH_FROM_UV_K < (1 << 40)
 
 
 def test_projection_is_power_of_two_and_consts_agree_with_derivation():
@@ -50,9 +52,14 @@ def test_zlut_is_floor_and_monotonic():
     assert all(p.zlut[r] > p.zlut[r + 1] for r in range(1, C.R_MAX + 1))
 
 
-def test_alt_camera_derives_its_own_bounds():
-    p = tables.build_params(log2_cam_h=10)
-    assert p.fh == 1 << 19 and p.z_min == 1025 and p.z_far == 1 << 17
+def test_camera_candidates_derive_their_own_bounds():
+    b = tables.CAMERAS["B"]
+    assert b.fh == 1 << 19 and b.z_min == 1025 and b.z_far == (1 << 23) // 96
+    c = tables.CAMERAS["C"]
+    assert c.fh == 1 << 20 and c.log2_cam_h == 10 and c.zlut == tables.DEFAULT.zlut
+    assert tables.CAMERAS["A"] == tables.DEFAULT
+    for p in tables.CAMERAS.values():
+        assert p.z_far < (1 << C.Z_BITS) and 2 * p.z_far < (1 << C.DIV_REM_BITS)
 
 
 def test_hill_rom_fits():
@@ -63,10 +70,23 @@ def test_hill_rom_fits():
 
 
 def test_gantry_slots_cover_every_visible_gantry():
-    p = tables.build_params()
     pitch = 1 << C.GANTRY_PITCH_LOG2
-    assert ((p.z_far - p.z_min) >> C.GANTRY_PITCH_LOG2) + 1 <= C.GANTRY_SLOTS
-    assert pitch >= p.z_min
+    need = [((p.z_far - p.z_min) >> C.GANTRY_PITCH_LOG2) + 1 for p in tables.CAMERAS.values()]
+    assert max(need) == C.GANTRY_SLOTS          # no slot that can never be live
+    assert all(pitch >= p.z_min for p in tables.CAMERAS.values())
+
+
+def test_aliasing_rows_match_the_pitches():
+    """On the deepest camera (FH = 2^20): from R_TIE_MIN down, no row spans more
+    than one tie length, so no tie is skipped (R23); from R_GRASS_MIN down, no
+    row spans more than half a grass band (R21)."""
+    fh = 1 << 20
+    tie_len = 1 << C.TIE_LEN_LOG2
+    half_band = 1 << (C.GRASS_PITCH_LOG2 - 2)
+    def first_ok(span):
+        return next(r for r in range(1, 300) if fh // r - fh // (r + 1) <= span)
+    assert C.R_TIE_MIN == first_ok(tie_len) == 45
+    assert C.R_GRASS_MIN == first_ok(half_band) == 23
 
 
 def test_route_is_ordered_and_starts_at_zero():

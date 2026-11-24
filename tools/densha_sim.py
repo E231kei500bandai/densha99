@@ -4,6 +4,8 @@
     python3 tools/densha_sim.py            write the shots, print their paths
     python3 tools/densha_sim.py --alt      also write docs/shots/alt_camh1024.png
                                            (CAM_H = 1024, for the taste gate)
+    python3 tools/densha_sim.py --look     also write docs/shots/look_camera.png
+                                           (cameras A, B, C side by side, R24)
     python3 tools/densha_sim.py --stats    print frame/line setup cycle counts
 
 Frames are 12-bit; a 4-bit channel c is written to PNG as c * 17.
@@ -13,7 +15,7 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -45,9 +47,30 @@ def contact_sheet(frames, gutter=8):
     return sheet
 
 
+def camera_sheet(gutter=8):
+    """Cruising under cameras A, B, C, left to right, labelled in the visor."""
+    names = sorted(tables.CAMERAS)
+    frames = [render.render(CRUISING, tables.CAMERAS[n]) for n in names]
+    h, w = frames[0].shape
+    sheet = np.zeros((h, len(frames) * w + (len(frames) - 1) * gutter), dtype=np.uint16)
+    for i, f in enumerate(frames):
+        sheet[:, i * (w + gutter):i * (w + gutter) + w] = f
+    img = Image.fromarray(to_rgb8(sheet), "RGB")
+    draw = ImageDraw.Draw(img)
+    for i, n in enumerate(names):
+        p = tables.CAMERAS[n]
+        label = "{}   FOCAL {}   CAM_H {}".format(n, 1 << (p.log2_fh - p.log2_cam_h),
+                                                   1 << p.log2_cam_h)
+        draw.text((i * (w + gutter) + 16, 24), label, fill=(255, 255, 255))
+    path = os.path.join(SHOTS, "look_camera.png")
+    img.save(path)
+    return path
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--alt", action="store_true", help="also render the CAM_H = 1024 frame")
+    ap.add_argument("--look", action="store_true", help="also render the camera sheet")
     ap.add_argument("--stats", action="store_true", help="print setup cycle counts")
     a = ap.parse_args(argv)
     os.makedirs(SHOTS, exist_ok=True)
@@ -58,6 +81,8 @@ def main(argv=None):
     if a.alt:
         paths.append(save_png(render.render(CRUISING, tables.build_params(log2_cam_h=10)),
                               "alt_camh1024.png"))
+    if a.look:
+        paths.append(camera_sheet())
     for p in paths:
         print(p)
     if a.stats:

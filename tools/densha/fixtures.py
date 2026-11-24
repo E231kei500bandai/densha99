@@ -29,13 +29,14 @@ CRUISING = View(
 )
 
 
-def motion_frames(base=CRUISING, vel=VEL_85, n=4):
-    """n consecutive frames: pos_q advances by vel per frame (architecture §3),
-    pos_mm = pos_q >> 16, frame_ctr counts."""
+def motion_frames(base=CRUISING, vel=VEL_85, n=4, step=1):
+    """n frames, `step` frames apart: pos_q advances by vel per frame
+    (architecture §3), pos_mm = pos_q >> 16, frame_ctr counts."""
     pos_q = hw.u(base.pos_mm << 16, 40, "pos_q")
     out = []
     for k in range(n):
         out.append(base.replace(pos_mm=pos_q >> 16,
-                                frame_ctr=hw.u((base.frame_ctr + k) & 0xFF, 8)))
-        pos_q = hw.add(pos_q, vel, 40, name="pos_q")
+                                frame_ctr=hw.u((base.frame_ctr + k * step) & 0xFF, 8)))
+        for _ in range(step):
+            pos_q = hw.add(pos_q, vel, 40, name="pos_q")
     return out

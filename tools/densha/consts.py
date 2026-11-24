@@ -32,7 +32,7 @@ RENDER_LATENCY = 3              # pixel pipeline stages (<= 4)
 # ----------------------------------------------------------------- §3 units
 UV_PER_KMH = 301_815            # 1 km/h in UV (2^-16 mm per frame)
 UV_PER_KMHS = 5_004             # 1 km/h/s in UV per frame
-KMH_FROM_UV_K = 14_230          # speed_kmh = (vel * K) >> S
+KMH_FROM_UV_K = 14_231          # speed_kmh = (vel * K) >> S; rounded up (R22)
 KMH_FROM_UV_S = 32
 
 # exact reciprocal multiplies for 0 <= x <= 2^24 (proved exhaustively in tests)
@@ -66,6 +66,8 @@ CX = 400
 HORIZON_Y = 240
 LOG2_FOCAL = 9                  # FOCAL = 512 px
 LOG2_CAM_H = 11                 # CAM_H = 2048 mm; lateral px = (w * r) >> 11
+# camera candidates for the look pass (R24): (LOG2_FOCAL, LOG2_CAM_H)
+CAMERAS = (("A", 9, 11), ("B", 9, 10), ("C", 10, 10))
 R_MAX = 259                     # last ground row: 240 + 259 = 499
 ZLUT_BITS = 21                  # floor(2^20 / r), r = 1..260
 
@@ -74,10 +76,10 @@ ZLUT_BITS = 21                  # floor(2^20 / r), r = 1..260
 RQ_FRAC = 4                     # r_q is r with 4 fractional bits
 RQ_BITS = 13                    # quotient width: r_q < 8192, r < 512
 Z_MIN = 2_049                   # nearest object depth; 2^24 / Z_MIN < 2^13
-R_OBJ_MIN = 4                   # farthest object row; objects with r < 4 culled
-Z_FAR = 262_144                 # 2^24 / Z_FAR = R_OBJ_MIN << RQ_FRAC
-Z_BITS = 19                     # an object depth that reaches the divide fits 19 bits
-DIV_REM_BITS = 20               # divider partial remainder (< 2 * Z_FAR)
+R_OBJ_MIN = 6                   # farthest object row; nearer the horizon gantries nest into noise
+Z_FAR = 174_762                 # floor(2^24 / (R_OBJ_MIN << RQ_FRAC))
+Z_BITS = 18                     # an object depth that reaches the divide fits 18 bits
+DIV_REM_BITS = 19               # divider partial remainder (< 2 * Z_FAR)
 
 PLATFORM_PLANE_SHIFT = 1        # platform top is a plane CAM_H >> 1 below the eye
 
@@ -88,12 +90,16 @@ TIE_HALF_LEN = 1_000
 BALLAST_HALF = 1_700
 LATERAL_BITS = 12               # every lateral dimension above is < 4096 mm
 TIE_PITCH_LOG2 = 11             # 2.048 m
-TIE_BIT = 10                    # tie where bit 10 of (ZLUT[r] + pos_mm) is 0
-R_TIE_MIN = 32                  # below this row ties alias; draw the blend
+TIE_LEN_LOG2 = 9                # 512 mm tie: bits 10..9 of (ZLUT[r] + pos_mm) both 0 (R23)
+R_TIE_MIN = 45                  # below this a row spans > 512 mm and can skip a tie; draw the blend
+
+# grass bands on the embankment (R21): two tones, bit 12 of (ZLUT[r] + pos_mm)
+GRASS_PITCH_LOG2 = 13           # 8.192 m: two 4.096 m bands
+R_GRASS_MIN = 23                # a row spans > 2048 mm (half a band) below this; draw the blend
 
 # gantries: two posts and a cross-beam, every 2^15 mm
 GANTRY_PITCH_LOG2 = 15          # 32.768 m
-GANTRY_SLOTS = 8
+GANTRY_SLOTS = 6                # covers Z_MIN..Z_FAR at the 2^15 pitch
 GANTRY_LAT = 2_600
 GANTRY_HALF_W = 100
 GANTRY_H = 7_000
@@ -134,9 +140,11 @@ SKY_BANDS = (                   # (first row, colour): royal blue to cyan haze
     (160, 0x27F), (180, 0x49F), (200, 0x5AF), (220, 0x6BF),
 )
 COL_HILL = 0x284
-COL_EMBANKMENT = 0x1A3
+COL_EMBANKMENT = 0x1A3          # grass band A (direction's emerald)
+COL_EMBANKMENT_DARK = 0x192     # grass band B, one step darker
+COL_EMBANKMENT_FAR = 0x193      # grass below R_GRASS_MIN: the two bands blended
 COL_BALLAST = 0x556
 COL_RAIL = 0xFFF
 COL_TIE = 0x743
-COL_TIE_FAR = 0x644             # the bed below R_TIE_MIN: tie and ballast averaged
+COL_TIE_FAR = 0x655             # the bed below R_TIE_MIN: 25 % tie, 75 % ballast
 COL_GANTRY = 0x334

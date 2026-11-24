@@ -48,8 +48,8 @@ def build_hill():
     return tuple(out)
 
 
-def build_params(log2_cam_h=C.LOG2_CAM_H):
-    log2_fh = C.LOG2_FOCAL + log2_cam_h
+def build_params(log2_cam_h=C.LOG2_CAM_H, log2_focal=C.LOG2_FOCAL):
+    log2_fh = log2_focal + log2_cam_h
     fh = 1 << log2_fh
     num = fh << C.RQ_FRAC
     z_min = num // (1 << C.RQ_BITS) + 1            # smallest z with quotient < 2^RQ_BITS
@@ -67,3 +67,4 @@ def build_params(log2_cam_h=C.LOG2_CAM_H):
 
 
 DEFAULT = build_params()
+CAMERAS = dict((name, build_params(log2_cam_h=h, log2_focal=f)) for name, f, h in C.CAMERAS)

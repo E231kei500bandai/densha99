@@ -187,13 +187,21 @@ def line_setup(y, fr, p=tables.DEFAULT):
     bal_off = lateral(C.BALLAST_HALF)
     cycles += 4                                             # four multiplies
 
-    phase = hw.add(z, fr.pos, 25, name="tie.phase")
+    # one 25-bit add serves ties and grass: a bit-select of it is "depth mod pitch"
+    phase = hw.add(z, fr.pos, 25, name="phase")
     far_bed = r < C.R_TIE_MIN
-    tie_on = (not far_bed) and ((phase >> C.TIE_BIT) & 1) == 0
+    tie_bits = (phase >> C.TIE_LEN_LOG2) & ((1 << (C.TIE_PITCH_LOG2 - C.TIE_LEN_LOG2)) - 1)
+    tie_on = (not far_bed) and tie_bits == 0
+    if r < C.R_GRASS_MIN:
+        grass = C.COL_EMBANKMENT_FAR
+    elif (phase >> (C.GRASS_PITCH_LOG2 - 1)) & 1:
+        grass = C.COL_EMBANKMENT_DARK
+    else:
+        grass = C.COL_EMBANKMENT
     cycles += 1
 
     return Regs(band=BAND_GROUND, y=y, ys=ys, r=r, z=z, rail_in=rail_in, rail_out=rail_out,
-                tie_off=tie_off, bal_off=bal_off, tie_on=tie_on, far_bed=far_bed,
+                tie_off=tie_off, bal_off=bal_off, tie_on=tie_on, far_bed=far_bed, grass=grass,
                 post_on=post_on, beam_on=beam_on, cycles=cycles)
 
 
@@ -221,7 +229,7 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
         hill = np.asarray(p.hill, dtype=np.int32)[HILL_IDX]          # HILL ROM, col >> 2
         out = np.where(lr.hup < hill, C.COL_HILL, lr.sky)
     else:
-        out = np.full(C.H_ACTIVE, C.COL_EMBANKMENT, dtype=np.int32)
+        out = np.full(C.H_ACTIVE, lr.grass, dtype=np.int32)
         out = np.where(K < lr.bal_off, C.COL_BALLAST, out)
         bed = K < lr.tie_off
         if lr.far_bed:

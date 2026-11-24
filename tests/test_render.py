@@ -1,100 +1,109 @@
-"""Stage 0 M2: the scene (sky, hills, ground, rails, ties, gantries) and the
-render phases' budgets. Conditions C1..C4, C9 of the Stage 0 approval."""
+"""Stage 0 M2/M2a: the scene (sky, hills, ground, rails, ties, grass, gantries)
+and the render phases' budgets. Conditions C1..C4, C9; rulings R21..R24.
+
+Every test that takes `p` runs under each camera candidate A, B, C (R24): the
+camera must stay a pure consts.py choice."""
 import numpy as np
 import pytest
 
 from densha import consts as C
 from densha import hw, render, tables
 from densha.fixtures import CRUISING, motion_frames
-from densha.view import View, Mode
 
-P = tables.DEFAULT
 SKY = {c for _, c in C.SKY_BANDS}
-TRACK = {C.COL_RAIL, C.COL_TIE, C.COL_TIE_FAR, C.COL_BALLAST, C.COL_EMBANKMENT}
+GRASS = {C.COL_EMBANKMENT, C.COL_EMBANKMENT_DARK, C.COL_EMBANKMENT_FAR}
+TRACK = {C.COL_RAIL, C.COL_TIE, C.COL_TIE_FAR, C.COL_BALLAST} | GRASS
+TIE_PITCH = 1 << C.TIE_PITCH_LOG2
+GRASS_PITCH = 1 << C.GRASS_PITCH_LOG2
 
 
-@pytest.fixture(scope="module")
-def cruising():
-    return render.render(CRUISING)
+@pytest.fixture(scope="module", params=sorted(tables.CAMERAS))
+def p(request):
+    return tables.CAMERAS[request.param]
+
+
+_frames = {}
+
+
+def frame(v, p):
+    key = (v, p.log2_fh, p.log2_cam_h)
+    if key not in _frames:
+        _frames[key] = render.render(v, p)
+    return _frames[key]
 
 
 # ------------------------------------------------------------- C1 divider
-def test_divider_exact_for_every_depth_in_range():
-    """r_q from the bit-serial divide equals floor(2^24 / z) for every z from
-    Z_MIN to Z_FAR (// is the reference only; the hardware path never uses it)."""
-    num = 1 << (P.log2_fh + C.RQ_FRAC)
-    for z in range(C.Z_MIN, C.Z_FAR + 1):
-        rq, cyc = render.rq_of_depth(z, P)
+def test_divider_exact_for_every_depth_in_range(p):
+    """r_q from the bit-serial divide equals floor(2^(FH+4) / z) for every z in
+    [z_min, z_far] (// is the reference only; the hardware path never uses it)."""
+    num = 1 << (p.log2_fh + C.RQ_FRAC)
+    for z in range(p.z_min, p.z_far + 1):
+        rq, cyc = render.rq_of_depth(z, p)
         assert rq == num // z
         assert cyc == C.RQ_BITS
-    assert render.rq_of_depth(C.Z_MIN, P)[0] < (1 << C.RQ_BITS)
+    assert render.rq_of_depth(p.z_min, p)[0] < (1 << C.RQ_BITS)
 
 
-@pytest.mark.parametrize("z", [0, 1, C.Z_MIN - 1, C.Z_FAR + 1])
-def test_divider_refuses_depths_outside_range(z):
-    with pytest.raises(hw.WidthError):
-        render.rq_of_depth(z, P)
-
-
-def test_alt_camera_divider_matches_reference():
-    pa = tables.build_params(log2_cam_h=10)
-    num = 1 << (pa.log2_fh + C.RQ_FRAC)
-    for z in range(pa.z_min, pa.z_far + 1, 13):
-        assert render.rq_of_depth(z, pa)[0] == num // z
+def test_divider_refuses_depths_outside_range(p):
+    for z in (0, 1, p.z_min - 1, p.z_far + 1):
+        with pytest.raises(hw.WidthError):
+            render.rq_of_depth(z, p)
 
 
 # ------------------------------------------------------- C2 foot on ground
-def test_foot_row_is_the_ground_row_whose_depth_brackets_it():
+def test_foot_row_is_the_ground_row_whose_depth_brackets_it(p):
     """ZLUT[f+1] < z <= ZLUT[f], f = r_q >> 4, for every z (ZLUT is floor)."""
-    for z in range(C.Z_MIN, C.Z_FAR + 1):
-        g = render.gantry_slot(z, P)
+    for z in range(p.z_min, p.z_far + 1):
+        g = render.gantry_slot(z, p)
         f = g.foot - C.HORIZON_Y
         if f <= C.R_MAX:
-            assert P.zlut[f + 1] < z <= P.zlut[f], z
+            assert p.zlut[f + 1] < z <= p.zlut[f], z
         else:
             assert g.foot > C.VIEW_BOT
 
 
 # ------------------------------------------------------------ gantries
-def test_gantry_slots_suffice_for_every_phase():
+def test_gantry_slots_suffice_for_every_phase(p):
     pitch = 1 << C.GANTRY_PITCH_LOG2
     for pos in range(0, 2 * pitch, 97):
-        fr = render.frame_setup(CRUISING.replace(pos_mm=pos), P)
+        fr = render.frame_setup(CRUISING.replace(pos_mm=pos), p)
         zs = [g.z for g in fr.gantries if g.valid]
         assert 1 <= len(zs) <= C.GANTRY_SLOTS
-        assert min(zs) >= C.Z_MIN and max(zs) <= C.Z_FAR
-        # no visible gantry left out: the next one beyond the last slot is culled
-        assert max(zs) + pitch > C.Z_FAR or len(zs) == C.GANTRY_SLOTS
+        assert min(zs) >= p.z_min and max(zs) <= p.z_far
+        # no visible gantry left out: the next one beyond the last live slot is culled
+        assert max(zs) + pitch > p.z_far
 
 
-def test_gantry_never_grows_as_it_recedes():
+def test_gantry_never_grows_as_it_recedes(p):
     prev = None
-    for z in range(C.Z_MIN, C.Z_FAR + 1, 7):
-        g = render.gantry_slot(z, P)
+    for z in range(p.z_min, p.z_far + 1, 7):
+        g = render.gantry_slot(z, p)
         size = (g.foot - g.top, g.outer, g.outer - g.inner)
         if prev is not None:
             assert all(a <= b for a, b in zip(size, prev)), z
         prev = size
 
 
-def test_gantry_near_cull_is_off_screen():
-    """At Z_MIN the post's inner edge is already off both sides of the screen,
+def test_gantry_near_cull_is_off_screen(p):
+    """At z_min the post's inner edge is already off both sides of the screen,
     so culling nearer gantries can never be seen."""
-    g = render.gantry_slot(C.Z_MIN, P)
-    assert g.inner > C.CX
+    assert render.gantry_slot(p.z_min, p).inner > C.CX
 
 
-def test_off_route_end_renders():
+def test_farthest_gantry_is_not_noise(p):
+    """The farthest drawn gantry is at least 6 px wide between its posts."""
+    g = render.gantry_slot(p.z_far, p)
+    assert 2 * g.inner - 1 >= 6
+
+
+def test_off_route_end_renders(p):
     for pos in (C.ROUTE[-1].end + 1, (1 << 24) - 1):
-        f = render.render(CRUISING.replace(pos_mm=pos))
-        assert f.shape == (600, 800)
+        assert render.render(CRUISING.replace(pos_mm=pos), p).shape == (600, 800)
 
 
 # ------------------------------------------------------------- C3 shake
 @pytest.mark.parametrize("ctr", [0, 1])
-@pytest.mark.parametrize("cam", [11, 10])
-def test_shake_never_leaves_a_table(ctr, cam):
-    p = tables.build_params(log2_cam_h=cam)
+def test_shake_never_leaves_a_table(ctr, p):
     v = CRUISING.replace(fx_shake=1, frame_ctr=ctr)
     fr = render.frame_setup(v, p)
     assert fr.dy in (C.SHAKE_DY, -C.SHAKE_DY)
@@ -107,118 +116,145 @@ def test_shake_never_leaves_a_table(ctr, cam):
     render.render(v, p)
 
 
-def test_shake_edges_repeat_the_last_scene_row():
-    v = CRUISING.replace(fx_shake=1, frame_ctr=1)          # dy = +4: scene moves up
-    f = render.render(v)
+def test_shake_edges_repeat_the_last_scene_row(p):
+    f = render.render(CRUISING.replace(fx_shake=1, frame_ctr=1), p)   # dy = +4
     for y in range(C.VIEW_BOT - C.SHAKE_DY, C.VIEW_BOT + 1):
         assert (f[y] == f[C.VIEW_BOT]).all()
 
 
 # ------------------------------------------------------- C4 budgets
-def test_frame_setup_budget():
-    worst = max(render.frame_setup(v, P).cycles for v in [CRUISING] + motion_frames())
+def test_frame_setup_budget(p):
+    worst = max(render.frame_setup(v, p).cycles for v in [CRUISING] + motion_frames())
     assert worst <= C.FRAME_SETUP_BUDGET
 
 
-def test_line_setup_budget():
-    fr = render.frame_setup(CRUISING, P)
-    worst = max(render.line_setup(y, fr, P).cycles for y in range(C.V_ACTIVE))
+def test_line_setup_budget(p):
+    fr = render.frame_setup(CRUISING, p)
+    worst = max(render.line_setup(y, fr, p).cycles for y in range(C.V_ACTIVE))
     assert 0 < worst <= C.LINE_SETUP_BUDGET
 
 
-def test_stats_report_both_budgets():
-    st = render.stats(CRUISING)
+def test_stats_report_both_budgets(p):
+    st = render.stats(CRUISING, p)
     assert st["frame_setup_cycles"] <= C.FRAME_SETUP_BUDGET
     assert st["line_setup_worst"] <= C.LINE_SETUP_BUDGET
 
 
 # ------------------------------------------------- widths & determinism
-def test_every_pixel_is_12_bit(cruising):
-    assert cruising.shape == (C.V_ACTIVE, C.H_ACTIVE)
-    assert cruising.min() >= 0 and cruising.max() <= 0xFFF
+def test_every_pixel_is_12_bit(p):
+    f = frame(CRUISING, p)
+    assert f.shape == (C.V_ACTIVE, C.H_ACTIVE)
+    assert f.min() >= 0 and f.max() <= 0xFFF
 
 
-def test_render_is_deterministic(cruising):
-    assert (render.render(CRUISING) == cruising).all()
+def test_render_is_deterministic(p):
+    assert (render.render(CRUISING, p) == frame(CRUISING, p)).all()
 
 
 # ------------------------------------------------------- geometry (C9)
-def test_ground_rows_mirror_symmetric_about_400(cruising):
-    g = cruising[C.HORIZON_Y + 1:C.VIEW_BOT + 1]
-    left = g[:, 1:400][:, ::-1]           # cols 399..1
-    right = g[:, 401:800]                 # cols 401..799
-    assert (left == right).all()
+def test_ground_rows_mirror_symmetric_about_400(p):
+    g = frame(CRUISING, p)[C.HORIZON_Y + 1:C.VIEW_BOT + 1]
+    assert (g[:, 1:400][:, ::-1] == g[:, 401:800]).all()
 
 
-def test_rails_meet_at_vanishing_point(cruising):
+def test_rails_meet_at_vanishing_point(p):
     """Least-squares line through the left rail's centre over rows 300..499,
     extended to offset 0, lands within 2 px of (400, 240)."""
+    f = frame(CRUISING, p)
     ys, offs = [], []
     for y in range(300, C.VIEW_BOT + 1):
-        cols = np.nonzero(cruising[y, :C.CX] == C.COL_RAIL)[0]
+        cols = np.nonzero(f[y, :C.CX] == C.COL_RAIL)[0]
         ys.append(y)
         offs.append(C.CX - cols.mean() + 0.5)     # pixel centre to continuous offset
     slope, icpt = np.polyfit(offs, ys, 1)
     assert abs(icpt - C.HORIZON_Y) <= 2
-    first = np.nonzero(cruising[C.HORIZON_Y + 1] == C.COL_RAIL)[0]
+    first = np.nonzero(f[C.HORIZON_Y + 1] == C.COL_RAIL)[0]
     assert len(first) and all(abs(c - C.CX) <= 2 for c in first)
 
 
-def test_visor_and_shelf_hold_no_scene(cruising):
-    for rows in (cruising[:C.VIEW_TOP], cruising[C.SHELF_TOP:]):
+def test_visor_and_shelf_hold_no_scene(p):
+    f = frame(CRUISING, p)
+    for rows in (f[:C.VIEW_TOP], f[C.SHELF_TOP:]):
         assert not (set(np.unique(rows).tolist()) & (SKY | TRACK | {C.COL_HILL, C.COL_GANTRY}))
 
 
-def test_viewport_holds_sky_above_and_ground_below(cruising):
-    assert set(np.unique(cruising[C.VIEW_TOP:C.VIEW_TOP + 1]).tolist()) & SKY
-    assert C.COL_EMBANKMENT in cruising[C.VIEW_BOT]
+def test_viewport_holds_sky_above_and_ground_below(p):
+    f = frame(CRUISING, p)
+    assert set(np.unique(f[C.VIEW_TOP]).tolist()) & SKY
+    assert set(np.unique(f[C.VIEW_BOT]).tolist()) <= TRACK | {C.COL_GANTRY}   # B, C: ballast fills it
 
 
 # ------------------------------------------------------------- motion
-def _ground_without_gantries(f):
-    g = f[C.HORIZON_Y + 1:C.VIEW_BOT + 1].copy()
-    return g
+def _ground(f):
+    return f[C.HORIZON_Y + 1:C.VIEW_BOT + 1]
 
 
-def test_one_gantry_pitch_reproduces_the_frame():
-    a = render.render(CRUISING)
-    b = render.render(CRUISING.replace(pos_mm=CRUISING.pos_mm + (1 << C.GANTRY_PITCH_LOG2)))
-    assert (a == b).all()
+def _shift(p, d):
+    return render.render(CRUISING.replace(pos_mm=CRUISING.pos_mm + d), p)
 
 
-def test_one_tie_pitch_reproduces_the_ground_and_half_does_not():
-    base = render.render(CRUISING)
-    one = render.render(CRUISING.replace(pos_mm=CRUISING.pos_mm + (1 << C.TIE_PITCH_LOG2)))
-    half = render.render(CRUISING.replace(pos_mm=CRUISING.pos_mm + (1 << (C.TIE_PITCH_LOG2 - 1))))
-    g0, g1, gh = (_ground_without_gantries(f) for f in (base, one, half))
-    mask = (g0 != C.COL_GANTRY) & (g1 != C.COL_GANTRY) & (gh != C.COL_GANTRY)
-    assert (g0[mask] == g1[mask]).all()
-    assert not (g0[mask] == gh[mask]).all()
+def test_one_gantry_pitch_reproduces_the_frame(p):
+    assert (frame(CRUISING, p) == _shift(p, 1 << C.GANTRY_PITCH_LOG2)).all()
 
 
-def test_far_bed_is_static_below_r_tie_min():
-    rows = []
+@pytest.mark.parametrize("pitch,colours", [
+    (TIE_PITCH, {C.COL_TIE, C.COL_BALLAST}),
+    (GRASS_PITCH, {C.COL_EMBANKMENT, C.COL_EMBANKMENT_DARK}),
+])
+def test_one_pitch_reproduces_the_layer_and_half_does_not(p, pitch, colours):
+    """Ties (R23) and grass bands (R21): +1 pitch gives the same layer outside
+    gantries; +half a pitch moves it. (The grass pitch is a multiple of the tie
+    pitch, so the grass check covers the whole ground; the tie check leaves the
+    grass out, since one tie pitch moves the grass by a quarter band.)"""
+    g0 = _ground(frame(CRUISING, p))
+    g1 = _ground(_shift(p, pitch))
+    gh = _ground(_shift(p, pitch >> 1))
+    clear = (g0 != C.COL_GANTRY) & (g1 != C.COL_GANTRY) & (gh != C.COL_GANTRY)
+    if pitch < GRASS_PITCH:
+        clear &= ~np.isin(g0, list(GRASS)) & ~np.isin(g1, list(GRASS))
+    assert (g0[clear] == g1[clear]).all()
+    layer = clear & np.isin(g0, list(colours))
+    assert not (g0[layer] == gh[layer]).all()
+
+
+def _row_regs(p, pos, rows):
+    fr = render.frame_setup(CRUISING.replace(pos_mm=pos), p)
+    return [render.line_setup(C.HORIZON_Y + r, fr, p) for r in rows]
+
+
+def test_far_bed_and_far_grass_are_static(p):
+    tie_rows = range(1, C.R_TIE_MIN)
+    grass_rows = range(1, C.R_GRASS_MIN)
+    ref_t = ref_g = None
     for k in range(16):
-        v = CRUISING.replace(pos_mm=CRUISING.pos_mm + 137 * k)
-        fr = render.frame_setup(v, P)
-        regs = []
-        for r in range(1, C.R_TIE_MIN):
-            lr = render.line_setup(C.HORIZON_Y + r, fr, P)
-            assert not lr.tie_on
-            regs.append((lr.rail_in, lr.rail_out, lr.tie_off, lr.bal_off, lr.far_bed))
-        rows.append(regs)
-    assert all(r == rows[0] for r in rows)
+        pos = CRUISING.pos_mm + 389 * k
+        t = [(lr.rail_in, lr.rail_out, lr.tie_off, lr.bal_off, lr.far_bed, lr.tie_on)
+             for lr in _row_regs(p, pos, tie_rows)]
+        g = [lr.grass for lr in _row_regs(p, pos, grass_rows)]
+        assert not any(x[-1] for x in t)
+        assert set(g) == {C.COL_EMBANKMENT_FAR}
+        ref_t = ref_t or t
+        ref_g = ref_g or g
+        assert t == ref_t and g == ref_g
 
 
-def test_ties_are_sampled_from_r_tie_min():
-    fr = render.frame_setup(CRUISING, P)
-    for r in range(C.R_TIE_MIN, C.R_MAX + 1):
-        lr = render.line_setup(C.HORIZON_Y + r, fr, P)
-        expect = not ((P.zlut[r] + CRUISING.pos_mm) >> C.TIE_BIT) & 1
-        assert lr.tie_on == expect
+def test_ties_and_grass_sampled_from_their_first_rows(p):
+    for lr in _row_regs(p, CRUISING.pos_mm, range(1, C.R_MAX + 1)):
+        phase = p.zlut[lr.r] + CRUISING.pos_mm
+        if lr.r >= C.R_TIE_MIN:
+            assert lr.tie_on == (((phase >> C.TIE_LEN_LOG2) & 3) == 0)
+        if lr.r >= C.R_GRASS_MIN:
+            dark = (phase >> (C.GRASS_PITCH_LOG2 - 1)) & 1
+            assert lr.grass == (C.COL_EMBANKMENT_DARK if dark else C.COL_EMBANKMENT)
+
+
+def test_ties_cover_a_quarter_of_the_pitch(p):
+    on = sum(1 for d in range(0, TIE_PITCH, 8)
+             if ((d >> C.TIE_LEN_LOG2) & 3) == 0)
+    assert on * 4 == TIE_PITCH >> 3
 
 
 def test_motion_frames_advance_by_one_frame_of_85_kmh():
-    fs = motion_frames()
+    fs = motion_frames(step=1)
     steps = [b.pos_mm - a.pos_mm for a, b in zip(fs, fs[1:])]
     assert all(s in (391, 392) for s in steps)
