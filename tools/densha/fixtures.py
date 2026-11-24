@@ -63,3 +63,25 @@ STATION_STOP = View(
     banner=Banner.BN_BRAKE_ZONE,
     wipe=600,
 )
+
+
+PERFECT_STOP = View(
+    mode=Mode.M_SCORE,
+    frame_ctr=0x90,
+    pos_mm=C.ROUTE[2].stop_line - 40,         # 4 cm short of the STEVENS stop line
+    leg=0,
+    speed_bcd=0x000,
+    dist_bcd=0x0000,
+    err_bcd=0x004,
+    err_over=0,
+    dock=1,
+    sw=0b0000_0011_1100_0000,                 # B4 held
+    p_notch=0,
+    b_notch=4,
+    aspect=Aspect.A_YELLOW,
+    limit_bcd=0x45,
+    time_bcd=0x2534,
+    score_bcd=0x002250,
+    banner=Banner.BN_PERFECT,
+    wipe=600,
+)

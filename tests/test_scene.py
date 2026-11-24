@@ -54,14 +54,14 @@ def test_platform_top_rows_follow_the_raised_plane(p):
         assert lr.top_on == (fr.pf.z_a <= zt <= fr.pf.z_b)
 
 
-def test_chevron_rows_bracket_the_stop_line(p):
+def test_chevron_rows_bracket_the_sight_depth(p):
     f = render.render(STATION_STOP, p)
     fr = render.frame_setup(STATION_STOP, p)
     rows = [y for y in range(C.V_ACTIVE) if colours(f[y]) & CHEV]
     assert rows
     for y in rows:
         zt = p.zlut[y - C.HORIZON_Y] >> C.PLATFORM_PLANE_SHIFT
-        assert abs(zt - fr.pf.z_s) <= C.CHEV_HALF
+        assert abs(zt - (fr.pf.z_s + C.STOP_SIGHT_Z)) <= C.CHEV_HALF     # R25
     for y in rows:
         assert colours(f[y]) >= CHEV          # both colours in every chevron row
 

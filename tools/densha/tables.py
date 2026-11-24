@@ -10,6 +10,7 @@ import math
 from collections import namedtuple
 
 from . import consts as C
+from . import font as F
 
 Params = namedtuple("Params", [
     "log2_cam_h",   # lateral px = (w * r) >> log2_cam_h
@@ -20,6 +21,10 @@ Params = namedtuple("Params", [
     "z_far",        # farthest object depth drawn (r_q >= R_OBJ_MIN << RQ_FRAC)
     "rq_bits",
     "hill",         # silhouette height (px above horizon) per 4 columns
+    "sight_far",    # stop sight rows (R25): ground row of STOP_SIGHT_Z + 1.5 x tolerance
+    "sight_near",   #                         and STOP_SIGHT_Z - 1.5 x tolerance
+    "sight_k_far",  # ballast-edge offset at each sight row: the tick starts there
+    "sight_k_near",
 ])
 
 
@@ -54,6 +59,16 @@ def build_params(log2_cam_h=C.LOG2_CAM_H, log2_focal=C.LOG2_FOCAL):
     num = fh << C.RQ_FRAC
     z_min = num // (1 << C.RQ_BITS) + 1            # smallest z with quotient < 2^RQ_BITS
     z_far = num // (C.R_OBJ_MIN << C.RQ_FRAC)
+    # the bar is STOP_BAR_HALF deep, so at an error of exactly +-SIGHT_TOL its far
+    # and near edges sit at STOP_SIGHT_Z +- (SIGHT_TOL + STOP_BAR_HALF)
+    # The marks sit on the rows of those edges: far = the nearest-to-horizon row
+    # a bar at +SIGHT_TOL reaches, near = the lowest row a bar at -SIGHT_TOL reaches.
+    reach = C.SIGHT_TOL + C.STOP_BAR_HALF
+    d_far = C.STOP_SIGHT_Z + reach
+    r_far = fh // d_far
+    if fh // r_far > d_far:
+        r_far += 1                                  # smallest r with ZLUT[r] <= d_far
+    r_near = fh // (C.STOP_SIGHT_Z - reach)        # largest r with ZLUT[r] >= d_near
     return Params(
         log2_cam_h=log2_cam_h,
         log2_fh=log2_fh,
@@ -63,8 +78,98 @@ def build_params(log2_cam_h=C.LOG2_CAM_H, log2_focal=C.LOG2_FOCAL):
         z_far=z_far,
         rq_bits=C.RQ_BITS,
         hill=build_hill(),
+        sight_far=C.HORIZON_Y + r_far,
+        sight_near=C.HORIZON_Y + r_near,
+        sight_k_far=(C.BALLAST_HALF * r_far) >> log2_cam_h,
+        sight_k_near=(C.BALLAST_HALF * r_near) >> log2_cam_h,
     )
 
+
+# ------------------------------------------------------------------ text
+def build_font():
+    """FONT[code][row]: 8-bit rows, bit 7 = leftmost column. FONT_OUT is the
+    shadow mask: the ink dilated one pixel right and down (a down-right drop
+    shadow; a full ring would not fit an 8x8 cell whose art starts at column 0).
+    Returns (codes: name -> code, FONT, FONT_OUT)."""
+    codes = {}
+    font = []
+    out = []
+    for code, (name, art) in enumerate(F.GLYPHS):
+        assert len(art) == 7 and all(len(r) == 7 for r in art), name
+        rows = [sum(1 << (7 - c) for c, ch in enumerate(r) if ch == "#") for r in art] + [0]
+        codes[name] = code
+        font.append(tuple(rows))
+        sh = [0] * 8
+        for y in range(8):
+            ink = rows[y] | (rows[y] >> 1)
+            up = rows[y - 1] | (rows[y - 1] >> 1) if y else 0
+            sh[y] = (ink | up) & 0xFF
+        out.append(tuple(sh))
+    assert len(font) <= (1 << C.GLYPH_CODE_BITS)
+    return codes, tuple(font), tuple(out)
+
+
+CODES, FONT, FONT_OUT = build_font()
+SPACE = CODES[" "]
+NAMES = dict((c, n) for n, c in CODES.items())
+
+
+def _cells(item):
+    """Expand one layout item into per-cell entries the line setup can walk:
+       ("c", code)  ("sel", field, codes)  ("dig", field, nibble, top)
+       ("notch", field, index)"""
+    if isinstance(item, C.Txt):
+        return [("c", CODES[ch]) for ch in item.text]
+    if isinstance(item, C.Sel):
+        n = len(item.texts[0])
+        assert all(len(t) == n for t in item.texts), item
+        return [("sel", item.field, tuple(CODES[t[i]] for t in item.texts)) for i in range(n)]
+    if isinstance(item, C.Dig):
+        return [("dig", item.field, item.nibble, item.top)]
+    if isinstance(item, C.Notch):
+        return [("notch", item.field, item.index)]
+    if isinstance(item, C.Lamp):
+        return [("c", CODES["LAMP"])]
+    raise TypeError(item)
+
+
+CField = namedtuple("CField", "col cells attr enable blink shadow")
+CLine = namedtuple("CLine", "y0 scale fields ncells")
+
+
+def compile_field(f):
+    cells = []
+    for it in f.items:
+        cells.extend(_cells(it))
+    return CField(f.col, tuple(cells), f.attr, f.enable, f.blink, f.shadow)
+
+
+def compile_screen(lines):
+    out = []
+    for ln in lines:
+        ncells = C.H_ACTIVE >> (3 + ln.scale)
+        fields = tuple(compile_field(f) for f in ln.fields)
+        out.append(CLine(ln.y0, ln.scale, fields, ncells))
+    return tuple(out)
+
+
+def compile_banners():
+    """One centred field per banner_t value (None for BN_NONE)."""
+    ncells = C.H_ACTIVE >> (3 + C.BANNER_SCALE)
+    out = []
+    for b in C.BANNERS:
+        if b is None:
+            out.append(None)
+            continue
+        col = (ncells - len(b.text)) // 2
+        f = compile_field(C.Field(col, (C.Txt(b.text),), b.attr, None, b.blink, 1))
+        out.append(CLine(C.BANNER_Y0, C.BANNER_SCALE, (f,), ncells))
+    return tuple(out)
+
+
+SCREEN_DRIVE = compile_screen(C.HUD_DRIVE)
+SCREEN_CALIB = ()                   # the controller check screen arrives in M5
+BANNER_LINES = compile_banners()
 
 DEFAULT = build_params()
 CAMERAS = dict((name, build_params(log2_cam_h=h, log2_focal=f)) for name, f, h in C.CAMERAS)

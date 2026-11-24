@@ -111,8 +111,16 @@ HEIGHT_BITS = 13                # every height above is < 8192 mm
 PLATFORM_EDGE = 1_600           # lateral of the edge face
 PLATFORM_YELLOW = 300           # safety strip width on the top surface
 PLATFORM_BACK = 7_600           # lateral of the far side of the top surface
-CHEV_HALF = 300                 # chevron band: stop line depth +- 300 mm on the top surface
-CHEV_LOG2 = 9                   # chevron stripes 512 mm wide (bit 9 of lateral + |depth offset|)
+CHEV_HALF = 300                 # chevron band: sight depth +- 300 mm on the top surface
+CHEV_LOG2 = 8                   # chevron stripes 256 mm wide (bit 8 of lateral + |depth offset|)
+
+# the stop sight (R25): the target is painted STOP_SIGHT_Z ahead of the stop line,
+# so a train standing on the line sees it at a fixed depth instead of under the cab
+STOP_SIGHT_Z = 6_000
+STOP_BAR_HALF = 150             # ground-plane stop bar: aim depth +- 150 mm
+SIGHT_TOL = 300                 # the sight marks bracket a +-300 mm error
+SIGHT_TICK_LEN = 32             # px, just outside the ballast edge, both sides
+SIGHT_TICK_HALF_ROWS = 1        # 3 rows thick
 ACC_BITS = 30                   # chevron lateral accumulator, signed: (col - CX) * z_t
 
 # whistle sign: left side, a post and a board
@@ -163,13 +171,128 @@ COL_RAIL = 0xFFF
 COL_TIE = 0x743
 COL_TIE_FAR = 0x655             # the bed below R_TIE_MIN: 25 % tie, 75 % ballast
 COL_GANTRY = 0x334
-COL_PLATFORM = 0x999            # concrete top
-COL_WALL = 0x555                # platform front face
+COL_PLATFORM = 0xCCB            # concrete top, lightest (R26)
+COL_WALL = 0x987                # warm concrete face, clearly lighter than the ballast (R26)
 COL_YELLOW = 0xFD0              # safety edge
 COL_CHEV_RED = 0xE22
 COL_CHEV_WHITE = 0xFFE            # distinct from the rails
 COL_SIGN_POST = 0x667
 COL_SIGN_BOARD = 0xEEF
+COL_STOP_WHITE = 0xFFD           # stop bar between the rails
+COL_STOP_RED = 0xE11             # stop bar from rail to ballast edge
+COL_SIGHT = 0xFC0
 COL_SHUTTER = 0x113
 COL_GOLD = 0xFC2
 FLASH_MASK = 0xF00              # fx_flash forces red full on alternate 4-frame phases
+
+# =================================================================== text
+# One 8x8 glyph ROM (font.py), drawn at scale 2 (16 px cells, 50 columns) for
+# the HUD and scale 4 (32 px cells, 25 columns) for banners (architecture §8).
+# A screen is a tuple of TextLines; at most one line crosses any row. A line
+# holds Fields; a field is a start cell and a run of items, one item per cell:
+#   Txt(text)                 constant characters, one cell each
+#   Sel(field, texts)         text chosen by the value of a view field (enum or bit);
+#                             all texts the same length
+#   Dig(field, nibble, top)   one BCD nibble of a view field; blanked while it and
+#                             every nibble up to `top` are 0 (top = -1: never blank)
+#   Notch(field, index)       BLOCK when the view field > index, else BOX in DIM
+#   Lamp()                    the LAMP glyph (its colour comes from the field's attr)
+# attr is a HUD_PALETTE index, or AttrSel(field, attrs) to colour by a field.
+# enable is None (always) or En(field, mask): drawn while (field & mask) != 0.
+# blink: drawn only while frame_ctr(2) = 1.  shadow: draw FONT_OUT under the ink.
+TextLine = namedtuple("TextLine", "y0 scale fields")
+Field = namedtuple("Field", "col items attr enable blink shadow")
+Txt = namedtuple("Txt", "text")
+Sel = namedtuple("Sel", "field texts")
+Dig = namedtuple("Dig", "field nibble top")
+Notch = namedtuple("Notch", "field index")
+Lamp = namedtuple("Lamp", "")
+AttrSel = namedtuple("AttrSel", "field attrs")
+En = namedtuple("En", "field mask")
+
+TEXT_SCALE_LOG2 = (1, 2)        # the two scales a line may use: 2x and 4x
+LINEBUF_CELLS = 50
+GLYPH_CODE_BITS = 6
+
+# HUD palette, indexed by a 4-bit attribute
+A_WHITE, A_CYAN, A_GREY, A_DIM, A_GREEN, A_YELLOW, A_RED, A_GOLD, A_SHADOW, A_ORANGE = range(10)
+# HUD colours never equal a scene colour, so a frame can be audited layer by layer
+HUD_PALETTE = (0xEFF, 0x0DF, 0x9AB, 0x445, 0x0E4, 0xFE0, 0xF22, 0xFC2, 0x112, 0xF80,
+               0x000, 0x000, 0x000, 0x000, 0x000, 0x000)
+
+ASPECT_ATTRS = (A_GREEN, A_YELLOW, A_RED)
+
+# ---- the driving screen (every mode except M_CALIB)
+HUD_DRIVE = (
+    # visor, line 1: signal lamp and aspect, service name, clock
+    TextLine(14, 1, (
+        Field(1, (Lamp(),), AttrSel("aspect", ASPECT_ATTRS), None, 0, 0),
+        Field(3, (Sel("aspect", ("CLEAR  ", "CAUTION", "STOP   ")),),
+              AttrSel("aspect", ASPECT_ATTRS), None, 0, 0),
+        Field(16, (Txt("STEVENS EXPRESS"),), A_CYAN, None, 0, 0),
+        Field(37, (Txt("TIME"),), A_GREY, None, 0, 0),
+        Field(42, (Sel("time_late", (" ", "+")), Dig("time_bcd", 3, -1), Txt(":"),
+                   Dig("time_bcd", 2, -1), Dig("time_bcd", 1, -1), Txt("."),
+                   Dig("time_bcd", 0, -1)), AttrSel("time_late", (A_WHITE, A_RED)), None, 0, 0),
+    )),
+    # visor, line 2: next stop, score (arcade style: leading zeros kept)
+    TextLine(42, 1, (
+        Field(1, (Txt("NEXT"),), A_GREY, None, 0, 0),
+        Field(6, (Sel("leg", ("STEVENS  ", "WEEHAWKEN")),), A_WHITE, None, 0, 0),
+        Field(36, (Txt("SCORE"),), A_GREY, None, 0, 0),
+        Field(42, tuple(Dig("score_bcd", n, -1) for n in (5, 4, 3, 2, 1, 0)),
+              A_GOLD, None, 0, 0),
+    )),
+    # shelf, line 1: notch brackets
+    TextLine(510, 1, (
+        Field(1, (Txt("POWER"),), A_GREY, None, 0, 0),
+        Field(7, tuple(Notch("p_notch", i) for i in range(6)), A_GREEN, None, 0, 0),
+        Field(14, (Txt("P"), Dig("p_notch", 0, -1)), A_GREEN, None, 0, 0),
+        Field(19, (Txt("BRAKE"),), A_GREY, None, 0, 0),
+        Field(25, tuple(Notch("b_notch", i) for i in range(8)), A_RED, None, 0, 0),
+        Field(34, (Txt("B"), Dig("b_notch", 0, -1)), A_RED, None, 0, 0),
+        Field(38, (Txt("EB"),), A_RED, En("eb_dump", 1), 1, 0),
+        Field(42, (Txt("LIMIT"),), A_GREY, None, 0, 0),
+        Field(48, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), A_YELLOW, None, 0, 0),
+    )),
+    # shelf, line 2 (4x): distance and speed
+    TextLine(530, 2, (
+        Field(1, (Dig("dist_bcd", 3, 3), Dig("dist_bcd", 2, 3), Dig("dist_bcd", 1, 3),
+                  Dig("dist_bcd", 0, -1), Txt("M")), A_WHITE, None, 0, 0),
+        Field(13, (Dig("speed_bcd", 2, 2), Dig("speed_bcd", 1, 2), Dig("speed_bcd", 0, -1)),
+              AttrSel("overspeed", (A_WHITE, A_RED)), None, 0, 0),
+        Field(17, (Txt("KM/H"),), A_GREY, None, 0, 0),
+    )),
+    # shelf, line 3: bank gap tags, next to their banks (C8)
+    TextLine(566, 1, (
+        Field(1, (Txt("NOTCH GAP [ ! ]"),), A_ORANGE, En("gap_mask", 0xFC00), 1, 0),
+        Field(19, (Txt("NOTCH GAP [ ! ]"),), A_ORANGE, En("gap_mask", 0x03FC), 1, 0),
+        Field(35, (Txt("EMG ARMED [ ! ]"),), A_RED, En("eb_armed", 1), 0, 0),
+    )),
+    # shelf, line 4: status tags
+    TextLine(584, 1, (
+        Field(1, (Txt("POWER CUT!"),), A_ORANGE, En("power_cut", 1), 0, 0),
+        Field(19, (Txt("ATS"),), A_RED, En("ats", 1), 1, 0),
+        Field(35, (Txt("OVERSPEED!"),), A_RED, En("overspeed", 1), 1, 0),
+    )),
+)
+
+# ---- banners: one line, 4x, centred, with the down-right shadow
+BANNER_Y0 = 128
+BANNER_SCALE = 2                # log2: 4x
+Banner = namedtuple("Banner", "text attr blink")
+BANNERS = (                     # indexed by banner_t; BN_NONE draws nothing
+    None,
+    Banner("CONTROLLER READY!", A_GOLD, 0),
+    Banner("READY... GO!", A_YELLOW, 0),
+    Banner("BRAKE ZONE!", A_YELLOW, 0),
+    Banner("PERFECT STOP!", A_GOLD, 0),
+    Banner("GREAT STOP!", A_CYAN, 0),
+    Banner("LATE STOP", A_ORANGE, 0),
+    Banner("SHORT STOP", A_ORANGE, 0),
+    Banner("OVERRUN!", A_RED, 0),
+    Banner("BUFFER COLLISION!", A_RED, 0),
+    Banner("EMERGENCY BRAKE!", A_RED, 1),
+    Banner("ATS BRAKE!", A_RED, 1),
+    Banner("TIME OVER", A_RED, 0),
+)

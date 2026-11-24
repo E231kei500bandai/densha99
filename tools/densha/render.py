@@ -238,8 +238,22 @@ def frame_setup(view, p=tables.DEFAULT):
     shutter = view.mode != Mode.M_CALIB
     cycles += 1
 
+    # the stop sight (R25): what the driver aims at is painted STOP_SIGHT_Z beyond
+    # the stop line of a stopping platform
+    aim_on = pf.valid and pf.stopping == 1
+    aim = hw.add(pf.z_s, C.STOP_SIGHT_Z, DEPTH_BITS, signed=True, name="aim") if aim_on else 0
+    sight = view.mode in (Mode.M_APPROACH, Mode.M_SCORE)
+    cycles += 1
+
+    # text: the screen for this mode and the banner line (ROM lookups)
+    screen = tables.SCREEN_CALIB if view.mode == Mode.M_CALIB else tables.SCREEN_DRIVE
+    banner = hw.rom(tables.BANNER_LINES, int(view.banner), "BANNER")
+    blink = (view.frame_ctr >> 2) & 1
+    cycles += 1
+
     return Regs(view=view, pos=pos, pf=pf, sign=sign, gantries=gantries, dy=dy, flash=flash,
-                wipe_lo=lo, wipe_hi=hi, shutter=shutter, cycles=cycles)
+                wipe_lo=lo, wipe_hi=hi, shutter=shutter, aim_on=aim_on, aim=aim, sight=sight,
+                screen=screen, banner=banner, blink=blink, cycles=cycles)
 
 
 # -------------------------------------------------------------- line setup
@@ -262,15 +276,98 @@ def _shutter_state(y, fr):
     return SHUT_CLOSED
 
 
+def _cell_code(cell, v):
+    """One line-buffer cell from its compiled item and the view: a mux, a nibble
+    select, a compare. Returns (code, lit) where lit=False dims a notch cell."""
+    kind = cell[0]
+    if kind == "c":
+        return cell[1], True
+    val = int(getattr(v, cell[1]))
+    if kind == "sel":
+        return hw.rom(cell[2], val, "sel"), True
+    if kind == "dig":
+        nib = (val >> (cell[2] << 2)) & 0xF
+        top = cell[3]
+        if top >= 0 and (val >> (cell[2] << 2)) & ((1 << ((top - cell[2] + 1) << 2)) - 1) == 0:
+            return tables.SPACE, True
+        return nib, True                                   # nibble = glyph code (font.py)
+    if kind == "notch":
+        lit = val > cell[2]
+        return tables.CODES["BLOCK"] if lit else tables.CODES["BOX"], lit
+    raise ValueError(kind)
+
+
+def _attr(attr, v):
+    if isinstance(attr, C.AttrSel):
+        return hw.rom(attr.attrs, int(getattr(v, attr.field)), "attr")
+    return attr
+
+
+def _text_line(y, fr):
+    """Find the text line crossing row y (all lines compared in parallel, one
+    cycle) and fill the line buffer one cell per cycle. Returns (regs, cycles)."""
+    cycles = 1
+    lines = list(fr.screen)
+    if fr.banner is not None:
+        lines.append(fr.banner)
+    line = None
+    for ln in lines:
+        if ln.y0 <= y < ln.y0 + (8 << ln.scale):
+            line = ln
+    if line is None:
+        return dict(text_on=False), cycles
+    v = fr.view
+    n = line.ncells
+    codes = [tables.SPACE] * n
+    attrs = [0] * n
+    shadow = [0] * n
+    for f in line.fields:
+        cycles += 1                                         # enable / blink / attr
+        if f.enable is not None and (int(getattr(v, f.enable.field)) & f.enable.mask) == 0:
+            continue
+        if f.blink and not fr.blink:
+            continue
+        a = _attr(f.attr, v)
+        for i, cell in enumerate(f.cells):
+            col = hw.u(f.col + i, 6, "cell")
+            code, lit = _cell_code(cell, v)
+            codes[col] = hw.u(code, C.GLYPH_CODE_BITS, "code")
+            attrs[col] = a if lit else C.A_DIM
+            shadow[col] = f.shadow
+            cycles += 1
+    grow = (y - line.y0) >> line.scale
+    return dict(text_on=True, scale=line.scale, grow=grow, codes=codes, attrs=attrs,
+                shadow=shadow), cycles
+
+
+def line_text(y, fr):
+    """The line buffer for row y decoded back to characters (tests, debugging)."""
+    t, _ = _text_line(y, fr)
+    if not t["text_on"]:
+        return None
+    return "".join(tables.NAMES[c] if len(tables.NAMES[c]) == 1 else "#" for c in t["codes"])
+
+
 def line_setup(y, fr, p=tables.DEFAULT):
     """Registers for row y, computed in the blanking before it. Returns LineRegs
     with .cycles."""
     cycles = 2                                              # band decode; shutter compares
     shut = _shutter_state(y, fr)
+    text, c = _text_line(y, fr)
+    cycles += c
+    sight_k = None
+    if fr.sight:
+        h = C.SIGHT_TICK_HALF_ROWS
+        if p.sight_far - h <= y <= p.sight_far + h:
+            sight_k = p.sight_k_far
+        elif p.sight_near - h <= y <= p.sight_near + h:
+            sight_k = p.sight_k_near
+    cycles += 1
+    common = dict(y=y, shut=shut, sight_k=sight_k, **text)
     if y <= C.VISOR_BOT:
-        return Regs(band=BAND_VISOR, y=y, ys=y, shut=shut, cycles=cycles)
+        return Regs(band=BAND_VISOR, ys=y, cycles=cycles, **common)
     if y >= C.SHELF_TOP:
-        return Regs(band=BAND_SHELF, y=y, ys=y, shut=shut, cycles=cycles)
+        return Regs(band=BAND_SHELF, ys=y, cycles=cycles, **common)
 
     # the scene row this screen row shows; during a shake the rows the scene moved
     # away from repeat the last scene row (C3)
@@ -298,8 +395,8 @@ def line_setup(y, fr, p=tables.DEFAULT):
     if ys <= C.HORIZON_Y:
         hup = hw.u(C.HORIZON_Y - ys, 8, "hup")
         cycles += 1
-        return Regs(band=BAND_SKY, y=y, ys=ys, shut=shut, hup=hup, sky=_sky_colour(ys),
-                    top_on=False, wall_on=False, chev_on=False, cycles=cycles, **objs)
+        return Regs(band=BAND_SKY, ys=ys, hup=hup, sky=_sky_colour(ys), top_on=False,
+                    wall_on=False, chev_on=False, bar_on=False, cycles=cycles, **dict(objs, **common))
 
     r = hw.u(ys - C.HORIZON_Y, 9, "r")
     z = hw.rom(p.zlut, r, "ZLUT")
@@ -347,8 +444,8 @@ def line_setup(y, fr, p=tables.DEFAULT):
         yel = lateral(C.PLATFORM_EDGE + C.PLATFORM_YELLOW, sh - C.PLATFORM_PLANE_SHIFT)
         back = lateral(C.PLATFORM_BACK, sh - C.PLATFORM_PLANE_SHIFT)
         wall_on = pf.wall and edge_t > edge_g
-        if top_on and pf.stopping:
-            dz = hw.sub(zt, pf.z_s, DEPTH_BITS, signed=True, name="chev.dz")
+        if top_on and fr.aim_on:
+            dz = hw.sub(zt, fr.aim, DEPTH_BITS, signed=True, name="chev.dz")
             if dz < 0:
                 dz = -dz
             chev_on = dz <= C.CHEV_HALF
@@ -356,11 +453,19 @@ def line_setup(y, fr, p=tables.DEFAULT):
         if chev_on:
             cycles += 1                                     # accumulator start value
 
-    return Regs(band=BAND_GROUND, y=y, ys=ys, shut=shut, r=r, z=z, rail_in=rail_in,
+    # the stop bar (R25): ground rows within STOP_BAR_HALF of the aim depth,
+    # drawn across the ballast from edges this row already holds
+    bar_on = False
+    if fr.aim_on:
+        d = hw.sub(z, fr.aim, DEPTH_BITS, signed=True, name="bar.d")
+        bar_on = -C.STOP_BAR_HALF <= d <= C.STOP_BAR_HALF
+        cycles += 1
+
+    return Regs(band=BAND_GROUND, ys=ys, r=r, z=z, rail_in=rail_in,
                 rail_out=rail_out, tie_off=tie_off, bal_off=bal_off, tie_on=tie_on,
                 far_bed=far_bed, grass=grass, top_on=top_on, wall_on=wall_on, chev_on=chev_on,
-                edge_g=edge_g, edge_t=edge_t, yel=yel, back=back, zt=zt, dz=dz,
-                cycles=cycles, **objs)
+                bar_on=bar_on, edge_g=edge_g, edge_t=edge_t, yel=yel, back=back, zt=zt, dz=dz,
+                cycles=cycles, **dict(objs, **common))
 
 
 # ------------------------------------------------------------ pixel stage
@@ -384,6 +489,9 @@ def _scene(lr, fr, p):
             out = np.where(bed, C.COL_TIE_FAR, out)
         elif lr.tie_on:
             out = np.where(bed, C.COL_TIE, out)
+        if lr.bar_on:
+            out = np.where(K < lr.rail_in, C.COL_STOP_WHITE, out)
+            out = np.where((K >= lr.rail_out) & (K < lr.bal_off), C.COL_STOP_RED, out)
         out = np.where((K >= lr.rail_in) & (K < lr.rail_out), C.COL_RAIL, out)
 
         pf = fr.pf
@@ -426,6 +534,26 @@ def _scene(lr, fr, p):
     return np.where(gantry, C.COL_GANTRY, out)
 
 
+FONT = np.asarray(tables.FONT, dtype=np.int64)
+FONT_OUT = np.asarray(tables.FONT_OUT, dtype=np.int64)
+PALETTE = np.asarray(C.HUD_PALETTE, dtype=np.int64)
+
+
+def _text(lr, out):
+    """S1: cell = col >> (3 + scale), read the line buffer. S2: glyph ROM row.
+    S3: select the column bit, mux ink / shadow / underlying pixel."""
+    cell = COLS >> (3 + lr.scale)
+    gcol = (COLS >> lr.scale) & 7
+    codes = np.asarray(lr.codes, dtype=np.int64)[cell]
+    attrs = np.asarray(lr.attrs, dtype=np.int64)[cell]
+    shadow = np.asarray(lr.shadow, dtype=np.int64)[cell]
+    bit = 7 - gcol
+    ink = (FONT[codes, lr.grow] >> bit) & 1
+    shd = ((FONT_OUT[codes, lr.grow] >> bit) & 1) & shadow
+    out = np.where(shd == 1, PALETTE[C.A_SHADOW], out)
+    return np.where(ink == 1, PALETTE[attrs], out)
+
+
 def pixel_row(lr, fr, p=tables.DEFAULT):
     """One row of 12-bit pixels from the registered line values."""
     if lr.shut == SHUT_CLOSED:
@@ -442,6 +570,12 @@ def pixel_row(lr, fr, p=tables.DEFAULT):
             out[:] = C.COL_CYAN
     else:
         out = _scene(lr, fr, p)
+        if lr.sight_k is not None:
+            # fixed per camera: two comparators against constants
+            tick = (K >= lr.sight_k) & (K < lr.sight_k + C.SIGHT_TICK_LEN)
+            out = np.where(tick, C.COL_SIGHT, out)
+    if lr.shut == SHUT_OPEN and lr.text_on:
+        out = _text(lr, out)
     if fr.flash:
         out = out | C.FLASH_MASK
     return hw.check_array(out, 12, name="rgb")

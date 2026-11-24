@@ -21,7 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from densha import render, tables          # noqa: E402
-from densha.fixtures import CRUISING, STATION_STOP, motion_frames   # noqa: E402
+from densha.fixtures import CRUISING, STATION_STOP, PERFECT_STOP, motion_frames  # noqa: E402
 
 SHOTS = os.path.join(os.path.dirname(HERE), "docs", "shots")
 
@@ -77,6 +77,7 @@ def main(argv=None):
 
     paths = [save_png(render.render(CRUISING), "sim_cruising.png"),
              save_png(render.render(STATION_STOP), "sim_station_stop.png"),
+             save_png(render.render(PERFECT_STOP), "sim_perfect_stop.png"),
              save_png(contact_sheet([render.render(v) for v in motion_frames(step=8)]),
                       "sim_motion.png")]
     if a.alt:
@@ -87,7 +88,8 @@ def main(argv=None):
     for p in paths:
         print(p)
     if a.stats:
-        fixtures = [("cruising", CRUISING), ("station", STATION_STOP)] + [
+        fixtures = [("cruising", CRUISING), ("station", STATION_STOP),
+                    ("perfect", PERFECT_STOP)] + [
             ("motion" + str(i), v) for i, v in enumerate(motion_frames(step=8))]
         for name, v in fixtures:
             st = render.stats(v)
