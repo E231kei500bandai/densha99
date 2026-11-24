@@ -1,0 +1,330 @@
+# Densha 99 — System Architecture & Module Contracts
+
+**Held by:** the Orchestrator (Fable 5.2). **Status:** v1, approved for Stage 0.
+**Changing it:** a coder proposes an amendment in its stage design; the orchestrator edits this file. A contract is never changed by writing code that disagrees with it.
+
+Where this file and `docs/direction.md` disagree about *look or feel*, direction wins. Where they disagree about *widths, clocks or units*, this file wins. Conflicts found between the older docs are settled in `docs/open-decisions.md` §5.
+
+---
+
+## 1. Ground rules for every source file
+
+1. **One clock.** Every flip-flop in the design is clocked by `clk_pix` (40 MHz). The 100 MHz oscillator feeds the MMCM and nothing else. No derived or gated clocks; slow things use clock-enable pulses.
+2. **One reset.** `rst` is synchronous, active-high, generated in `densha_top` from `CPU_RESETN` (2-FF synchronised, inverted) OR-ed with `not locked`.
+3. **`ieee.numeric_std` only.** Never `std_logic_unsigned` / `std_logic_arith`. Arithmetic ports are `unsigned` / `signed` with the exact widths below; `std_logic_vector` is for bit-bags (switches, LEDs, segments) and board pins.
+4. **No `/`, `mod`, `rem`** on signals or variables anywhere in `src/`. Constant-by-constant arithmetic in a package is fine. Multiplication by a signal is allowed only in the frame-setup and line-setup phases, never in the per-pixel path.
+5. **No latches, no inferred memories without a reset story.** Every `case` has `when others`; every combinational process assigns every output on every path.
+6. **No silent wrap.** Every subtraction on `unsigned` is guarded or saturating; every counter states its maximum next to its declaration.
+7. **Asynchronous inputs** (`SW`, `BTN*`, `CPU_RESETN`) pass through a 2-FF synchroniser before any logic.
+
+---
+
+## 2. Clock, video timing and the frame
+
+| Constant | Value | Note |
+|---|---|---|
+| `CLK_PIX_HZ` | 40 000 000 | MMCM: 100 MHz × 10 ÷ 25. The course `clk_wiz_0` wrapper from Lab 3 is the starting point (it ships at ×10.125 ÷ 25.25 = 40.099 MHz); the two generics are changed to give exactly 40 MHz. |
+| Video mode | 800×600 @ 60 Hz | Same mode as Labs 3 and 6, proven on his monitor. The 50 MHz / 72 Hz option is dropped. |
+| H total / V total | 1056 / 628 | H: 800 active, 40 FP, 128 sync, 88 BP. V: 600 active, 1 FP, 4 sync, 23 BP. |
+| `FRAME_CYCLES` | 663 168 | 1056 × 628. Frame rate is 60.317 Hz, **not** 60. Every time constant derives from this number. |
+| Sync polarity | active-low | As in the course `vga_sync` (lab-proven). A package constant `SYNC_ACTIVE`. |
+
+**The frame is the game's unit of time.** All game state (inputs snapshot, physics, rules, picture parameters) updates once per frame, during vertical blanking, in a fixed order, and is frozen for the whole of active video. Nothing the player sees can change mid-frame.
+
+```
+frame_tick (row 600, col 0)
+   └─> console_input  snapshots the debounced console        (1 cycle)
+        └─> train_physics  one integration step              (≤ 256 cycles)
+             └─> game_fsm  one rules step, builds the view   (≤ 4 096 cycles)
+                  └─> densha_render  frame setup             (≤ 16 896 cycles = 16 lines)
+```
+
+Each stage starts on the previous stage's one-cycle `done` pulse. The whole chain must finish before row 627's `line_tick` (28 512 cycles after `frame_tick`); the budgets above sum to 21 249. Each budget is a testbench assertion in the stage that builds the module.
+
+Controls that flow backwards (`run_en`, `pos_clr`, `ats_brake`, `strobe_en` from the FSM) take effect on the next frame. That one-frame latency is part of the contract and the twin reproduces it.
+
+Things that are **not** frame-based and run in raw clock cycles: debouncing, the 7-segment digit scan, and audio. They are specified in real time and tested on their own.
+
+---
+
+## 3. Units and fixed-point formats
+
+No floating point exists anywhere, including the twin's hardware path.
+
+| Quantity | Signal | Type | Unit |
+|---|---|---|---|
+| Position along the route | `pos_q` (internal) | `unsigned(39 downto 0)` | mm, Q24.16 |
+| | `pos_mm` | `unsigned(23 downto 0)` | mm (= `pos_q(39 downto 16)`), max 16.7 km |
+| Speed | `vel` | `unsigned(25 downto 0)` | **UV** = 2⁻¹⁶ mm per frame |
+| Acceleration | table constants | `unsigned(15 downto 0)` | UV per frame |
+| Distance to stop line | `dist_mm` | `signed(24 downto 0)` | mm; positive = short of the line, negative = past it |
+| Game clock | `time_bcd` | `unsigned(15 downto 0)` | BCD `M SS T` (tenths) |
+
+The integration step is exactly `vel <= vel ± a` (saturating at 0 and at `VEL_MAX`), then `pos_q <= pos_q + vel`. No scaling inside the step.
+
+Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
+
+- 1 km/h = **301 815 UV**. 100 km/h = 30 181 513 UV (25 bits).
+- 1 km/h/s = **5 004 UV per frame** (table values are rounded individually, see below).
+- Speed limits are compared in UV against pre-multiplied constants (`45 × 301815`, `95 × 301815`). Speed is never converted to km/h to make a decision.
+- For display only: `speed_kmh = (vel × 14230) >> 32` (2³² ÷ 301 815 = 14 230.46; floor; error under 0.004 %).
+- Metres and centimetres for display come from reciprocal multiplies of `dist_mm` (÷1000, ÷10). The twin must prove each reciprocal exact over its whole input range by exhaustive test, and the same constant goes into VHDL.
+- The game clock is a phase accumulator: each frame `acc += 663168`; while `acc ≥ 4 000 000`, subtract it and tick one tenth. Exact, no divider. The clock digits are counted in BCD directly.
+- "8 Hz" blink is `frame_ctr(2)`: 7.54 Hz. "2 Hz" is `frame_ctr(4)`: 1.88 Hz.
+
+**Notch table** (UV per frame; the table lives in one place, see §9):
+
+| Brake | km/h/s | UV/frame | | Power | km/h/s | UV/frame | Cuts out above |
+|---|---|---|---|---|---|---|---|
+| drag (always) | 0.05 | 250 | | P1 | 0.6 | 3 002 | 15 km/h |
+| B1 | 0.4 | 2 002 | | P2 | 1.0 | 5 004 | 30 km/h |
+| B2 | 0.8 | 4 003 | | P3 | 1.4 | 7 005 | 50 km/h |
+| B3 | 1.4 | 7 005 | | P4 | 1.8 | 9 007 | 70 km/h |
+| B4 | 2.0 | 10 008 | | P5 | 2.2 | 11 008 | 88 km/h |
+| B5 | 2.6 | 13 010 | | P6 | 2.6 | 13 010 | 100 km/h |
+| B6 | 3.2 | 16 012 | | | | | |
+| B7 | 3.8 | 19 015 | | | | | |
+| B8 | 4.4 | 22 017 | | | | | |
+| EB / ATS | 5.5 | 27 521 | | | | | |
+
+Brake rates are from `docs/rules/arcade-physics.md`. Power rates were not specified anywhere; these are the orchestrator's (open-decisions §5). A power notch applies its rate while `vel` is below its cut-out and nothing above it, so the train settles at the cut-out speed. Sanity check that the numbers make a game: 45 km/h to a stand at B4 takes 141 m, inside the 150 m brake zone.
+
+---
+
+## 4. Module map
+
+| Entity | Built in | Domain | Job |
+|---|---|---|---|
+| `densha_pkg` (package) | Stage 1, grows | — | Hand-written types: `view_t`, `snd_t`, enums. |
+| `densha_const_pkg` (package) | Stage 1, generated | — | Every shared number and ROM, emitted from the twin's `consts.py`. Never edited by hand. |
+| `vga_timing` | Stage 1 | cycle | Counters, sync, `line_tick`, `frame_tick`, `frame_ctr`. |
+| `densha_render` | Stage 1 | frame + pixel | View in, 12-bit colour out. Owns sync delay-matching. |
+| `console_input` | Stage 2 | cycle → frame | Synchronise, debounce, popcount, gap detect, EB decode, LED bars. |
+| `train_physics` | Stage 2 | frame | `vel`, `pos`. |
+| `bin2bcd` | Stage 2 | frame | Sequential double-dabble, shared utility. |
+| `game_fsm` | Stage 3 | frame | Modes, route, signals, ATS, clock, scoring. Builds `view_t` and `snd_t`. |
+| `seven_seg_mux` | Stage 4 | cycle | The VMU. Formats and scans 8 digits from the view. |
+| `audio_pwm` | Stage 4 | cycle | Tone generators and priority mixer, one bit out. |
+| `densha_top` | Stage 5 | — | MMCM, reset, wiring, the `AUD_PWM` tri-state. No logic of its own. |
+
+`console_input` and `bin2bcd` are additions to the roadmap's original six: the AGENTS.md invariants (debounce, popcount, gap annunciator) need a home, and it should not be the physics engine.
+
+---
+
+## 5. Shared types (`densha_pkg`)
+
+```vhdl
+type mode_t   is (M_CALIB, M_DEPART, M_RUN, M_APPROACH, M_SCORE, M_RESULT);
+type aspect_t is (A_GREEN, A_YELLOW, A_RED);
+type banner_t is (BN_NONE, BN_CONTROLLER_READY, BN_READY_GO, BN_BRAKE_ZONE,
+                  BN_PERFECT, BN_GREAT, BN_LATE, BN_SHORT, BN_OVERRUN,
+                  BN_BUFFER_COLLISION, BN_EMERGENCY, BN_ATS, BN_TIME_OVER);
+type jingle_t is (J_NONE, J_DEPART, J_VICTORY, J_FAIL);
+
+type view_t is record                      -- everything a frame is drawn from
+  mode       : mode_t;
+  frame_ctr  : unsigned(7 downto 0);       -- blink phases, animation
+  pos_mm     : unsigned(23 downto 0);      -- camera position on the route
+  leg        : std_logic;                  -- '0' = running to stop 1, '1' = to stop 2
+  speed_bcd  : unsigned(11 downto 0);      -- km/h, 3 digits
+  dist_bcd   : unsigned(15 downto 0);      -- m to stop line, 4 digits, 0 once past
+  err_bcd    : unsigned(11 downto 0);      -- cm from stop line, 3 digits, saturates 999
+  err_over   : std_logic;                  -- '1' = past the line
+  dock       : std_logic;                  -- within 2 m of the line
+  sw         : std_logic_vector(15 downto 0);  -- debounced console, for the receptors
+  gap_mask   : std_logic_vector(15 downto 0);  -- '1' on each skipped switch
+  p_notch    : unsigned(2 downto 0);       -- 0..6
+  b_notch    : unsigned(3 downto 0);       -- 0..8
+  eb_armed   : std_logic;
+  eb_dump    : std_logic;
+  power_cut  : std_logic;
+  overspeed  : std_logic;
+  ats        : std_logic;
+  aspect     : aspect_t;
+  limit_bcd  : unsigned(7 downto 0);       -- current line limit, km/h, 2 digits
+  time_bcd   : unsigned(15 downto 0);      -- M SS T
+  time_late  : std_logic;                  -- clock has passed zero and is counting up
+  score_bcd  : unsigned(23 downto 0);      -- 6 digits
+  banner     : banner_t;
+  wipe       : unsigned(9 downto 0);       -- scanlines of game view revealed, 0..600
+  rank       : unsigned(2 downto 0);       -- 0 = A .. 4 = E, result screen
+  fx_flash   : std_logic;                  -- red flash (collision)
+  fx_shake   : std_logic;                  -- screen shake (collision)
+end record;
+
+type snd_t is record                       -- levels are held; events last one frame
+  horn       : std_logic;                  -- level
+  emg_hiss   : std_logic;                  -- level
+  overspeed  : std_logic;                  -- level
+  power_cut  : std_logic;                  -- level
+  gap_blip   : std_logic;                  -- event (audio_pwm edge-detects)
+  ok_chirp   : std_logic;                  -- event
+  jingle     : jingle_t;
+  jingle_go  : std_logic;                  -- event
+end record;
+```
+
+The enum orders above are the encoding. The twin mirrors them with the same names in the same order.
+
+**The scenery is a pure function of `pos_mm` and the route constants.** Platforms, whistle signs, catenary poles and the stop line are placed by the route table in `densha_const_pkg`; the FSM does not pass object lists. A frame is therefore a pure function of one `view_t`. That sentence is the whole verification strategy: the same view goes into the twin and into the VHDL testbench, and the two frames must be identical.
+
+---
+
+## 6. Entity contracts
+
+Every entity also has `clk : in std_logic; rst : in std_logic;`.
+
+### `vga_timing`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `col` | out | `unsigned(10 downto 0)` | 0..1055; 0..799 visible |
+| `row` | out | `unsigned(9 downto 0)` | 0..627; 0..599 visible |
+| `active` | out | `std_logic` | `col < 800 and row < 600` |
+| `hsync`, `vsync` | out | `std_logic` | Raw, aligned with `col`/`row` |
+| `line_tick` | out | `std_logic` | One cycle at `col = 800`, every line |
+| `frame_tick` | out | `std_logic` | One cycle at `row = 600, col = 0` |
+| `frame_ctr` | out | `unsigned(7 downto 0)` | Increments on `frame_tick`, free-running |
+
+### `densha_render`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `col`, `row`, `active`, `hsync_in`, `vsync_in`, `line_tick` | in | as above | From `vga_timing` |
+| `setup` | in | `std_logic` | Pulse: latch `view`, run frame setup |
+| `view` | in | `view_t` | |
+| `rgb` | out | `unsigned(11 downto 0)` | `R(11:8) G(7:4) B(3:0)`; zero outside `active` |
+| `hsync`, `vsync` | out | `std_logic` | Delayed by `RENDER_LATENCY`, aligned with `rgb` |
+
+Three phases, and work may only happen in the phase that can afford it:
+
+1. **Frame setup** (once, after `setup`): anything that needs a search or a multiply per object. Sequential, multi-cycle.
+2. **Line setup** (after each `line_tick`, 256 cycles, prepares the *next* row): everything that depends on the row but not the column. Edges, depth, tie phase, which text row. Results are registered.
+3. **Pixel path** (every cycle): comparisons of `col` against registered values, small ROM lookups, a priority mux. Adds, compares, shifts and LUTs only. `RENDER_LATENCY` is a package constant, at most 4.
+
+### `console_input`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `sw_raw` | in | `std_logic_vector(15 downto 0)` | Board pins |
+| `btnc_raw`, `btnu_raw` | in | `std_logic` | Board pins |
+| `frame_tick` | in | `std_logic` | Snapshot moment |
+| `strobe_en` | in | `std_logic` | '1' in driving modes: enables gap and EB strobes |
+| `blink` | in | `std_logic` | `frame_ctr(2)` |
+| `sw` | out | `std_logic_vector(15 downto 0)` | Debounced, frame-snapshotted |
+| `btnc`, `btnu` | out | `std_logic` | Debounced levels, frame-snapshotted |
+| `p_notch` | out | `unsigned(2 downto 0)` | popcount of `sw(15 downto 10)` |
+| `b_notch` | out | `unsigned(3 downto 0)` | popcount of `sw(9 downto 2)` |
+| `eb_armed` | out | `std_logic` | `sw(1) xor sw(0)` |
+| `eb_dump` | out | `std_logic` | `sw(1) and sw(0)` |
+| `gap_mask` | out | `std_logic_vector(15 downto 0)` | Bit *i* set when switch *i* is down and a switch further from its bank's base (`SW15`, `SW9`) is up. Bits 1..0 always '0'. |
+| `led` | out | `std_logic_vector(15 downto 0)` | See below |
+| `led_rgb_r` | out | `std_logic_vector(1 downto 0)` | Red channels of LD17, LD16; duty ≤ 50 % |
+| `done` | out | `std_logic` | Pulse one cycle after `frame_tick` |
+
+- Debounce: an output bit changes only after its input has been stable for 10 ms (400 000 cycles); anything shorter never appears. Applies to all 16 switches and both buttons.
+- All `out` ports except `led`/`led_rgb_r` change only at `frame_tick`, so physics and rules see the same console within a frame.
+- The FSM does its own edge detection on `btnc`; there are no single-cycle press pulses to miss.
+- LEDs: `led(i) = sw(i)` for the bars; a skipped switch's LED blinks with `blink` instead of staying dark; on `eb_dump`, `led(9 downto 0)` all follow `blink`. Strobes only while `strobe_en = '1'`.
+
+### `train_physics`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `step` | in | `std_logic` | Pulse: one frame |
+| `run_en` | in | `std_logic` | '0' holds the train: `vel` forced to 0, `pos` frozen |
+| `pos_clr` | in | `std_logic` | Zero `pos` and `vel` (new game) |
+| `p_notch`, `b_notch`, `eb_dump` | in | as above | |
+| `ats_brake` | in | `std_logic` | Forces the EB rate |
+| `vel` | out | `unsigned(25 downto 0)` | UV |
+| `pos_mm` | out | `unsigned(23 downto 0)` | mm |
+| `speed_bcd` | out | `unsigned(11 downto 0)` | km/h, floor, for display |
+| `power_cut` | out | `std_logic` | Brake and throttle both applied; traction is zero |
+| `done` | out | `std_logic` | Pulse |
+
+Per step: net = traction (0 if `b_notch > 0`, `eb_dump`, `ats_brake`, or above the notch's cut-out) − drag − brake. `vel` saturates at 0 and never goes negative; the train never rolls backwards.
+
+### `game_fsm`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `step` | in | `std_logic` | Pulse (physics `done`) |
+| console outputs, `vel`, `pos_mm`, `speed_bcd`, `power_cut`, `frame_ctr` | in | as above | |
+| `run_en`, `pos_clr`, `ats_brake`, `strobe_en` | out | `std_logic` | Take effect next frame |
+| `view` | out | `view_t` | Registered; valid from `done` until the next `done` |
+| `snd` | out | `snd_t` | |
+| `done` | out | `std_logic` | Pulse; this is the renderer's `setup` |
+
+Rules (states, route, scoring) are specified at the Stage 3 gate, from open-decisions §3 and §5. This contract fixes only the interface.
+
+### `seven_seg_mux`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `view` | in | `view_t` | Uses mode, `speed_bcd`, `dist_bcd`, `err_*`, `dock`, `overspeed`, `frame_ctr` |
+| `seg` | out | `std_logic_vector(6 downto 0)` | `CA..CG`, active-low |
+| `dp` | out | `std_logic` | Active-low |
+| `an` | out | `std_logic_vector(7 downto 0)` | Active-low, one digit at a time, 1 kHz per digit |
+
+Builds on the course `leddec16` from Lab 4 (which scans four digits of hex); this one scans eight and adds the letters.
+
+### `audio_pwm`
+| Port | Dir | Type | Meaning |
+|---|---|---|---|
+| `snd` | in | `snd_t` | |
+| `aud_bit` | out | `std_logic` | Logical audio bit |
+
+`densha_top` does the pin: `AUD_PWM <= '0' when aud_bit = '0' else 'Z';` — the board's filter input must never be driven high (reference manual §15). `AUD_SD` is tied to '1'. Whether `AUD_SD` really is an active-low shutdown is from general knowledge, not the manual, and is on the Stage 6 bench checklist.
+
+### `densha_top` — board pins
+`CLK100MHZ`, `CPU_RESETN`, `SW[15:0]`, `BTNC`, `BTNU`, `LED[15:0]`, `LED16_R`, `LED17_R`, `VGA_R[3:0]`, `VGA_G[3:0]`, `VGA_B[3:0]`, `VGA_HS`, `VGA_VS`, `CA..CG`, `DP`, `AN[7:0]`, `AUD_PWM`, `AUD_SD`. Pin locations come from `/home/opc/ene/materials/cpe487_project/Nexys-A7-100T-Master.xdc` and nowhere else. `BTND` is unassigned in v1 and is not a port.
+
+---
+
+## 7. The projection — how a flat track becomes a picture without dividing
+
+Camera: on the track centreline at `pos_mm`, looking straight ahead. Horizon at screen row `HORIZON_Y = 240`, vanishing point at column `CX = 400`.
+
+For a screen row `y > 240`, let **`r = y − 240`** (1..260 inside the viewport). Then for a point on the ground:
+
+- **Depth** ahead of the camera: `z(r) = (FOCAL × CAM_H) / r`. This is the only division in the picture and it is done offline: `ZLUT[r]`, a ROM of 260 words. With the defaults `FOCAL = 512 px`, `CAM_H = 2048 mm`, `ZLUT[r] = round(2²⁰ / r)` mm, 21 bits: 1 049 m at `r = 1`, 150 m at `r = 7`, 4.0 m at `r = 260`.
+- **Lateral scale**: a point `w` mm off the centreline lands `(w × r) >> 11` pixels from `CX`. Linear in `r`, so every straight line along the track (rails, ballast edge, embankment edge, platform edge) is a straight line to the vanishing point, one multiply or one accumulator per line.
+
+So **`r` is the scale of everything at that depth.** An upright object standing at depth `z` is drawn entirely at the scale `r` whose `ZLUT[r]` matches `z`: its width, height and lateral offset are all `(dimension × r) >> 11`. Finding that `r` for an object is a search down the monotonic ZLUT during frame setup, which is a division done by looking instead of dividing.
+
+Moving things:
+
+- **Sleepers:** a row shows a tie when a chosen bit of `ZLUT[r] + pos_mm` is set. Tie pitch is a power of two in mm (default 2¹¹ = 2.048 m), so "modulo" is a bit-select.
+- **Catenary poles:** same idea at a larger power-of-two pitch, placed by frame setup.
+- **Raised surfaces** (the platform top): a plane at height `h` above the rails behaves like the ground seen from a camera `CAM_H − h` high. Choose `h` so that `CAM_H − h` is a power of two (platform at 1024 mm) and its depth is just `ZLUT[r] >> 1`.
+
+Two hazards the design draft must answer: ties near the horizon alias once one row spans more than half a tie pitch (below about `r = 32` with the defaults; the fix is to stop drawing them there), and an object's `r` moves in whole rows, which is coarse near the horizon.
+
+`FOCAL`, `CAM_H`, the gauge, pitches and object sizes are tunable for the look, provided `FOCAL × CAM_H` and every pitch stay powers of two.
+
+---
+
+## 8. Screen layout
+
+| Band | Rows | Contents |
+|---|---|---|
+| Aero visor | 0..79 | Signal aspect, station name, clock, score |
+| Viewport | 80..499 | Sky 80..239, horizon 240, ground 241..499 |
+| Dashboard shelf | 500..599 | Power and brake notch brackets, speed, status tags |
+
+Text is drawn on a cell grid from one 8×8 glyph ROM, pixel-doubled (16 px cells, 50 columns) for HUD text and quadrupled for banners. The glyph ROM and all strings live in distributed ROM (LUTs). No block RAM, no framebuffer. The font is either drawn for this project or a public-domain one; its source is stated in the file that holds it.
+
+Colours are the 12-bit values in `docs/direction.md` §2–3, named in `consts.py`. All HUD units are km/h and metres; the "MPH" in the direction mock-up is superseded.
+
+---
+
+## 9. One source of truth, and the twin
+
+- Every number that both the twin and the VHDL need (timing, units, the notch table, colours, layout, route, ZLUT, font, strings) is defined once, in `tools/densha/consts.py`. From Stage 1 a generator writes `src/densha_const_pkg.vhd` from it. Nobody types the same constant twice.
+- Tuning the game means editing that one file and regenerating. It is deliberately the easiest file in the project to read.
+- The twin's hardware path is written in the same three phases as §6 (`frame_setup`, `line_setup`, pixel stage), uses only integers with declared widths, and treats overflow as an error, not as Python quietly growing the number.
+- Division, floats and `math` are legal in exactly one place: the offline table builder. A test enforces that.
+
+---
+
+## 10. Where the code comes from
+
+The course requires starting points and AI use to be cited (project README, `materials/cpe487_project/Projects_README_CPE487-Fall2026.md`). The lineage is real and is recorded as it happens:
+
+- `vga_timing` descends from the course `vga_sync` (Lab 3); `clk_wiz_0` is the course wrapper with two generics changed; `seven_seg_mux` descends from `leddec16` (Lab 4); the tone dividers in `audio_pwm` descend from `tone` (Lab 5).
+- Each of those files carries a header naming its starting point and what changed.
+- AI-drafted code is cited as such in the final README, and `docs/HANDOVER.md` keeps the running list of which files were drafted by which session, so that the citation is written from a record and not from memory.
