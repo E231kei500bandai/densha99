@@ -254,7 +254,14 @@ Per step: net = traction (0 if `b_notch > 0`, `eb_dump`, `ats_brake`, or above t
 | `snd` | out | `snd_t` | |
 | `done` | out | `std_logic` | Pulse; this is the renderer's `setup` |
 
-Rules (states, route, scoring) are specified at the Stage 3 gate, from open-decisions §3 and §5. This contract fixes only the interface.
+Rules, as approved at the Stage 3 gate (ruling R53; the exact tables are the twin's, `tools/densha/game.py`):
+
+- **Modes.** `M_CALIB` (waits for the park posture `sw = 0x03FF` and a new press of BTNC) → `M_DEPART` (120 frames, READY/GO, train held) → `M_RUN` → `M_APPROACH` (150 m or less to the stop line) → `M_SCORE` (180 frames) → `M_DEPART` for the next leg by itself, or `M_RESULT` after the last leg → `M_CALIB` on BTNC. `run_en` is '1' only in `M_RUN` and `M_APPROACH`.
+- **The stop is judged** when the train has stood for 60 frames with a brake applied (a notch or the emergency brake). Standing with the brakes released does not count, so a driver who stopped short can creep forward. Tiers on the signed error in mm are open-decisions §3.7.
+- **Overrun by 3 m or more.** At the last station it is BUFFER COLLISION and the game ends. At a through station the ATS brake comes on and stays on until the train stands, the stop is scored OVERRUN, and the game goes on from where the train stands.
+- **Clock.** Counts down to the scheduled arrival in tenths, then counts up as lateness. Tier seconds are credited or debited at `M_SCORE`. At departure, earliness is discarded (an early train waits for its time) and lateness is carried; the next leg's time is then added. On time means within 2.0 s of the schedule at the moment the train first stands. Lateness of 1:30.0 is TIME OVER.
+- **Signals and ATS.** Green and a 95 km/h limit; yellow and 45 km/h from 600 m before a stop line. Overspeed is "displayed km/h above the limit". ATS trips (emergency-rate brake, 1,000 points, once per trip) at limit + 5 km/h on green, on entering the 150 m zone above 45, and at 50 or more inside it; it releases when the train is no longer overspeed.
+- **Score.** Tier points per §3.7, 3,000 for on time, 2,000 for a leg with no gap-on-apply, no emergency dump while moving and no ATS trip, 100 per whistle sign sounded in its window. Rank from the total; a collision or time over is rank E.
 
 ### `seven_seg_mux`
 | Port | Dir | Type | Meaning |
