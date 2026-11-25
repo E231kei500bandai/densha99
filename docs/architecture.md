@@ -329,23 +329,33 @@ Budgets: textures, sprites and tables together use at most **64 RAMB36** (of 135
 
 ---
 
-## 7b. The 3D engine (ruling R37) — provisional envelope
+## 7b. The 3D engine (rulings R37, R40) — contract
 
-Provisional until the Stage 0b design draft is approved; the orchestrator then replaces this with the frozen contract (entities, fixed-point formats, fill rule, buffer formats).
+Frozen 2026-11-25 at the Stage 0b design gate. Resource and timing figures are estimates until the Stage 1b synthesis check on Master's PC; cycle and pixel counts are asserted by the twin.
 
-- **Place in the design:** between `view_t` and the pixel. Frame setup builds the visible scene from the route tables and `view.pos_mm`; the engine renders it into the back buffer during the frame; buffers swap at `frame_tick`; scan-out reads the front buffer, doubles each pixel, puts the scanline sky where the buffer is empty and the scanline HUD on top. The picture on screen is one frame behind `view_t`.
-- **Buffers:** 400x210 colour, double-buffered, plus one depth buffer, all inferred dual-port block RAM. Colour and depth formats are the coder's proposal. Buffers at most 96 RAMB36; textures, models and tables at most 32.
-- **Clock and rate:** the one 40 MHz clock; at most one pixel written per cycle; clear, geometry and rasterising for the worst frame finish within 600,000 of the frame's 663,168 cycles, counted by the twin and asserted. No dropped or torn frames by design.
-- **Arithmetic:** fixed point throughout, formats stated per pipeline stage; at most 64 DSP multipliers; divides only as explicit shift-subtract or reciprocal-ROM-and-multiply units, each with a tested error bound; no `/`, `mod`, `rem`.
-- **Geometry:** indexed triangle meshes in ROM, instanced along the route; camera on the track; near-plane clipping; back-face culling; a stated triangle limit per frame.
-- **Pixels:** one documented fill rule (top-left); depth test; perspective-correct texture coordinates; mip level per triangle; fog from depth; ordered dither at the write.
-- **Feasibility notes from the Stage 1 coder (2026-11-25, inferred, no Vivado here; binding if the engine is built):**
-  - Block RAM is the binding resource. 84,000 pixels cost 31.5 RAMB36 per 13-bit-wide buffer. Two colour buffers of 13 bits (12 colour plus one "written" bit) and one 13-bit depth buffer (fixed-point 1/z) are 94.5 RAMB36; with 32 for textures that is 126.5 of the part's 135. A 16-bit depth buffer does not fit.
-  - Memories are simple dual-port only (one write port, one registered read, an output register), written as a signal array in one process. No true dual-port with two writers; no logic that depends on reading and writing one address in the same cycle.
-  - Colour needs no clear pass: scan-out clears the "written" bit of the front buffer through its idle write port. Depth needs one clear pass per frame (84,000 cycles).
-  - Depth read-compare-write: the pipeline is drained at each change of triangle, and a testbench assertion checks that no two in-flight addresses are equal.
-  - Perspective correction: interpolate u/w, v/w, 1/w by adders; per pixel a normalising shift, a reciprocal ROM and two multiplies, about 7 stages; the texel error bound is a test. Triangle setup divides by reciprocal ROM plus one Newton-Raphson step.
-- **The twin** models the engine bit-exactly, integer only, in new modules beside the flat renderer, with its own constants file. The flat picture's path is not touched and its dumps do not change.
+**Place in the design.** Between `view_t` and the pixel. Each frame: the scene is built from the route tables and `vw.pos_mm`; the engine renders it into the back buffer; buffers swap at `frame_tick`; scan-out reads the front buffer at `((row − 80) >> 1, col >> 1)`, shows the scanline sky where the buffer holds the key, and puts the scanline HUD on top. The picture is one frame behind `view_t`. A stopped train renders the same buffer every frame.
+
+**Camera and route.** The camera pose (position on the centreline and heading) is a function of `pos_mm` alone, read from a route centreline table; `view_t` gains no field. The 3D camera has its own constants (eye height, focal length), separate from the flat renderer's.
+
+| Stage | Format and rule |
+|---|---|
+| Model vertex (ROM) | `x, y, z` signed 16-bit mm; `u, v` unsigned 12.4 texels |
+| Instance transform | translation, x-mirror, and a yaw rotation by a sine/cosine ROM (4 multiplies). Present from the first milestone, so a curve is data, not a redesign |
+| Camera space | `x` s18, `y` s16, `z` s20, mm |
+| Near clip | at `Z_NEAR` = 2048 mm; intersection parameter a 16-bit fraction from the shared divider; attributes interpolated by it |
+| Reciprocal depth | `rz = floor(2^30 / z)`, unsigned 20-bit, from an unrolled restoring shift-subtract divider, one result per cycle, exact |
+| Screen | `sx = CX·16 + ((x·rz) >> 15)`, likewise `sy`; 4 subpixel bits; signed 20-bit with a guard band, proven per mesh at build time |
+| Edges | exact integer DDA per edge (quotient and remainder of the subpixel deltas); rows stepped by adds. Top-left fill rule, samples at pixel centres. Both triangles on a shared edge walk the same canonical edge, so meshes are watertight |
+| Depth | interpolated `1/w` (20.16 accumulator); stored as 12 bits, exponent 4 and mantissa 8, monotone; nearer wins; on a tie the first drawn wins and the draw order is fixed |
+| Texture | `u/w`, `v/w`, `1/w` interpolated by adders; per pixel a normalising shift, a 2048×18 reciprocal ROM and two multiplies; error at most 0.25 texel, tested. Mip level per triangle. Textures 4 bits per texel with a 16-entry 18-bit palette, power-of-two sizes; index 0 is transparent on cut-out triangles |
+| Shade and fog | a 4-bit shade per triangle baked from its normal; fog factor (4 bits) from a table on the stored depth; one blender, `c + (((fog − c) × f) >> 4)` |
+| Write | ordered dither to 12-bit RGB at buffer coordinates; colour `0x000` is the empty key, so a drawn `0x000` is written as `0x001` |
+
+**Buffers.** 400×210. Two colour buffers of 12 bits and one depth buffer of 12 bits, 30 RAMB36 each, 90 in all. Every memory is simple dual-port: one write port, one registered read with an output register, written as plain VHDL the tools infer. No memory has two writers, and nothing depends on reading and writing one address in the same cycle. Colour needs no clear pass: scan-out writes the key back through the front buffer's idle write port after the second read of each buffer row. Depth is cleared once per frame at one word per cycle (84,000 cycles). The depth read-compare-write pipeline is drained at each change of triangle; an assertion checks no two in-flight addresses are equal.
+
+**Limits, all asserted.** At most 1,536 triangles set up and 1,024 rasterised per frame; when the scene exceeds that, the farthest instances are dropped whole and the ground never is. Clear, scene build, geometry and rasterising for the worst frame finish within 600,000 of the frame's 663,168 cycles (design estimate about 350,000). At most one pixel is written per cycle. Buffers 90 RAMB36; textures, meshes and tables at most 32; at most 64 DSP multipliers. No `/`, `mod`, `rem`; every divide is one of the two units above.
+
+**The twin** models every unit bit-exactly (each divider bit, the DDA, accumulator rounding, triangle order), integer only and width-checked, in `tools/densha/gpu/` with its own constants file. The flat picture's path is not touched; a test pins its four dump hashes.
 
 ---
 
