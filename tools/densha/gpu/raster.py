@@ -34,7 +34,7 @@ class Buffers(object):
 
 def new_counters():
     return dict(instances=0, vertices=0, clipped=0, setup=0, culled=0, rast=0, rows=0,
-                tested=0, written=0, divides=0)
+                tested=0, written=0, divides=0, scene_culled=0)
 
 
 def _bl(v):
@@ -270,10 +270,11 @@ def draw(st, buf, look, cnt):
     if not keep.all():
         px, py, code, c = px[keep], py[keep], code[keep], c[keep]
     c = (c * (st.shade + 1)) >> G.SHADE_BITS
-    f = np.asarray(T.FOG, dtype=np.int64)[code >> G.FOG_INDEX_SHIFT][:, None]
-    c = U.lerp(c, np.asarray(G.HAZE, dtype=np.int64)[None, :], f, G.FOG_BITS)
+    f = np.asarray(T.FOG, dtype=np.int64)[code >> G.FOG_INDEX_SHIFT]
+    c = U.lerp(c, np.asarray(G.HAZE, dtype=np.int64)[None, :], f[:, None], G.FOG_BITS)
     hw.check_array(c, G.C6, name="c6")
-    rgb = U.pack12(U.dither(c, px, py, look.dither))
+    # solid fog (R43): the fog colour exactly, so the far cutoff has no dither noise
+    rgb = np.where(f == G.FOG_SOLID, G.FOG_RGB12, U.pack12(U.dither(c, px, py, look.dither)))
     buf.colour[py, px] = rgb
     buf.depth[py, px] = code
     cnt["written"] += int(px.size)

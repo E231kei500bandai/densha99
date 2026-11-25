@@ -14,9 +14,15 @@ Smoothing, a twin parameter (Look.smooth), on by default (R41):
          one 400 x 12 line RAM (one RAMB18) that holds the row read on the
          line before; three more adders.
 
-Rows outside the 3D view, and the HUD text, sight marks, shutter and flash,
-come from the scanline renderer unchanged (render.line_setup and
-render.pixel_row are read, not modified).
+Rows outside the 3D view, and the HUD text, shutter and flash, come from
+the scanline renderer unchanged (render.line_setup and render.pixel_row are
+read, not modified).
+
+The sight (R25, R27, in 3D): in M_APPROACH and M_SCORE (the flat renderer's
+sight flag) a gold bracket stands on the ballast each side of the track,
+outlined in dark brown, under the HUD text. Its rows and columns come from
+the 3D camera (scene.sight): the arms are where the stop bar's edges fall at
++-STOP_TOL of stop error. Comparators against six constants per eye height.
 """
 import numpy as np
 
@@ -25,6 +31,12 @@ from .. import hw
 from .. import render
 from .. import tables
 from . import consts as G
+from . import scene
+
+SIGHT_GOLD = C.COL_SIGHT
+SIGHT_EDGE = 0x210
+SIGHT_STROKE = 4             # screen columns
+SIGHT_ARM = 18               # screen columns, inward from the stroke's outer edge
 
 SX = np.arange(C.H_ACTIVE, dtype=np.int64)
 BX0 = SX >> 1
@@ -64,6 +76,43 @@ def _hpass(row, sky, smooth, y):
     return np.where(ODD_X, _mean(a, b, y & 1), a)
 
 
+_SIGHT = {}
+
+
+def sight_masks(eye_h):
+    """Screen row -> (gold, edge) column masks of the two brackets."""
+    if eye_h in _SIGHT:
+        return _SIGHT[eye_h]
+    far, near, xl, xr = scene.sight(eye_h)
+    top = G.VIEW_TOP + 2 * far
+    bot = G.VIEW_TOP + 2 * near + 1
+    gold = {}
+    for y in range(top, bot + 1):
+        g = np.zeros(C.H_ACTIVE, dtype=bool)
+        arm = y <= top + 1 or y >= bot - 1
+        for c0, inward in ((2 * xl - SIGHT_STROKE, 1), (2 * xr + 2, -1)):
+            g[c0:c0 + SIGHT_STROKE] = True
+            if arm:
+                if inward > 0:
+                    g[c0:c0 + SIGHT_ARM] = True
+                else:
+                    g[c0 + SIGHT_STROKE - SIGHT_ARM:c0 + SIGHT_STROKE] = True
+        gold[y] = g
+    out = {}
+    for y in range(top - 1, bot + 2):
+        g = gold.get(y, np.zeros(C.H_ACTIVE, dtype=bool))
+        near_ = np.zeros(C.H_ACTIVE, dtype=bool)
+        for dy in (-1, 0, 1):
+            r = gold.get(y + dy)
+            if r is not None:
+                near_ |= r
+                near_[1:] |= r[:-1]
+                near_[:-1] |= r[1:]
+        out[y] = (g, near_ & ~g)
+    _SIGHT[eye_h] = out
+    return out
+
+
 def scene_rows(colour, fr, look, p=tables.DEFAULT):
     """The 3D view's screen rows: dict screen row -> 800 pixels."""
     out = {}
@@ -85,6 +134,7 @@ def compose(colour, view, look, p=tables.DEFAULT):
     scene in the view band."""
     fr = render.frame_setup(view, p)
     rows = scene_rows(colour, fr, look, p)
+    marks = sight_masks(look.eye_h) if fr.sight else {}
     frame = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.uint16)
     for y in range(C.V_ACTIVE):
         lr = render.line_setup(y, fr, p)
@@ -93,6 +143,9 @@ def compose(colour, view, look, p=tables.DEFAULT):
             frame[y] = render.pixel_row(lr, fr, p)
             continue
         out = rows[y]
+        if y in marks:
+            g, e = marks[y]
+            out = np.where(g, SIGHT_GOLD, np.where(e, SIGHT_EDGE, out))
         if lr.text_on:
             out = render._text(lr, out)
         if fr.flash:

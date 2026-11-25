@@ -31,10 +31,18 @@ def _trig():
 SIN, COS = _trig()
 
 
+FOG_POWER = 1.3
+
+
 def fog_of_z(z_mm):
-    """The haze curve of the look mocks: 0 inside 25 m, rising to 0.85."""
-    f = 0.85 * (1.0 - math.exp(-max(z_mm - 25000.0, 0.0) / 90000.0))
-    return min(15, int(math.floor(f * 16 + 0.5)))
+    """The haze (R43): 0 inside FOG_START, rising as a power of the distance
+    so the middle ground stays clear and the far ground melts into the fog
+    colour, and FOG_SOLID (the fog colour exactly, no dither) from
+    FOG_SOLID_Z, the depth where nothing more is built."""
+    if z_mm >= G.FOG_SOLID_Z:
+        return G.FOG_SOLID
+    t = max(z_mm - G.FOG_START, 0.0) / float(G.FOG_SOLID_Z - G.FOG_START)
+    return min(G.FOG_SOLID - 1, int(math.floor(16 * t ** FOG_POWER + 0.5)))
 
 
 def _fog_table():

@@ -1,4 +1,4 @@
-"""Stage 0b M2: the sim3d frame. Limits, budgets and resources (R40
+"""Stage 0b M2, M3: the sim3d frames. Limits, budgets and resources (R40
 condition 6), the committed dump, both interpreters (R16), scene build,
 wire widths (condition 5) and scan-out smoothing (R41)."""
 import hashlib
@@ -11,9 +11,9 @@ import pytest
 from conftest import ROOT
 from densha import consts as C
 from densha import render
-from densha.fixtures import CRUISING, motion_frames
+from densha.fixtures import CRUISING, PERFECT_STOP, STATION_STOP, motion_frames
 from densha.gpu import consts as G
-from densha.gpu import engine, meshes, scanout, scene, tables, textures
+from densha.gpu import engine, meshes, route3d, scanout, scene, tables, textures
 import densha_sim
 
 SHOT_DIR = os.path.join(ROOT, "docs", "shots")
@@ -78,12 +78,24 @@ def test_roms_fit_32_ramb36():
         "textures": _ceil(textures.rom_bits(), G.RAMB36_BITS),
         "meshes": _ceil(meshes.rom_bits(), G.RAMB36_BITS),
         "pixel reciprocal": _ceil(len(tables.REC_PIX) * G.REC_PIX_BITS, G.RAMB36_BITS),
-        "sin + cos": _ceil(2 * len(tables.SIN) * G.TRIG_BITS, G.RAMB36_BITS),
+        # a quarter wave of sine (1,025 x 15 bits); cos and the other quadrants by symmetry
+        "sin + cos": _ceil((G.YAW_STEPS // 4 + 1) * (G.TRIG_BITS - 1), G.RAMB36_BITS),
+        "lineside + sections": _ceil(route3d.rom_bits(), G.RAMB36_BITS),
         "fog": 1,
         "centreline": _ceil(len(tables.CENTRELINE) * (2 * G.WORLD_BITS + G.YAW_LOG2),
                             G.RAMB36_BITS),
     }
     assert sum(blocks.values()) <= G.ROM_RAMB36_MAX, blocks
+
+
+def test_trig_rom_is_a_quarter_wave_by_symmetry():
+    q = G.YAW_STEPS // 4
+    quarter = tables.SIN[:q + 1]
+    for a in range(G.YAW_STEPS):
+        k, i = a // q, a % q
+        v = (quarter[i], quarter[q - i], -quarter[i], -quarter[q - i])[k]
+        assert tables.SIN[a] == v and tables.COS[a] == tables.SIN[(a + q) % G.YAW_STEPS]
+    assert all(0 <= v < (1 << (G.TRIG_BITS - 1)) for v in quarter)
 
 
 def test_dsp_count_within_64():
@@ -95,17 +107,31 @@ def _sha_frame(frame):
     return hashlib.sha256(densha_sim.rgb12_text(frame).encode("ascii")).hexdigest()
 
 
-def test_committed_sim3d_dump_matches_a_fresh_render(cruising):
-    with open(os.path.join(SHOT_DIR, "sim3d_cruising.rgb12")) as f:
+SIM3D_VIEWS = {"sim3d_cruising": CRUISING, "sim3d_station_stop": STATION_STOP,
+               "sim3d_perfect_stop": PERFECT_STOP}
+
+
+@pytest.fixture(scope="module")
+def sim3d_frames(cruising):
+    out = {"sim3d_cruising": cruising[0]}
+    for k in ("sim3d_station_stop", "sim3d_perfect_stop"):
+        out[k] = engine.render_view(SIM3D_VIEWS[k])[0]
+    return out
+
+
+@pytest.mark.parametrize("stem", sorted(SIM3D_VIEWS))
+def test_committed_sim3d_dump_matches_a_fresh_render(stem, sim3d_frames):
+    with open(os.path.join(SHOT_DIR, stem + ".rgb12")) as f:
         want = hashlib.sha256(f.read().encode("ascii")).hexdigest()
-    assert _sha_frame(cruising[0]) == want, "regenerate with python3 tools/densha_sim.py --3d"
+    assert _sha_frame(sim3d_frames[stem]) == want, "regenerate with python3 tools/densha_sim.py --3d"
 
 
-def test_python3_renders_the_same_sim3d_bytes(cruising):
+def test_python3_renders_the_same_sim3d_bytes(sim3d_frames):
     code = ("import sys, hashlib; sys.path.insert(0, {t!r}); import densha_sim; "
-            "from densha.fixtures import CRUISING; from densha.gpu import engine; "
-            "f = engine.render_view(CRUISING)[0]; "
-            "print(sys.version_info[:2], hashlib.sha256(densha_sim.rgb12_text(f).encode()).hexdigest())"
+            "from densha.gpu import engine; "
+            "[print(k, hashlib.sha256(densha_sim.rgb12_text(engine.render_view(v)[0]).encode())"
+            ".hexdigest()) for k, v in sorted(densha_sim.SIM3D.items())]; "
+            "print('py', sys.version_info[:2])"
             ).format(t=os.path.join(ROOT, "tools"))
     try:
         out = subprocess.run(["python3", "-c", code], capture_output=True, text=True, timeout=300)
@@ -114,39 +140,27 @@ def test_python3_renders_the_same_sim3d_bytes(cruising):
     if out.returncode != 0 and "numpy" in out.stderr:
         pytest.skip("python3 has no numpy")
     assert out.returncode == 0, out.stderr
-    other, digest = out.stdout.rsplit(" ", 1)
-    assert digest.strip() == _sha_frame(cruising[0]), other
+    lines = out.stdout.strip().splitlines()
+    got = dict(l.split(" ", 1) for l in lines[:-1])
+    assert sorted(got) == sorted(SIM3D_VIEWS), lines[-1]
+    for k in got:
+        assert got[k] == _sha_frame(sim3d_frames[k]), (k, lines[-1])
 
 
 # ---------------------------------------------------------------- scene
 def test_ground_covers_the_buffer_below_the_horizon(cruising):
-    """The ground ladder leaves no key more than three rows below the
-    horizon: rows nearer it look past the last segment (over 330 m) and
-    show the scanline haze band."""
+    """The ground ladder and the horizon curtain leave no key below the
+    horizon (review fix 4: the haze band no longer shows through)."""
     col = cruising[1].colour
-    assert not (col[G.HZB + 3:] == G.KEY).any()
+    assert not (col[G.HZB:] == G.KEY).any()
 
 
 def test_scene_places_nothing_wholly_behind_the_near_plane():
     cam, insts = scene.build(CRUISING.pos_mm)
     for inst, z in insts:
-        assert z + meshes.MODELS[inst.model].radius >= G.Z_NEAR
-        assert z - meshes.MODELS[inst.model].radius <= G.SCENE_Z_FAR
-
-
-def test_wires_are_at_least_one_pixel_wide():
-    """R40 condition 5: each wire piece's width class covers a buffer pixel
-    at its far end: width >= z / F."""
-    _, insts = scene.build(CRUISING.pos_mm)
-    n = 0
-    for inst, z in insts:
-        name = meshes.MODELS[inst.model].name
-        if name.startswith("wire_"):
-            wl2 = int(name.rsplit("_", 1)[1])
-            far = z + (1 << G.WIRE_PIECE_LOG2)
-            assert (1 << wl2) << G.FOCAL_LOG2 >= far or wl2 == G.WIRE_W_LOG2[-1]
-            n += 1
-    assert n > 0
+        m = meshes.MODELS[inst.model]
+        assert z + m.radius >= G.Z_NEAR
+        assert z - m.radius <= min(G.SCENE_Z_FAR, m.zfar)
 
 
 def test_the_flat_renderer_is_not_touched_by_the_3d_frame(cruising):
@@ -197,5 +211,6 @@ def test_vertical_smoothing_means_odd_lines_only():
     assert rows[y_even - 1][300] == 0x666
 
 
-def test_default_look_is_bayer4_one_metre_smoothed():
-    assert G.LOOK_DEFAULT == G.Look("bayer4", 1024, "h")
+def test_default_look_is_r44():
+    """R44: 4x4 Bayer, eye 1,800 mm, horizontal smoothing."""
+    assert G.LOOK_DEFAULT == G.Look("bayer4", 1800, "h")

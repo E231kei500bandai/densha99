@@ -11,8 +11,10 @@
                                            (cameras A, B, C side by side, R24)
     python3 tools/densha_sim.py --stats    print frame/line setup cycle counts, and the 3D
                                            engine's counts and worst-frame cycles
-    python3 tools/densha_sim.py --3d       write docs/shots/sim3d_cruising.png + .rgb12
-                                           (the polygon engine, §7b) and look3d_choices.png
+    python3 tools/densha_sim.py --3d       write the polygon engine's frames (§7b):
+                                           sim3d_cruising, sim3d_station_stop, sim3d_perfect_stop
+                                           (.png + .rgb12), sim3d_motion.png, sim3d_mast_switch.png
+    python3 tools/densha_sim.py --look3d   also write look3d_choices.png (the R44 sheet)
 
 Frames are 12-bit; a 4-bit channel c is written to PNG as c * 17. The .rgb12
 dump is one pixel per line, three upper-case hex digits (R G B), row-major,
@@ -97,7 +99,8 @@ def camera_sheet(gutter=8):
     return path
 
 
-SIM3D = {"sim3d_cruising": CRUISING}
+SIM3D = {"sim3d_cruising": CRUISING, "sim3d_station_stop": STATION_STOP,
+         "sim3d_perfect_stop": PERFECT_STOP}
 # the Early Run sheet (R40 condition 4, R41): rows of choices, each beside the default
 LOOK3D_ROWS = (
     ("dither", [GC.LOOK_DEFAULT._replace(dither=d) for d in GC.DITHERS]),
@@ -141,6 +144,59 @@ def look3d_sheet(view=CRUISING, gutter=8):
     return path
 
 
+def mast_switch_positions(d0=557056):
+    """Camera positions putting the mast at d0 at four depths across the
+    switch from the lattice model to the far model (TOWER_NEAR)."""
+    return [(z, d0 - z) for z in (GC.TOWER_NEAR - 2048, GC.TOWER_NEAR - 1, GC.TOWER_NEAR,
+                                  GC.TOWER_NEAR + 2048)]
+
+
+def mast_switch_sheet(scale=3, gutter=6):
+    """Crops of one mast at four depths across TOWER_NEAR, side by side and
+    magnified: near model in the first two, far model in the last two."""
+    crops = []
+    for z, pos in mast_switch_positions():
+        f = engine.render_view(CRUISING.replace(pos_mm=pos))[0]
+        crops.append((z, f[80:320, 280:430]))
+    h, w = crops[0][1].shape
+    sheet = np.zeros((h * scale + 20, len(crops) * (w * scale + gutter) - gutter), dtype=np.uint16)
+    labels = []
+    for i, (z, c) in enumerate(crops):
+        x0 = i * (w * scale + gutter)
+        sheet[20:, x0:x0 + w * scale] = np.repeat(np.repeat(c, scale, axis=0), scale, axis=1)
+        labels.append((x0 + 4, 4, "z {} mm  {}".format(z, "near" if z < GC.TOWER_NEAR else "far")))
+    img = Image.fromarray(to_rgb8(sheet), "RGB")
+    draw = ImageDraw.Draw(img)
+    for x, y, t in labels:
+        draw.text((x, y), t, fill=(255, 255, 255))
+    path = os.path.join(SHOTS_DIR, "sim3d_mast_switch.png")
+    img.save(path)
+    return path
+
+
+def sim3d_stats():
+    """Per 3D frame: triangles set up and rasterised, pixels tested and
+    written, cycles; and the worst over the motion frames and eye heights."""
+    lines = []
+    worst = (0, "")
+    frames = sorted(SIM3D.items()) + [("sim3d_motion" + str(i), v)
+                                      for i, v in enumerate(motion_frames(step=8))]
+    for name, v in frames:
+        for eye in GC.EYE_H_CHOICES:
+            lk = GC.LOOK_DEFAULT._replace(eye_h=eye)
+            if eye != GC.EYE_H_DEFAULT and not name.startswith("sim3d_motion0"):
+                continue
+            cnt = engine.render_view(v, lk)[2]
+            cyc = engine.cycles(cnt)
+            lines.append("{:20s} eye {:4d}  3D: {:4d} set up  {:4d} rasterised  {:6d} tested  "
+                         "{:6d} written  {:6d} cycles".format(name, eye, cnt["setup"], cnt["rast"],
+                                                              cnt["tested"], cnt["written"], cyc))
+            worst = max(worst, (cyc, "{} eye {}".format(name, eye)))
+    lines.append("3D worst frame: {} cycles of {} ({})".format(worst[0], GC.FRAME_CYCLE_BUDGET,
+                                                               worst[1]))
+    return lines
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--alt", action="store_true", help="also render the CAM_H = 1024 frame")
@@ -148,7 +204,8 @@ def main(argv=None):
     ap.add_argument("--tags", action="store_true", help="also render every shelf tag at once")
     ap.add_argument("--stats", action="store_true", help="print setup cycle counts")
     ap.add_argument("--3d", dest="three_d", action="store_true",
-                    help="also render the polygon engine's frames and look sheet")
+                    help="also render the polygon engine's frames")
+    ap.add_argument("--look3d", action="store_true", help="also render the R44 look sheet")
     a = ap.parse_args(argv)
     os.makedirs(SHOTS_DIR, exist_ok=True)
 
@@ -171,6 +228,10 @@ def main(argv=None):
             frame = engine.render_view(SIM3D[stem])[0]
             paths.append(save_png(frame, stem + ".png"))
             paths.append(save_dump(frame, stem))
+        paths.append(save_png(contact_sheet([engine.render_view(v)[0]
+                                             for v in motion_frames(step=8)]), "sim3d_motion.png"))
+        paths.append(mast_switch_sheet())
+    if a.look3d:
         paths.append(look3d_sheet())
     for p in paths:
         print(p)
@@ -182,19 +243,8 @@ def main(argv=None):
             print("{:10s} frame_setup {:5d} cycles   line_setup worst {:3d} (row {})".format(
                 name, st["frame_setup_cycles"], st["line_setup_worst"],
                 st["line_setup_worst_row"]))
-        worst = (0, "")
-        for name, v in sorted(SIM3D.items()) + [
-                ("motion" + str(i), v) for i, v in enumerate(motion_frames(step=8))]:
-            for lk in (GC.LOOK_DEFAULT, GC.LOOK_DEFAULT._replace(eye_h=GC.EYE_H_CHOICES[-1])):
-                cnt = engine.render_view(v, lk)[2]
-                cyc = engine.cycles(cnt)
-                print("{:15s} eye {:4d}  3D: {:4d} set up  {:4d} rasterised  {:6d} tested  "
-                      "{:6d} written  {:6d} cycles".format(name, lk.eye_h, cnt["setup"],
-                                                         cnt["rast"], cnt["tested"],
-                                                         cnt["written"], cyc))
-                worst = max(worst, (cyc, "{} eye {}".format(name, lk.eye_h)))
-        print("3D worst frame: {} cycles of {} ({})".format(worst[0], GC.FRAME_CYCLE_BUDGET,
-                                                           worst[1]))
+        for line in sim3d_stats():
+            print(line)
 
 
 if __name__ == "__main__":

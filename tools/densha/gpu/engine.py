@@ -63,6 +63,10 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
                         pv.append((px, py, r, vu, vv))
                     tris.append(tuple(pv))
             sh = int(m.shade[t, 1 if inst.mirror else 0])
+            pc = int(m.patch[t])
+            if pc:
+                sh = sh - G.PATCH_DARK[inst.tone][pc]          # grass patches: a 4 x 6 LUT
+                sh = 0 if sh < 0 else sh
             for tri in tris:
                 cnt["setup"] += 1
                 if cnt["setup"] > G.MAX_SETUP_TRIS:
@@ -81,7 +85,8 @@ def cycles(cnt):
     """The frame's cycles by the cost model in consts.COST (serial worst case:
     nothing is assumed to overlap)."""
     c = G.COST
-    return (c.clear * G.BUF_PIXELS + c.instance * cnt["instances"] +
+    return (c.clear * G.BUF_PIXELS + c.cull * cnt.get("scene_culled", 0) +
+            c.instance * cnt["instances"] +
             c.vertex * cnt["vertices"] + c.vertex_latency + c.clip * cnt["clipped"] +
             c.setup * cnt["setup"] + c.span * cnt["rows"] + c.pixel * cnt["tested"] +
             c.drain * cnt["rast"])
@@ -91,6 +96,7 @@ def render_view(view, look=G.LOOK_DEFAULT):
     """One sim3d frame: scene build, draw, scan-out. Returns
     (800 x 600 frame, buffers, counters, cycles)."""
     from . import scanout, scene
-    cam, insts = scene.build(view.pos_mm, look.eye_h)
-    buf, cnt = draw_instances([i for i, _ in insts], cam, look)
+    cnt = raster.new_counters()
+    cam, insts = scene.build(view.pos_mm, look.eye_h, cnt)
+    buf, cnt = draw_instances([i for i, _ in insts], cam, look, cnt=cnt)
     return scanout.compose(buf.colour, view, look), buf, cnt, cycles(cnt)

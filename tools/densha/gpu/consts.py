@@ -24,8 +24,9 @@ SUB = 16
 FOCAL_LOG2 = 9                  # focal length 512 buffer px (= camera C's 1024 screen px)
 CXB = 200                       # buffer column of the optical axis
 HZB = 80                        # buffer row whose top edge is the horizon (screen row 240)
-EYE_H_DEFAULT = 1024            # mm above the rail top (R40: 1.0 m or 2.4 m from the look sheet)
-EYE_H_CHOICES = (1024, 2400)
+EYE_H_DEFAULT = 1800            # mm above the rail top (R44); every eye-dependent placement
+                                # (the stop mark, the sight, the horizon curtain) derives from it
+EYE_H_CHOICES = (1024, 1800, 2400)   # heights the tests run at
 Z_NEAR = 2048                   # mm, near clip plane
 RZ_NUM_LOG2 = 30                # rz = floor(2^30 / z)
 RZ_BITS = 20                    # z >= Z_NEAR  ->  rz <= 2^19
@@ -82,7 +83,12 @@ SHADE_BITS = 4                  # colour * (shade + 1) >> 4
 FOG_BITS = 4                    # c + (((fog - c) * f) >> 4)
 FOG_INDEX_SHIFT = 5             # fog table index = depth code >> 5 (128 entries)
 C6 = 6                          # internal channel bits (RGB666)
-HAZE = (42, 47, 53)             # RGB666, the pale blue-grey of the scanline mocks
+FOG_RGB12 = 0x8AB               # R43 fog and haze; written as is (no dither) at FOG_SOLID
+HAZE = (34, 42, 46)             # RGB666 of FOG_RGB12 (4h + 2): partial fog heads for it
+FOG_SOLID = 15                  # fog table value meaning 'the fog colour, exactly' (R43)
+FOG_START = 25000               # mm: no fog nearer
+FOG_SOLID_Z = 327680            # mm: solid fog from here (= SCENE_Z_FAR: nothing drawn beyond
+                                # it can be told from the horizon curtain)
 DRAIN_DEPTH = 16                # pixel pipeline stages between depth read and depth write
 
 # ------------------------------------------------------------------ limits (§7b, asserted)
@@ -94,9 +100,10 @@ FRAME_CYCLES = 663_168
 # ------------------------------------------------------------------ cost model
 # The twin counts cycles with exactly these per-unit costs (R40 condition 6);
 # Stage 1b asserts the VHDL against the same table.
-Cost = namedtuple("Cost", "clear instance vertex vertex_latency clip setup span pixel drain")
+Cost = namedtuple("Cost", "clear cull instance vertex vertex_latency clip setup span pixel drain")
 COST = Cost(
     clear=1,            # per depth word: one write per cycle, 84,000 per frame
+    cull=2,             # per candidate the scene build tests and does not emit (ROM read, compare)
     instance=8,         # per instance in scene build: cull test, pose, yaw pair, 4 multiplies
     vertex=1,           # per vertex: the vertex pipeline takes one vertex per cycle
     vertex_latency=24,  # once per frame: rotation 2, projection divider 21, multiply 1
@@ -132,7 +139,7 @@ DSP_UNITS = (
 Look = namedtuple("Look", "dither eye_h smooth")
 DITHERS = ("bayer4", "bayer2", "none")
 SMOOTHS = ("off", "h", "hv")     # scan-out: none, horizontal 2-tap, horizontal + vertical 2-tap
-LOOK_DEFAULT = Look(dither="bayer4", eye_h=EYE_H_DEFAULT, smooth="h")   # R41: smoothing on
+LOOK_DEFAULT = Look(dither="bayer4", eye_h=EYE_H_DEFAULT, smooth="h")   # R44
 BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 BAYER2 = ((0, 2), (3, 1))
 
@@ -143,9 +150,13 @@ Texture = namedtuple("Texture", "name levels palette cut")
 # A model: verts (n, 3) signed mm, uvs (n, 2) 12.4 texels, tris (m, 3) indices,
 # tex (m,) texture ids, shade (m, 2) 4-bit shades (plain, mirrored), flags (m,) bit 0
 # two-sided, bit 1 cut-out.
-Model = namedtuple("Model", "name verts uvs tris tex shade flags radius")
-# An instance: model id, world x / y / z (mm), yaw (YAW_STEPS index), mirror bit.
-Instance = namedtuple("Instance", "model wx wy wz yaw mirror")
+Model = namedtuple("Model", "name verts uvs tris tex shade flags radius zfar patch")
+# zfar: the model is not emitted beyond this depth (small things stop at a few pixels).
+# patch (m,): a triangle's patch class, 0 for none; the shade is darkened by
+# PATCH_DARK[instance tone][class] (grass in patches, one 4 x 6 x 2-bit LUT).
+# An instance: model id, world x / y / z (mm), yaw (YAW_STEPS index), mirror bit, and a
+# 2-bit variant that selects the row of PATCH_DARK.
+Instance = namedtuple("Instance", "model wx wy wz yaw mirror tone", defaults=(0,))
 FLAG_TWO_SIDED = 1
 FLAG_CUT = 2
 
@@ -161,19 +172,59 @@ SLEEPER_Y = -170                # sleeper top
 SLEEPER_HALF = 1000
 SLEEPER_LEN = 400               # along the track
 SLEEPER_PITCH_LOG2 = 11         # 2,048 mm
-# ground ladder: (segment length log2, first z, end z) relative to the camera
-LADDER = ((12, -4096, 65536), (14, 65536, 262144), (16, 262144, 524288))
+# ground ladder: (segment length log2, first z, end z) relative to the camera. Segment
+# lengths keep every triangle inside TRI_UV_SPAN at that level's texel size.
+LADDER = ((14, -16384, 65536), (16, 65536, 393216))
+GRASS_VARIANTS = 4              # grass shade patterns, picked per ground segment
+PATCH_DARK = ((0, 0, 2, 1, 0, 2), (0, 1, 0, 2, 1, 0), (0, 2, 1, 0, 2, 1), (0, 0, 1, 2, 0, 1))
+# embankment (houses section): a berm to BERM_X, then a slope down to LOW_Y at LOW_X
+BERM_X = 3500
+LOW_X = 6500
+LOW_Y = -3000
 SLEEPER_GROUP_LOG2 = 14         # one sleeper model = 8 sleepers, 16,384 mm
-SLEEPER_END = 65536             # sleepers as geometry nearer than this
+SLEEPER_END = 40960             # sleepers as geometry nearer than this (beyond it a sleeper
+                                # is under half a buffer row)
 TOWER_PITCH_LOG2 = 15           # 32,768 mm, as the flat picture's gantries
 TOWER_X = -3000                 # mast centre, left of the track
-TOWER_NEAR = 40960              # lattice model nearer than this (it breaks up past ~40 m), solid beyond
-TOWER_END = 344064              # no towers beyond this depth
+TOWER_NEAR = 40960              # lattice model nearer than this; the far model shares its
+                                # texture, whose mips are solid by the level used here
 WIRE_Y = 5000                   # contact wire height
 MESS_Y = 6300                   # messenger wire height at the masts
 MESS_SAG = 900                  # messenger sag at mid-span
+STAGGER = 150                   # contact wire offset from the centreline at the masts, alternating
 WIRE_PIECE_LOG2 = 13            # wires are drawn in 8,192 mm pieces
-WIRE_END = 327680
-WIRE_W_LOG2 = (5, 6, 7, 8, 9, 10)   # width classes 32 .. 1024 mm; a piece takes the smallest
-                                    # class >= its far depth >> FOCAL_LOG2 (at least 1 px)
-SCENE_Z_FAR = 344064            # instances beyond this are not built (fog >= 13/16)
+WIRE_END = 196608               # wires past 200 m are mostly fog
+WIRE_W_LOG2 = (4, 5, 6, 7, 8, 9)    # width classes: a piece of class a is 2^a mm wide at its
+                                    # near end and 2^(a+1) at its far end; it takes the smallest
+                                    # a with both ends at least one buffer pixel wide
+SCENE_Z_FAR = 327680            # nothing is built beyond this depth (solid fog)
+TOWER_END = SCENE_Z_FAR
+CURTAIN_Z = SCENE_Z_FAR         # the horizon curtain: one fogged quad from below the ground up
+                                # to eye height, so every buffer row under the horizon is drawn
+SCENE_BEHIND = 16384            # lineside entries are read from this far behind the camera
+
+# route sections (ROUTE3D): one kind per 64 m of route
+SECTION_LOG2 = 16
+SEC_OUTSKIRTS, SEC_HOUSES, SEC_BLOCKS, SEC_STATION = 0, 1, 2, 3
+SECTION_NAMES = ("outskirts", "houses", "blocks", "station")
+OUTSKIRTS_LEN = 327680          # after each platform
+BLOCKS_LEN = 327680             # before each platform
+APPROACH_SIGNAL = 600000        # the yellow aspect stands this far before a stop line (§3.6)
+# lineside instance ROM entry: d 24, dx s18, dy s16, model 8, yaw 12, mirror 1
+LINESIDE_BITS = 24 + 18 + 16 + 8 + 12 + 1
+
+# the station (platform on the right of the track)
+PF_LEN_LOG2 = 14                # platform sections of 16,384 mm
+PF_TOP = 1000                   # platform top above the rail top
+PF_EDGE = 1600                  # coping face
+PF_RECESS = 1780                # wall face under the coping: the shadow line
+PF_LIP = 820                    # coping underside
+PF_YELLOW = 1900                # yellow edge strip 1600 .. 1900
+PF_TACT0, PF_TACT1 = 2200, 2500 # tactile strip
+PF_BACK = 7600
+STOP_BAR_HALF = 150             # the stop bar is 300 mm deep along the track (R25)
+STOP_BAR_Y = -120               # it lies on the sleepers (50 mm above their tops: no depth ties)
+STOP_BAR_X = 1300               # and reaches 1.3 m each side
+STOP_MARGIN_ROWS = 8            # a 1 m overrun keeps the bar this many rows above the view bottom
+STOP_TOL = 300                  # the sight's arms: the bar's edges at +-300 mm error (R25)
+SIGHT_X = 1550                  # sight brackets stand on the ballast, inside its edge (R27)

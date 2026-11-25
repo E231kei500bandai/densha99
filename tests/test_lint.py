@@ -17,11 +17,12 @@ BANNED_NAMES = {"float", "round", "divmod", "pow", "__import__", "eval", "exec",
 # numpy names the hardware path may use (N2): construction, select, integer dtypes
 NUMPY_ALLOWED = {"arange", "asarray", "full", "where", "zeros", "int64", "uint16"}
 # the 3D engine's hardware files (tools/densha/gpu/, R40 condition 7) also shift, compare,
-# and expand spans into pixel lists; its offline generators are tables.py, textures.py, meshes.py
+# and expand spans into pixel lists; its offline generators are tables.py, textures.py, meshes.py,
+# route3d.py
 GPU_PKG = os.path.join(PKG, "gpu")
 GPU_HARDWARE_PATH = ["consts.py", "units.py", "geom.py", "raster.py", "engine.py", "scene.py",
                      "scanout.py"]
-GPU_OFFLINE = ["tables.py", "textures.py", "meshes.py"]
+GPU_OFFLINE = ["tables.py", "textures.py", "meshes.py", "route3d.py"]
 GPU_NUMPY_EXTRA = {"left_shift", "right_shift", "maximum", "minimum", "repeat", "cumsum", "stack",
                    "concatenate", "uint8"}
 # attribute names that compute non-integer results or divide, on any object
