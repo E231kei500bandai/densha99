@@ -339,3 +339,161 @@ def replay(name, recs, look, flat=True):
     assert line is not None, out[-2000:]
     col, dep = read_buffer_dump(dump)
     return line, col, dep, secs
+
+
+# ------------------------------------------------------------------ M3: instances
+DRAW_SRC = src(*GPU_PKGS) + src("gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_mul.vhd",
+                                "gpu_e_trig.vhd", "gpu_f_clip.vhd", "gpu_f_fb.vhd",
+                                "gpu_f_pixel.vhd", "gpu_f_setup.vhd", "gpu_f_trifetch.vhd",
+                                "gpu_f_vertex.vhd", "gpu_g_raster.vhd", "gpu_h_draw.vhd")
+PHASES = ("instances", "vertices", "skip", "clip", "setup", "spans", "pixels", "drain")
+
+
+def record_draw(view, look=None):
+    """The twin's frame with its instance list entries and every setup's outcome.
+    Returns (entries, setups, Buffers, counters): entries (model, tx, ty, tz, rel,
+    mirror, tone) in draw order; setups: ('R',) culled, ('N',) no rows, or
+    ('A', record fields 0 .. 57)."""
+    from densha.gpu import consts as G
+    from densha.gpu import engine as E
+    from densha.gpu import geom
+    from densha.gpu import raster as R
+    from densha.gpu import scene
+    from densha.gpu.textures import TEXTURES
+    look = look or G.LOOK_DEFAULT
+    ids = {id(t): i for i, t in enumerate(TEXTURES)}
+    cnt = R.new_counters()
+    cam, insts = scene.build(view.pos_mm, look.eye_h, cnt)
+    entries = []
+    for inst, _ in insts:
+        tx, ty, tz, rel = geom.list_entry(geom.instance_offset(inst, cam, look.eye_h))
+        entries.append((inst.model, tx, ty, tz, rel, inst.mirror, inst.tone))
+    setups = []
+    orig = R.setup
+
+    def spy(tri, tex, shade, flags):
+        st = orig(tri, tex, shade, flags)
+        if st is None:
+            setups.append(("R",))
+        else:
+            rec = raster_record(st, ids[id(st.tex)], 0, 0)
+            setups.append(("N",) if rec is None else tuple(["A"] + rec[:58]))
+        return st
+    R.setup = spy
+    try:
+        buf, cnt = E.draw_instances([i for i, _ in insts], cam, look, cnt=cnt)
+    finally:
+        R.setup = orig
+    return entries, setups, buf, cnt
+
+
+def write_entries(path, entries):
+    return write_vectors(path, [[e[0], e[1] & ((1 << 20) - 1), e[2] & 0xFFFF, e[3] & ((1 << 20) - 1),
+                                 e[4], e[5], e[6]] for e in entries])
+
+
+def read_setup_trace(path):
+    out = []
+    with open(path) as f:
+        for line in f:
+            t = line.split()
+            if t[0] == "A":
+                vals = []
+                for h in t[1:]:
+                    v = int(h, 16)
+                    vals.append(v - (1 << 64) if v >> 63 else v)
+                out.append(tuple(["A"] + vals))
+            else:
+                out.append((t[0],))
+    return out
+
+
+def compare_setups(got, want):
+    """(differing setups, first index, first field name or None)."""
+    n = abs(len(got) - len(want))
+    first = None
+    for i, (g, w) in enumerate(zip(got, want)):
+        if g != w:
+            n += 1
+            if first is None:
+                fld = None
+                if g[0] == w[0] == "A":
+                    for j, (a, b) in enumerate(zip(g[1:], w[1:])):
+                        if a != b:
+                            fld = "{} got {} want {}".format(RREC_FIELDS[j], a, b)
+                            break
+                else:
+                    fld = "{} vs {}".format(g[0], w[0])
+                first = (i, fld)
+    return n, first
+
+
+def replay_draw(name, entries, look, flat=True):
+    """Instances through tb_gpu_draw. Returns (result line, colour, depth, setup
+    trace, phase counts dict, seconds)."""
+    from densha.gpu import consts as G
+    d = nvc_util.build_dir(name)
+    vec = write_entries(os.path.join(d, "insts.txt"), entries)
+    dump = os.path.join(d, "dump.txt")
+    trace = os.path.join(d, "setups.txt")
+    out, secs, _ = simulate(DRAW_SRC + [tb("tb_gpu_draw.vhd")], "tb_gpu_draw", name,
+                            {"VEC": vec, "DUMP": dump, "TRACE": trace,
+                             "DITHER": G.DITHERS.index(look.dither),
+                             "FLAT": "true" if flat else "false"})
+    line = result_line(out, "TB_GPU_DRAW")
+    assert line is not None, out[-3000:]
+    col, dep = read_buffer_dump(dump)
+    counts = {k: field(line, k) for k in PHASES}
+    return line, col, dep, read_setup_trace(trace), counts, secs
+
+
+# Off the booked path: instances the scene build never emits, placed by hand in
+# camera space (cam = (0, 0, 0), heading 0: instance_offset is the identity).
+# (name, tx, ty, tz, rel, mirror, tone, what it reaches)
+OFF_PATH = (
+    ("wire_c00", -200, 0, -1000, 0, 0, 0, "a line partly behind the near plane: skipped"),
+    ("wire_m13", 300, -1500, 1000, 40, 0, 0, "a line partly behind the near plane: skipped"),
+    ("ground0f", 0, -1800, -6000, 0, 0, 1, "ground across the near plane: one and two vertices in front"),
+    ("ground0e", 1200, -2000, -9000, 3900, 1, 2, "mirrored, yawed ground across the near plane"),
+    ("tower_near_p", -2500, -1800, 1500, 1024, 1, 0, "a mirrored tower turned a quarter, clipped"),
+    ("sleepers", 0, -1800, -3000, 4000, 0, 0, "sleepers across the near plane"),
+    ("stopbar", (1 << 19) - 1000, 0, 30000, 0, 0, 0, "outside the camera x format: skipped"),
+    ("stopbar", 0, 0, -30000, 0, 0, 0, "wholly behind: skipped"),
+    ("stopmarker", 0, -1500, 2100, 2048, 0, 3, "a two-sided marker turned half round, just in front"),
+)
+
+
+def record_entries(entries, look=None):
+    """The twin's draw of list entries (model, tx, ty, tz, rel, mirror, tone) with
+    the camera at the origin. Returns (setups, Buffers, counters) as record_draw."""
+    from densha.gpu import consts as G
+    from densha.gpu import engine as E
+    from densha.gpu import raster as R
+    from densha.gpu.textures import TEXTURES
+    look = look or G.LOOK_DEFAULT
+    ids = {id(t): i for i, t in enumerate(TEXTURES)}
+    insts = [G.Instance(m, tx, ty + look.eye_h, tz, rel, mir, tone)
+             for m, tx, ty, tz, rel, mir, tone in entries]
+    setups = []
+    orig = R.setup
+
+    def spy(tri, tex, shade, flags):
+        st = orig(tri, tex, shade, flags)
+        if st is None:
+            setups.append(("R",))
+        else:
+            rec = raster_record(st, ids[id(st.tex)], 0, 0)
+            setups.append(("N",) if rec is None else tuple(["A"] + rec[:58]))
+        return st
+    R.setup = spy
+    try:
+        buf, cnt = E.draw_instances(insts, (0, 0, 0), look)
+    finally:
+        R.setup = orig
+    return setups, buf, cnt
+
+
+def off_path_entries():
+    from densha.gpu.meshes import MODEL_ID
+    return [(MODEL_ID[n], tx, ty, tz, rel, mir, tone) for n, tx, ty, tz, rel, mir, tone, _ in OFF_PATH]
+

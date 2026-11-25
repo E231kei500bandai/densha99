@@ -518,7 +518,7 @@ def _mem_entity(name, depth, width, ports, kind, mp):
     for p in range(nports):
         L.append("    re{0} : in std_logic;".format(p))
         L.append("    ra{0} : in unsigned({1} downto 0);".format(p, aw - 1))
-        L.append("    rd{0} : out std_logic_vector({1} downto 0){2}".format(
+        L.append("    rd{0} : out std_logic_vector({1} downto 0) := (others => '0'){2}".format(
             p, width - 1, ";" if p < nports - 1 else ""))
     L.append("  );")
     L.append("end entity;\n")

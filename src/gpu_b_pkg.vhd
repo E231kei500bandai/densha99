@@ -67,6 +67,53 @@ package gpu_pkg is
     cut, emit : std_logic;
   end record;
 
+  -- ---------------------------------------------------------------- front end
+  subtype scr_t is signed(G_SCREEN_BITS - 1 downto 0);        -- sx, sy (4 subpixel bits)
+  subtype uv_t  is unsigned(G_UV_BITS - 1 downto 0);
+  -- an instance as the list holds it (scene.list_entry, geom.instance_offset)
+  type inst_t is record
+    model  : unsigned(G_MODEL_ID_BITS - 1 downto 0);
+    tx     : signed(G_LIST_X_BITS - 1 downto 0);
+    ty     : signed(G_CAM_Y_BITS - 1 downto 0);
+    tz     : signed(G_LIST_Z_BITS - 1 downto 0);
+    rel    : yaw_t;
+    mirror : std_logic;
+    tone   : unsigned(1 downto 0);
+  end record;
+  -- a vertex-cache entry (resources.VCACHE_BITS = 150): projected and camera space
+  type vtx_t is record
+    sx, sy : scr_t;
+    rz     : rz_t;
+    x      : signed(G_CAM_X_BITS - 1 downto 0);
+    y      : signed(G_CAM_Y_BITS - 1 downto 0);
+    z      : signed(G_CAM_Z_BITS - 1 downto 0);
+    u, v   : uv_t;
+    ok, front : std_logic;
+  end record;
+  type vtx3_t is array (0 to 2) of vtx_t;
+  type vtx4_t is array (0 to 3) of vtx_t;
+  -- a triangle record of the fetch pipeline (engine.draw_instances' loop body)
+  type tri_t is record
+    idx   : unsigned(26 downto 0);           -- three cache indices, mirror order applied
+    tex   : unsigned(5 downto 0);
+    shade : unsigned(3 downto 0);            -- after the grass patch darkening
+    flags : unsigned(3 downto 0);
+    skip  : std_logic;                       -- not set up (cnt skipped)
+    clip  : std_logic;                       -- 1 or 2 vertices in front: near clip first
+  end record;
+
+  -- the phase counters, in engine.phases' order (M3: the drawing phases)
+  constant PH_INST  : natural := 0;
+  constant PH_VERT  : natural := 1;
+  constant PH_SKIP  : natural := 2;
+  constant PH_CLIP  : natural := 3;
+  constant PH_SETUP : natural := 4;
+  constant PH_SPAN  : natural := 5;
+  constant PH_PIX   : natural := 6;
+  constant PH_DRAIN : natural := 7;
+  subtype phcnt_t is natural range 0 to 2 ** 24 - 1;     -- (an unsigned array would make "&" ambiguous)
+  type phcnts_t is array (0 to 7) of phcnt_t;
+
   constant ACC3_ZERO : acc3_t := (others => (others => '0'));
   constant EDGE_ZERO : edge_t := (q => (others => '0'), r => (others => '0'),
                                   qs => (others => '0'), rs => (others => '0'),
@@ -77,6 +124,16 @@ package gpu_pkg is
                                   l => EDGE_ZERO, s1 => EDGE_ZERO, s2 => EDGE_ZERO,
                                   e1 => RSTART_ZERO, e2 => RSTART_ZERO,
                                   col0 => ACC3_ZERO, cstep => ACC3_ZERO, pstep => ACC3_ZERO);
+  constant VTX_ZERO : vtx_t := (sx => (others => '0'), sy => (others => '0'), rz => (others => '0'),
+                                x => (others => '0'), y => (others => '0'), z => (others => '0'),
+                                u => (others => '0'), v => (others => '0'), ok => '0',
+                                front => '0');
+  constant INST_ZERO : inst_t := (model => (others => '0'), tx => (others => '0'),
+                                  ty => (others => '0'), tz => (others => '0'),
+                                  rel => (others => '0'), mirror => '0', tone => (others => '0'));
+  constant TRI_ZERO : tri_t := (idx => (others => '0'), tex => (others => '0'),
+                                shade => (others => '0'), flags => (others => '0'),
+                                skip => '1', clip => '0');
   constant PCONST_ZERO : pconst_t := (lo_iw => to_unsigned(1, G_IW_BITS),
                                       hi_iw => to_unsigned(1, G_IW_BITS),
                                       lo_uw => (others => '0'), hi_uw => (others => '0'),

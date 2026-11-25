@@ -37,6 +37,7 @@ entity gpu_raster is
     start  : in  std_logic;
     rec    : in  rrec_t;
     done   : out std_logic;
+    ph_row, ph_pix, ph_drain : out std_logic;   -- the cycle's charge: span, pixel, drain
     px_v   : out std_logic;
     px_x   : out unsigned(8 downto 0);
     px_y   : out row_t;
@@ -204,6 +205,9 @@ begin
                    (st = S_ROW and rc = 3 and npos = '0' and py = r.fin and anypix = '0')
           else '0';
   px_v <= '1' when st = S_PIX else '0';
+  ph_row <= '1' when st = S_ROW or (st = S_IDLE and start = '1') else '0';
+  ph_pix <= '1' when st = S_PIX else '0';
+  ph_drain <= '1' when st = S_DRAIN else '0';
   px_x <= unsigned(x(8 downto 0));
   px_y <= ycur;
   px_acc <= acc;
