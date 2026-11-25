@@ -63,3 +63,93 @@ def test_system_simulation_defaults_to_the_flat_build():
     assert re.search(r"G_3D\s*:\s*boolean\s*:=\s*false", text)
     assert re.search(r"G_FLAT\s*:\s*boolean\s*:=\s*true", text)
     assert "generic map (G_3D => G_3D, G_FLAT => G_FLAT)" in text
+
+
+# ------------------------------------------------------------------ M2: the 3D Early Run
+from densha import top3d as T3  # noqa: E402
+from densha import top_drive as T  # noqa: E402
+
+GATE = bool(os.environ.get("S5_GATE"))
+G3D = {"G_3D": "true"}
+
+
+def early3d_plan(frames=16):
+    """Power-on, the start press, into the departure, with every frame dumped: the 3D view
+    is hidden in calibration (frames 0..3) and opens behind the departure shutter."""
+    p = T.early_plan(frames)
+    e0 = p.segs[0].e0
+    p.dumps = [(e0 + k * T.F, k, 0, k) for k in range(frames)]
+    return p
+
+
+def seg_frames(s):
+    """The ticks k of a segment that the run reaches (e0 + k*F within its n edges)."""
+    return [k for k in range(len(s.recs)) if k * T.F < s.n]
+
+
+def pictures3d(plan):
+    out = {}
+    for si, s in enumerate(plan.segs):
+        ks = [frame for _, _, sj, frame in plan.dumps if sj == si]
+        if not ks:
+            continue
+        views = [r.out.view for r in s.recs[:max(ks) + 1]]
+        fr = T3.frames(views, ks)
+        for _, k, sj, frame in plan.dumps:
+            if sj == si:
+                out["f%d" % k] = fr[frame]
+    return out
+
+
+def load_probe(name):
+    rec = {"J": [], "JD": [], "W": [], "FV": []}
+    with open(os.path.join(nvc_util.build_dir(name), "out3d.txt")) as f:
+        for l in f.read().splitlines():
+            w = l.split()
+            rec[w[0]].append(int(w[1]) if w[0] != "FV" else (int(w[1]), int(w[2])))
+    return rec
+
+
+def compare_probe(plan, got):
+    """{"engine": (differing, total, first)}: every job start, job done, swap and
+    front_valid at a tick, against top3d.probes per segment."""
+    bad, total, first = 0, 0, None
+    for si, s in enumerate(plan.segs):
+        last = s.e0 + s.n - 1
+        views = [r.out.view for r in s.recs[:len(seg_frames(s))]]
+        want = T3.probes(views, s.e0)
+        for key in ("J", "JD", "W", "FV"):
+            w = [x for x in want[key] if (x[0] if key == "FV" else x) <= last]
+            g = [x for x in got[key] if s.e0 <= (x[0] if key == "FV" else x) <= last]
+            total += len(w)
+            if w != g:
+                n = sum(1 for a, b in zip(w, g) if a != b) + abs(len(w) - len(g))
+                bad += n
+                first = first or "seg {} {}: want {} got {}".format(si, key, w[:4], g[:4])
+    return {"engine": (bad, total, first)}
+
+
+def run3d(plan, name):
+    d = nvc_util.build_dir(name)
+    g = dict(G3D, OUTF3D=os.path.join(d, "out3d.txt"))
+    rec, dumps, secs = S5.run_top(plan, name, generics=g)
+    res, _ = S5.compare(plan, rec, dumps, pictures=pictures3d)
+    res.update(compare_probe(plan, load_probe(name)))
+    S5.report(name, plan, res, secs)
+    return res, secs
+
+
+def assert_clean3d(res):
+    engine = res.pop("engine")
+    assert engine[1] > 0 and engine[0] == 0, engine
+    S5.assert_clean(res)
+
+
+@pytest.mark.nvc
+@pytest.mark.skipif(not GATE, reason="gate only: about 50 s of nvc per 3D frame (S5_GATE=1)")
+def test_s5b_early_run_3d():
+    """M2, the Early Run: 16 frames through the pins with the 3D picture, every frame
+    against the engine twin behind the game twins, the engine's control against
+    top3d.probes, and every other pin as in Stage 5a."""
+    res, _ = run3d(early3d_plan(), "s5b_early3d")
+    assert_clean3d(res)

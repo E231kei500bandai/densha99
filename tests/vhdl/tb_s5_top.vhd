@@ -26,6 +26,12 @@
 --   Z A rgb           rgb /= 0 outside the active area (at most 50 lines)
 --   X A / Y A         design reset fell / rose (read-only external name; diagnostic)
 --   last: "TB_S5_TOP PASS cycles=<A>"
+-- OUTF3D lines (G_3D true; Stage 5b, ruling R73), the engine's control read through
+-- VHDL-2008 external names into dut.u_render.gen_3d, sampled with the pins at A + 5 ns:
+--   J A          gpu_core job_start ('1' in the tick's cycle that starts a job)
+--   JD A         gpu_core job_done (the job's last cycle)
+--   W A          gpu_core swap
+--   FV A v       front_valid in each frame_tick's cycle
 -- Checked on every cycle (severity failure, named):
 --   S5_AUD_HIGH  AUD_PWM is never '1' (driven high) against the 'H' pull-up
 --   S5_AUD_SD    AUD_SD = '1'
@@ -49,7 +55,9 @@ entity tb_s5_top is
     -- Stage 5b: the flat build unless a test asks for the 3D picture; the engine's
     -- memories in their one-array simulation form
     G_3D        : boolean := false;
-    G_FLAT      : boolean := true
+    G_FLAT      : boolean := true;
+    -- G_3D only: the engine probe's record (lines below)
+    OUTF3D      : string := ""
   );
 end entity;
 
@@ -83,6 +91,12 @@ architecture sim of tb_s5_top is
     return '0';
   end function;
 
+  function sl01(x : std_logic) return integer is
+  begin
+    if x = '1' then return 1; end if;
+    return 0;
+  end function;
+
   function hex3(c : std_logic_vector(11 downto 0)) return string is
     constant HEX : string(1 to 16) := "0123456789ABCDEF";
   begin
@@ -100,6 +114,40 @@ begin
               VGA_R => vga_r, VGA_G => vga_g, VGA_B => vga_b, VGA_HS => vga_hs,
               VGA_VS => vga_vs, CA => ca, CB => cb, CC => cc, CD => cd, CE => ce, CF => cf,
               CG => cg, DP => dp, AN => an, AUD_PWM => aud_pwm, AUD_SD => aud_sd);
+
+  -- the engine probe (G_3D only: the names exist only in gpu_video's 3D build)
+  g_probe : if G_3D generate
+    probe : process
+      alias tick is << signal .tb_s5_top.dut.frame_tick : std_logic >>;
+      alias js is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.job_start : std_logic >>;
+      alias jd is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.job_done : std_logic >>;
+      alias sw is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.swap : std_logic >>;
+      alias fv is << signal .tb_s5_top.dut.u_render.gen_3d.front_valid : std_logic >>;
+      file fp : text open write_mode is OUTF3D;
+      variable lp : line;
+      variable a : integer := -1;
+      procedure put(t : string) is
+      begin
+        write(lp, t); write(lp, string'(" ")); write(lp, a); writeline(fp, lp);
+      end procedure;
+    begin
+      loop
+        wait until rising_edge(sim_clk_pix) or stop;
+        exit when stop;
+        wait for 5 ns;
+        a := a + 1;
+        if js = '1' then put("J"); end if;
+        if jd = '1' then put("JD"); end if;
+        if sw = '1' then put("W"); end if;
+        if tick = '1' then
+          write(lp, string'("FV ")); write(lp, a); write(lp, string'(" "));
+          write(lp, sl01(fv)); writeline(fp, lp);
+        end if;
+      end loop;
+      file_close(fp);
+      wait;
+    end process;
+  end generate;
 
   main : process
     alias rst is << signal .tb_s5_top.dut.rst : std_logic >>;

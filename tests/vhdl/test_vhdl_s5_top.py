@@ -51,7 +51,7 @@ TICK = 1024
 QUARTER = T.F >> 2
 
 
-def run_top(plan, name, files=FILES):
+def run_top(plan, name, files=FILES, generics=None):
     d = nvc_util.build_dir(name)
     stim = os.path.join(d, "stim.txt")
     plan.write(stim)
@@ -59,8 +59,9 @@ def run_top(plan, name, files=FILES):
     for f in os.listdir(d):
         if f.startswith("dump") or f == "out.txt":
             os.remove(os.path.join(d, f))
-    out, secs, _ = nvc_util.simulate(files, "tb_s5_top", name,
-                                     dict(STIM=stim, OUTF=outf, DUMP_PREFIX=os.path.join(d, "dump")))
+    g = dict(STIM=stim, OUTF=outf, DUMP_PREFIX=os.path.join(d, "dump"))
+    g.update(generics or {})
+    out, secs, _ = nvc_util.simulate(files, "tb_s5_top", name, g)
     rec, dumps = load_run(plan, name)
     return rec, dumps, secs
 
@@ -109,8 +110,10 @@ def highs_per_period(changes, e0, periods):
     return list(np.diff(h).astype(int))
 
 
-def compare(plan, rec, dumps):
-    """{check: (differing, total, first)} over every segment of the plan."""
+def compare(plan, rec, dumps, pictures=None):
+    """{check: (differing, total, first)} over every segment of the plan. `pictures`
+    (Stage 5b) gives the reference frames {"f<k>": frame} for the plan's dumps; the
+    default is the frozen flat renderer (twin0) on each dump's view."""
     res = {}
 
     def put(key, bad, total, first):
@@ -190,10 +193,13 @@ def compare(plan, rec, dumps):
     bz = [z for z in rec["Z"] if any(a <= z[0] <= b - T.RESET_EDGES for a, b in spans)]
     put("vga_blank", len(bz), sum(b - T.RESET_EDGES - a + 1 for a, b in spans), bz[:1] or None)
     # pixels
-    views, firstp = {}, {}
-    for a, k, si, frame in plan.dumps:
-        views["f%d" % k] = plan.segs[si].recs[frame].out.view
-    frames, _ = twin0.render_many(views, tag="s5")
+    if pictures is None:
+        views = {}
+        for a, k, si, frame in plan.dumps:
+            views["f%d" % k] = plan.segs[si].recs[frame].out.view
+        frames, _ = twin0.render_many(views, tag="s5")
+    else:
+        frames = pictures(plan)
     for a, k, si, frame in plan.dumps:
         s = plan.segs[si]
         p = [x for x in rec["P"] if x[0] == k]
