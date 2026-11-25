@@ -55,8 +55,15 @@ def run_top(plan, name, files=FILES):
             os.remove(os.path.join(d, f))
     out, secs, _ = nvc_util.simulate(files, "tb_s5_top", name,
                                      dict(STIM=stim, OUTF=outf, DUMP_PREFIX=os.path.join(d, "dump")))
+    rec, dumps = load_run(plan, name)
+    return rec, dumps, secs
+
+
+def load_run(plan, name):
+    """The recorded pins of a finished run (build/<name>/out.txt and its dumps)."""
+    d = nvc_util.build_dir(name)
     rec = dict((k, []) for k in "S L A V HW VW HP P Z X Y Q".split())
-    with open(outf) as f:
+    with open(os.path.join(d, "out.txt")) as f:
         lines = f.read().splitlines()
     assert lines and lines[-1] == "TB_S5_TOP PASS cycles=%d" % plan.end, lines[-1:]
     for l in lines[:-1]:
@@ -66,7 +73,7 @@ def run_top(plan, name, files=FILES):
     dumps = {}
     for k, _ in rec["P"]:
         dumps[k] = VH.read_dump(os.path.join(d, "dump%d.rgb12" % k))
-    return rec, dumps, secs
+    return rec, dumps
 
 
 def state_at(changes, a, initial):
@@ -172,7 +179,9 @@ def compare(plan, rec, dumps):
         + [("HP", a, p) for a, p in rec["HP"]]
     bad = [x for x in an if inside(x[1] - x[2], x[1])]
     put("vga_sync", len(bad), len(rec["V"]), bad[:1] or None)
-    bz = [z for z in rec["Z"] if inside(z[0], z[0])]
+    # the tb drops its picture tracking when it moves a reset or lock pin, which the
+    # design sees RESET_EDGES cycles later: colour checks stop there
+    bz = [z for z in rec["Z"] if any(a <= z[0] <= b - T.RESET_EDGES for a, b in spans)]
     put("vga_blank", len(bz), 1, bz[:1] or None)
     # pixels
     views, firstp = {}, {}
