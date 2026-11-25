@@ -40,25 +40,49 @@ def instance_offset(inst, cam, eye_h):
     dx = hw.sub(inst.wx, cx, G.WORLD_BITS, signed=True, name="inst.dx")
     dz = hw.sub(inst.wz, cz, G.WORLD_BITS, signed=True, name="inst.dz")
     tx, tz = U.rot(dx, dz, -ch)
-    ty = inst.wy - eye_h
+    # a rotated s25 pair can reach s26 (|x cos + z sin| <= sqrt 2 * 2^24): the
+    # rotation's output registers are WORLD_BITS + 1 wide; what an emitted
+    # instance keeps in the list is narrower (scene.list_entry)
+    hw.s(tx, G.WORLD_BITS + 1, "inst.tx")
+    hw.s(tz, G.WORLD_BITS + 1, "inst.tz")
+    ty = hw.s(inst.wy - eye_h, G.CAM_Y_BITS + 1, "inst.ty")
     rel = (inst.yaw - ch) & (G.YAW_STEPS - 1)
     return tx, ty, tz, rel
+
+
+def list_entry(off):
+    """Width check of what the scene build's list RAM holds of an emitted
+    instance (consts.LIST_BITS): the offset the vertex stage adds."""
+    tx, ty, tz, rel = off
+    hw.s(tx, G.LIST_X_BITS, "list.tx")
+    hw.s(ty, G.CAM_Y_BITS, "list.ty")
+    hw.s(tz, G.LIST_Z_BITS, "list.tz")
+    return off
 
 
 def vertices(model, off, mirror):
     """The vertex pipeline over one instance's vertices: mirror, yaw by the
     relative angle (4 multiplies), translate. Returns camera-space (x, y, z)
-    arrays. Coordinates outside the camera-space formats belong to geometry
-    that is culled; they saturate here and the triangle is dropped by the
-    clip test (a saturated vertex never reaches projection)."""
+    arrays. The sums are formed at VTX_SUM_BITS (the list's s20 offset plus
+    a rotated s18 model coordinate, at most s19.5) and nothing saturates: a
+    vertex outside the camera-space formats is flagged by in_formats (a range
+    compare on the wide sum) and every triangle using it is dropped before
+    projection."""
     tx, ty, tz, rel = off
     v = model.verts
     mx = np.where(mirror, -v[:, 0], v[:, 0])
     xr, zr = U.rot(mx, v[:, 2], rel)
-    x = xr + tx
-    y = v[:, 1] + ty
-    z = zr + tz
+    x = hw.check_array(xr + tx, G.VTX_SUM_BITS, signed=True, name="vtx.x")
+    y = hw.check_array(v[:, 1] + ty, G.VTX_SUM_BITS, signed=True, name="vtx.y")
+    z = hw.check_array(zr + tz, G.VTX_SUM_BITS, signed=True, name="vtx.z")
     return x, y, z
+
+
+def saturate_x(x):
+    """Camera x saturated to the CAM_X_BITS format (a ground vertex: see
+    engine.SATURATE)."""
+    lx = 1 << (G.CAM_X_BITS - 1)
+    return np.minimum(np.maximum(x, -lx), lx - 1)
 
 
 def in_formats(x, y, z):
@@ -72,7 +96,11 @@ def in_formats(x, y, z):
 def clip_near(tri):
     """Sutherland-Hodgman against z >= Z_NEAR on one triangle of
     (x, y, z, u, v) tuples. Each crossing edge costs one divide (t, a 16-bit
-    fraction) and five lerps. Returns (list of triangles, divides used)."""
+    fraction) and four lerps; the new vertex's z is Z_NEAR, so its 1/w is
+    the constant 2^30 / Z_NEAR (no divide). The point is always computed
+    from the edge's inside vertex toward its outside one, so the two
+    triangles that share an edge make the same point bit for bit (no crack
+    along the near plane, M5). Returns (list of triangles, divides used)."""
     zn = G.Z_NEAR
     out = []
     divs = 0
@@ -84,9 +112,11 @@ def clip_near(tri):
         if ina:
             out.append(a)
         if ina != inb:
-            # t = (zn - za) / (zb - za) as a 16-bit fraction, from the a side
-            num = hw.u(abs(zn - a[2]) << G.CLIP_T_BITS, G.CAM_Z_BITS + G.CLIP_T_BITS + 1, "clip.num")
-            den = abs(b[2] - a[2])
+            p_in, p_out = (a, b) if ina else (b, a)
+            # t = (z_in - zn) / (z_in - z_out) as a 16-bit fraction, from the inside vertex
+            num = hw.u((p_in[2] - zn) << G.CLIP_T_BITS, G.CAM_Z_BITS + G.CLIP_T_BITS + 1,
+                       "clip.num")
+            den = p_in[2] - p_out[2]
             t, _ = U.udiv(num, den, G.CAM_Z_BITS + G.CLIP_T_BITS + 1, G.CLIP_T_BITS + 1, "clip.t")
             divs += 1
             p = []
@@ -94,7 +124,7 @@ def clip_near(tri):
                 if k == 2:
                     p.append(zn)
                 else:
-                    p.append(a[k] + (((b[k] - a[k]) * t) >> G.CLIP_T_BITS))
+                    p.append(p_in[k] + (((p_out[k] - p_in[k]) * t) >> G.CLIP_T_BITS))
             out.append(tuple(p))
     if len(out) < 3:
         return [], divs

@@ -106,11 +106,27 @@ def _sections():
 SECTIONS, CURVED = _sections()
 
 
+def _pos_max():
+    """The farthest camera position the 3D build serves: 96 m past the last
+    platform's end (the game ends 3 m past that platform's stop line, which
+    is short of its end); the tests sweep to here."""
+    from .. import consts as C
+    return C.ROUTE[-1].end + 98304 - 1
+
+
+POS_MAX = _pos_max()
+# the scene build reads the pose at route distances up to pos + SCENE_REACH (the far end
+# of the ground ladder: segments start before ((pos + 393,216) >> 16) << 16)
+SCENE_REACH = 393216
+
+
 def _centreline():
     """(x_mm, z_mm, heading) per 2^CL_LOG2 mm of route: the exact arc
     integrated in double precision and rounded per entry (no accumulation of
-    rounding), headings whole yaw steps."""
-    n = (1 << 24 >> G.CL_LOG2) + 1
+    rounding), headings whole yaw steps. M5: only as far as the scene build
+    reads (POS_MAX + SCENE_REACH, and the next entry for the interpolation),
+    not 16.7 km."""
+    n = ((POS_MAX + SCENE_REACH) >> G.CL_LOG2) + 2
     step = 1 << G.CL_LOG2
     per_sec = 1 << (G.SECTION_LOG2 - G.CL_LOG2)
     out = []
@@ -134,4 +150,5 @@ def _centreline():
 
 
 CENTRELINE = _centreline()
+CL_REACH = (len(CENTRELINE) - 1) << G.CL_LOG2      # route distances the table can place
 CURVE_RADIUS = G.YAW_STEPS * (1 << G.CL_LOG2) / (2 * math.pi * -G.CURVE_DH)

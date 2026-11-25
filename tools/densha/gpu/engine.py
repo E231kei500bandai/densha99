@@ -19,6 +19,13 @@ class LimitError(hw.WidthError):
     """A §7b limit was exceeded."""
 
 
+# M5: models whose camera x saturates to the 18-bit format instead of dropping the triangle
+# (one bit of the model record). The ground's strips are level, so a saturated vertex stays in
+# its strip's plane; a far segment seen past the curve reaches 208 m to the side, and dropping
+# its triangles left holes at the edge of the view (the 4 m sweep, 392 positions).
+SATURATE = ("ground",)
+
+
 def draw_instances(instances, cam, look, buf=None, cnt=None):
     """Transform, clip, project, set up and rasterise every triangle of every
     instance into buf. Returns (buf, counters)."""
@@ -27,8 +34,10 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
     for inst in instances:
         m = MODELS[inst.model]
         cnt["instances"] += 1
-        off = geom.instance_offset(inst, cam, look.eye_h)
+        off = geom.list_entry(geom.instance_offset(inst, cam, look.eye_h))
         x, y, z = geom.vertices(m, off, inst.mirror)
+        if m.name.startswith(SATURATE):
+            x = geom.saturate_x(x)
         cnt["vertices"] += int(x.size)
         ok = geom.in_formats(x, y, z)
         front = z >= G.Z_NEAR
@@ -54,7 +63,7 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
             else:
                 cv = [(int(x[i]), int(y[i]), int(z[i]), int(uv[i, 0]), int(uv[i, 1])) for i in idx]
                 ctris, divs = geom.clip_near(cv)
-                cnt["divides"] += divs
+                cnt["clip_divides"] += divs
                 cnt["clipped"] += max(len(ctris) - 1, 0)
                 tris = []
                 for ct in ctris:
@@ -72,6 +81,8 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
             for tri in tris:
                 cnt["setup"] += 1
                 if cnt["setup"] > G.MAX_SETUP_TRIS:
+                    # unreachable from scene.build: its triangle bound covers clipping and
+                    # the drop rule holds it to the limit (scene.py); kept as an assertion
                     raise LimitError("more than {} triangles set up".format(G.MAX_SETUP_TRIS))
                 st = raster.setup(tri, TEXTURES[int(m.tex[t])], sh, int(m.flags[t]))
                 if st is None:
@@ -85,30 +96,50 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
 
 def line_offsets(sx, sy, sdx):
     """Screen-space lines: in each group of four vertices (a-, a+, b+, b-)
-    move each vertex LINE_HALF subpixels across the minor axis of a -> b."""
+    move each vertex LINE_HALF subpixels across the minor axis of a -> b,
+    and the ends LINE_HALF out along the major axis (M5): where one piece of
+    a wire is steep and the next shallow, the two caps overlap over the
+    joint, so the wire has no gap where the axis flips (tested)."""
     sx = sx.copy()
     sy = sy.copy()
     for g in range(0, sdx.size, 4):
         dx = sx[g + 2] - sx[g]
         dy = sy[g + 2] - sy[g]
         steep = (dx if dx >= 0 else -dx) < (dy if dy >= 0 else -dy)
+        major = dy if steep else dx
+        out = G.LINE_HALF if major >= 0 else -G.LINE_HALF
         for i in range(g, g + 4):
+            cap = -out if i < g + 2 else out              # a end back, b end on
             if steep:
                 sx[i] = sx[i] + sdx[i] * G.LINE_HALF
+                sy[i] = sy[i] + cap
             else:
                 sy[i] = sy[i] + sdx[i] * G.LINE_HALF
+                sx[i] = sx[i] + cap
     return sx, sy
 
 
-def cycles(cnt):
-    """The frame's cycles by the cost model in consts.COST (serial worst case:
-    nothing is assumed to overlap)."""
+def phases(cnt):
+    """The frame's cycles by phase, from the cost model in consts.COST
+    (serial worst case: nothing is assumed to overlap)."""
     c = G.COST
-    return (c.clear * G.BUF_PIXELS + c.cull * cnt.get("scene_culled", 0) +
-            c.instance * cnt["instances"] +
-            c.vertex * cnt["vertices"] + c.vertex_latency + c.clip * cnt["clipped"] +
-            c.setup * cnt["setup"] + c.span * cnt["rows"] + c.pixel * cnt["tested"] +
-            c.drain * cnt["rast"])
+    n = dict(raster.new_counters(), **cnt)
+    return dict(
+        clear=c.clear * G.BUF_PIXELS,
+        scene=c.candidate * n["candidates"] + c.scene_latency,
+        drop=c.drop * n["drop_scan"],
+        instances=c.instance * n["instances"],
+        vertices=c.vertex * n["vertices"] + c.vertex_latency,
+        clip=c.clip * n["clip_divides"],
+        setup=c.setup * (n["setup"] - n["culled"]) + c.setup_reject * n["culled"],
+        spans=c.span * n["rows"],
+        pixels=c.pixel * n["tested"],
+        drain=c.drain * n["rast"])
+
+
+def cycles(cnt):
+    """The frame's cycles by the cost model in consts.COST."""
+    return sum(phases(cnt).values())
 
 
 def swap_sequence(cycles_per_view, frame_cycles=G.FRAME_CYCLES):
@@ -137,6 +168,69 @@ def swap_sequence(cycles_per_view, frame_cycles=G.FRAME_CYCLES):
     return shown
 
 
+class FramePair(object):
+    """The engine's two colour buffers (and the depth buffer, which the
+    twin keeps one per colour buffer for simplicity: the back one is the
+    only one written) across frames, §7b with ruling R54: the engine clears
+    the back buffer and draws into it; at each frame_tick the buffers swap
+    only if it has finished. Scan-out reads the front buffer and writes
+    nothing, so a front buffer shown twice shows the same picture twice."""
+
+    def __init__(self):
+        self.bufs = [raster.Buffers(), raster.Buffers()]
+        self.front = 0
+
+    def back(self):
+        return self.bufs[1 - self.front]
+
+    def draw(self, view, look=G.LOOK_DEFAULT):
+        """The engine's job for one view: clear the back buffer, build the
+        scene, draw; the heading is latched with the picture. Returns the
+        job's cycles."""
+        from . import scene
+        b = self.back()
+        b.clear()
+        cnt = raster.new_counters()
+        cam, insts = scene.build(view.pos_mm, look.eye_h, cnt)
+        draw_instances([i for i, _ in insts], cam, look, buf=b, cnt=cnt)
+        b.heading = cam[2]
+        return cycles(cnt)
+
+    def swap(self):
+        self.front = 1 - self.front
+
+
+def run_frames(views, look=G.LOOK_DEFAULT, cycles_override=None,
+               frame_cycles=G.FRAME_CYCLES):
+    """§7b frame sequencing with real buffers: views[k] is latched at tick
+    k; the engine draws a view into the back buffer, the buffers swap at
+    the first tick after it finishes, and the next job is the newest view.
+    cycles_override, if given, replaces the drawn job's cycle count (a
+    synthetic slow frame). Returns, per tick 1 .. n, the 800 x 600 frame
+    scan-out shows during the frame that tick starts (views[k] as the
+    current view_t: its HUD; the 3D picture and the sky's pan are the
+    front buffer's)."""
+    from . import scanout
+    pair = FramePair()
+    job = 0
+    cyc = pair.draw(views[0], look)
+    left = cycles_override[0] if cycles_override else cyc
+    out = []
+    for k in range(1, len(views) + 1):
+        left = left - frame_cycles
+        if job >= 0 and left <= 0:
+            pair.swap()
+            if k < len(views):
+                job = k
+                cyc = pair.draw(views[k], look)
+                left = cycles_override[k] if cycles_override else cyc
+            else:
+                job = -1
+        cur = views[min(k, len(views) - 1)]
+        out.append(scanout.compose(pair.bufs[pair.front], cur, look))
+    return out
+
+
 def repeats(shown):
     """Ticks at which the front buffer was shown again."""
     return [k for k in range(1, len(shown)) if shown[k] == shown[k - 1]]
@@ -149,4 +243,5 @@ def render_view(view, look=G.LOOK_DEFAULT):
     cnt = raster.new_counters()
     cam, insts = scene.build(view.pos_mm, look.eye_h, cnt)
     buf, cnt = draw_instances([i for i, _ in insts], cam, look, cnt=cnt)
-    return scanout.compose(buf.colour, view, look), buf, cnt, cycles(cnt)
+    buf.heading = cam[2]
+    return scanout.compose(buf, view, look), buf, cnt, cycles(cnt)

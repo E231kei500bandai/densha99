@@ -1,0 +1,146 @@
+"""Block RAM accounting for the 3D engine's ROMs and tables (§7b, ruling R54):
+every memory counted by its depth-by-width configuration, never by total bits.
+
+An offline accounting file (no hardware path): it reads the generated ROMs'
+sizes and maps each memory onto Artix-7 block RAM shapes.
+
+Shapes (depth x width, cost in RAMB18 halves; a RAMB36 is two halves):
+  true dual port, both ports readable:
+    RAMB36  32K x 1, 16K x 2, 8K x 4, 4K x 9, 2K x 18, 1K x 36      (2)
+    RAMB18  16K x 1,  8K x 2, 4K x 4, 2K x 9, 1K x 18               (1)
+  simple dual port (one write, one read port), for memories read once a
+  cycle:
+    RAMB36  512 x 72                                                (2)
+    RAMB18  512 x 36                                                (1)
+A memory wider than a shape is built of lanes side by side, each lane one
+shape's width (a lane may waste bits); a lane deeper than a shape is a
+stack of blocks, possibly of different shapes of that width or wider. The
+count is the cheapest such mapping (lanes() returns it), the mapping Stage
+1b writes the VHDL to infer and checks in the synthesis report. Two RAMB18
+halves of different memories share one RAMB36 site, so the total in RAMB36
+is the halves summed and halved, rounded up.
+
+Memories small enough for LUTs (distributed ROM, at most 2,048 bits or 256
+entries) take no block: the fog table, the model records, the lineside
+index and the section ROM.
+"""
+from . import consts as G
+
+TDP = ((32768, 1, 2), (16384, 2, 2), (8192, 4, 2), (4096, 9, 2), (2048, 18, 2), (1024, 36, 2),
+       (16384, 1, 1), (8192, 2, 1), (4096, 4, 1), (2048, 9, 1), (1024, 18, 1))
+SDP = ((512, 72, 2), (512, 36, 1))
+LUT_BITS = 2048
+LUT_ENTRIES = 256
+
+
+def _stack(depth, width, shapes):
+    """Cheapest stack (halves) of shapes at least `width` wide covering
+    `depth` words: an unbounded knapsack over depth in 512-word steps."""
+    units = -((-depth) >> 9)
+    ok = [(d >> 9, c) for d, w, c in shapes if w >= width]
+    best = [0] + [None] * units
+    for u in range(1, units + 1):
+        for du, c in ok:
+            prev = best[u - du] if u >= du else 0
+            if prev is not None and (best[u] is None or prev + c < best[u]):
+                best[u] = prev + c
+    return best[units]
+
+
+def lanes(depth, width, ports=1):
+    """(halves, [(lane width, halves), ...]): the cheapest lane mapping of a
+    depth x width memory. ports: read ports needed per cycle (2 rules out
+    the simple dual-port shapes)."""
+    shapes = TDP + (SDP if ports == 1 else ())
+    widths = sorted(set(w for _, w, _ in shapes))
+    memo = {0: (0, [])}
+
+    def f(wleft):
+        if wleft in memo:
+            return memo[wleft]
+        best = None
+        for w in widths:
+            c = _stack(depth, w, shapes)
+            if c is None:
+                continue
+            rest = f(max(wleft - w, 0))
+            if best is None or c + rest[0] < best[0]:
+                best = (c + rest[0], [(w, c)] + rest[1])
+        memo[wleft] = best
+        return best
+
+    return f(width)
+
+
+def in_luts(depth, width):
+    return depth * width <= LUT_BITS or depth <= LUT_ENTRIES
+
+
+def memories():
+    """Every ROM and table of the engine and its scanline layers, and the
+    scene build's instance list RAM: (name, depth, width, ports, note)."""
+    from . import hudart, meshes, route3d, tables, textures
+    even = odd = 0
+    seen = set()
+    npal = 0
+    for t in textures.TEXTURES:
+        if t.name in textures.TEST_ONLY:
+            continue
+        npal += 1
+        for lv in t.levels:
+            if id(lv) in seen:
+                continue
+            seen.add(id(lv))
+            h, w = lv.shape
+            even += ((h + 1) >> 1) * w
+            odd += ((h >> 1) if h > 1 else 1) * w       # a one-row level is in both banks
+    ms = [m for m in meshes.MODELS if m.name not in meshes.TEST_ONLY]
+    nv = sum(len(m.verts) for m in ms)
+    nt = sum(len(m.tris) for m in ms)
+    vidx = max(len(m.verts) for m in ms).bit_length()
+    ls_idx_bits = max(len(route3d.LINESIDE), 1).bit_length()
+    hill, num, font = hudart.rom_bits()
+    return [
+        ("texels, even rows", even, 4, 2,
+         "bilinear: rows v and v + 1 are in different banks; ports A, B read u and u + 1"),
+        ("texels, odd rows", odd, 4, 2, "the other bank (a one-row level is stored in both)"),
+        ("palettes", npal * 16, 3 * G.C6, 2,
+         "16 x RGB666 per texture, latched into registers at setup (8 cycles, both ports)"),
+        ("mesh vertices", nv, 3 * G.MODEL_BITS + 2 * G.UV_BITS + 2, 1,
+         "x, y, z s18; u, v 12.4; sdx 2"),
+        ("mesh triangles", nt, 3 * vidx + 6 + 8 + 4 + 3, 1,
+         "3 indices of {} bits, texture 6, shades 2 x 4, flags 4, patch 3".format(vidx)),
+        ("model records", len(ms), 11 + 10 + 9 + 8 + 18 + 16 + 4 * G.MODEL_BITS, 1,
+         "vertex base, triangle base, counts, radius, far depth, box"),
+        ("lineside", len(route3d.LINESIDE), G.LINESIDE_BITS, 1,
+         "d 23, dx s17, dy s13, model 6, yaw 12, mirror 1"),
+        ("lineside index", len(route3d.LS_INDEX), ls_idx_bits, 1, "first entry per 64 m"),
+        ("sections", len(route3d.SECTIONS), 3, 1, "kind 2, curve 1"),
+        ("centreline", len(tables.CENTRELINE), 2 * G.WORLD_BITS + G.YAW_LOG2, 1,
+         "x, z s25, heading 12; to POS_MAX + SCENE_REACH"),
+        ("sine", G.YAW_STEPS >> 2, G.TRIG_BITS - 1, 2,
+         "quarter wave 0 .. 1,023; ports A, B read sin and cos; the quarter turn (1.0) "
+         "is a compare and a constant, not an entry"),
+        ("pixel reciprocal", G.REC_PIX_ENTRIES, G.REC_PIX_BITS, 1, "one read a pixel"),
+        ("fog", len(tables.FOG), G.FOG_BITS, 1, "per depth code >> 5"),
+        ("sky hill profiles", hill // 6, 6, 1, "two layers x 1,024; one new read per 4 columns"),
+        ("HUD numerals", num >> 1, 2, 2, "2 bits a pixel; ports A, B: the glyph and its shadow"),
+        ("banner font", font >> 1, 2, 1, "2 bits a texel, drawn 2x"),
+        ("instance list (RAM)", G.LIST_ENTRIES, G.LIST_BITS, 1,
+         "scene build writes, the drop rule and the engine read"),
+    ]
+
+
+def table():
+    """[(name, depth, width, ports, halves, lanes, note)] and the total in
+    RAMB36."""
+    rows = []
+    halves = 0
+    for name, depth, width, ports, note in memories():
+        if in_luts(depth, width):
+            rows.append((name, depth, width, ports, 0, "LUT", note))
+            continue
+        c, ln = lanes(depth, width, ports)
+        halves += c
+        rows.append((name, depth, width, ports, c, ln, note))
+    return rows, (halves + 1) >> 1

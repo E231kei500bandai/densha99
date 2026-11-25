@@ -1,6 +1,6 @@
 """Stage 0b M3: the world. Scenery from the route (R43 art direction brief),
 stations, the stop target and its HUD sight, density along the run, the
-setup-limit drop policy, the horizon curtain and solid fog, the mast switch,
+setup-limit drop policy, solid fog (the horizon curtain went in M5), the mast switch,
 the wire stagger, the grass, and the eye-height checks R44 asked for.
 
 Frames are compared by counts and first differences, never by == on a
@@ -234,19 +234,20 @@ def _tris(insts):
 
 
 def test_drop_policy_drops_the_farthest_and_never_the_ground():
-    cam = geom.pose(500000)
+    """The safety net (M5: a linear scan; it never fires on the route): over
+    the limit, whole unprotected instances go farthest first."""
     g = meshes.MODEL_ID["ground0f"]
     h = meshes.MODEL_ID["house_r"]
-    out = [(G.Instance(g, 0, 0, 500000 + 16384 * k, 0, 0), 16384 * k, True) for k in range(40)]
-    out += [(G.Instance(h, 9000, 0, 500000 + 2000 * k, 0, 0), 2000 * k, False) for k in range(80)]
+    ng, nh = len(meshes.MODELS[g].tris), len(meshes.MODELS[h].tris)
+    out = [(G.Instance(g, 0, 0, 500000 + 16384 * k, 0, 0), 16384 * k, True, ng) for k in range(40)]
+    out += [(G.Instance(h, 9000, 0, 500000 + 2000 * k, 0, 0), 2000 * k, False, nh)
+            for k in range(80)]
     kept = scene.drop_to_limit(out)
-    tot = sum(len(meshes.MODELS[i.model].tris) for i, _, _ in kept)
-    assert tot <= G.MAX_SETUP_TRIS - scene.SETUP_MARGIN
-    assert sum(1 for i, _, p in kept if p) == 40                   # every ground segment kept
-    kz = [z for i, z, p in kept if not p]
-    dz = [z for i, z, p in out if not p and (i, z, p) not in kept]
+    assert sum(e[3] for e in kept) <= G.MAX_SETUP_TRIS
+    assert sum(1 for e in kept if e[2]) == 40                     # every ground segment kept
+    kz = [e[1] for e in kept if not e[2]]
+    dz = [e[1] for e in out if not e[2] and e not in kept]
     assert dz and kz and max(kz) < min(dz)                        # whole instances, farthest first
-    assert cam
 
 
 def test_raster_limit_is_enforced(monkeypatch):
@@ -258,57 +259,62 @@ def test_raster_limit_is_enforced(monkeypatch):
 
 @pytest.mark.parametrize("pos", [0, 200000, 671744 - 120000, 1250000, 2392000, 2400000, 4790000])
 def test_scene_build_stays_inside_the_setup_limit(pos):
-    _, insts = scene.build(pos)
-    assert _tris(insts) <= G.MAX_SETUP_TRIS - scene.SETUP_MARGIN
+    cnt = raster.new_counters()
+    _, insts = scene.build(pos, G.EYE_H_DEFAULT, cnt)
+    assert cnt["drops"] == 0 and _tris(insts) <= G.MAX_SETUP_TRIS
 
 
-SWEEP_STEP = 16384
+SWEEP_STEP = 4096
 
 
 def _sweep_one(pos):
-    _, buf, cnt, cyc = _buf(pos)
-    keys = int((buf.colour[G.HZB:] == G.KEY).sum())
-    return pos, cnt["setup"], cnt["rast"], cyc, cnt["written"] <= cnt["tested"], keys
+    from test_gpu_m5 import ground_holes
+    cnt = raster.new_counters()
+    cam, insts = scene.build(pos, G.EYE_H_DEFAULT, cnt)
+    buf, cnt = engine.draw_instances([i for i, _ in insts], cam, LOOK, cnt=cnt)
+    cyc = engine.cycles(cnt)
+    return (pos, cnt["setup"], cnt["rast"], cyc, cnt["written"] <= cnt["tested"],
+            len(ground_holes(buf.colour)), cnt["drops"])
 
 
 @pytest.mark.slow
 def test_every_frame_along_the_run_is_inside_every_limit():
-    """Every 16 m from the origin to past the last platform, through every
-    curve, at 1,800 mm: 1,536 set up, 1,024 rasterised, 600,000 cycles, one
-    write per tested pixel, the ground under every buffer row below the
-    horizon (the guard band holds: no register overflows, or the render
-    raises); and the frame sequencing (§7b) never shows a buffer twice."""
+    """Every 4 m (M5; the review found the worst frame off the 16 m grid)
+    from 2 m to past the last platform, through every curve, at 1,800 mm:
+    1,536 set up, 1,024 rasterised, 600,000 cycles, one write per tested
+    pixel, no drop, no hole in the ground with the curtain gone (the guard
+    band holds: no register overflows, or the render raises); and the
+    frame sequencing (§7b) never shows a buffer twice."""
     import multiprocessing
-    ps = list(range(0, C.ROUTE[-1].end + 98304, SWEEP_STEP))
+    ps = list(range(2048, C.ROUTE[-1].end + 98304, SWEEP_STEP))
     with multiprocessing.get_context("fork").Pool(4) as pool:
         res = pool.map(_sweep_one, ps, chunksize=4)
     bad = [r for r in res if r[1] > G.MAX_SETUP_TRIS or r[2] > G.MAX_RAST_TRIS or
-           r[3] > G.FRAME_CYCLE_BUDGET or not r[4] or r[5]]
+           r[3] > G.FRAME_CYCLE_BUDGET or not r[4] or r[5] or r[6]]
     assert not bad, (len(bad), bad[0])
     curved = [r for r in res if route3d.CURVED[r[0] >> G.SECTION_LOG2]]
-    assert len(curved) >= 30                           # the curves were swept
+    assert len(curved) >= 120                          # the curves were swept
     shown = engine.swap_sequence([r[3] for r in res])
     assert engine.repeats(shown) == []
-    assert max(r[3] for r in res) > 200000              # the sweep did draw full scenes
+    assert max(r[3] for r in res) > 400000              # the sweep did draw full scenes
 
 
 # ---------------------------------------------------------------- horizon and fog
 @pytest.mark.parametrize("which", ["cruising", "station", "perfect"])
-def test_curtain_fills_every_row_below_the_horizon(which, request):
-    buf = request.getfixturevalue(which)[1].colour
-    keys = buf[G.HZB:] == G.KEY
-    assert not keys.any(), "key at buffer row {}".format(int(np.argwhere(keys)[0][0]) + G.HZB)
+def test_no_hole_below_the_horizon_without_a_curtain(which, request):
+    from test_gpu_m5 import ground_holes
+    assert ground_holes(request.getfixturevalue(which)[1].colour) == []
 
 
 @pytest.mark.parametrize("which", ["cruising", "station"])
 def test_solid_fog_is_the_fog_colour_exactly(which, request):
     """R43: at maximum depth the fog colour is written as is, no dither:
-    every pixel whose stored depth is in a solid-fog bucket is 0x8AB, and
-    the horizon row shows the curtain wherever nothing nearer stands."""
+    every pixel whose stored depth is in a solid-fog bucket is 0x8AB (and a
+    key pixel shows the sky layer, which is 0x8AB below the horizon row)."""
     buf = request.getfixturevalue(which)[1]
     solid = np.asarray(tables.FOG, dtype=np.int64)[buf.depth >> G.FOG_INDEX_SHIFT] == G.FOG_SOLID
     solid &= buf.depth > 0
-    assert int(solid.sum()) >= 100
+    assert int(solid.sum()) >= 1            # M5: few without the curtain (13 in cruising)
     bad = solid & (buf.colour != G.FOG_RGB12)
     assert not bad.any(), np.argwhere(bad)[0]
     assert G.HAZE == textures.c6(G.FOG_RGB12)
@@ -320,10 +326,8 @@ def test_fog_table_is_clear_near_monotone_and_solid_from_the_far_depth():
     assert tables.fog_of_z(G.FOG_START) == 0
     assert tables.fog_of_z(G.FOG_SOLID_Z) == G.FOG_SOLID
     assert tables.fog_of_z(G.FOG_SOLID_Z - 1) < G.FOG_SOLID
-    assert G.SCENE_Z_FAR == G.FOG_SOLID_Z == G.CURTAIN_Z
-    cur = scene.geom.instance_offset(
-        G.Instance(meshes.MODEL_ID["curtain"], 0, 1800, G.CURTAIN_Z, 0, 0), (0, 0, 0), 1800)
-    code = U.depth_code(np.asarray([U.rz_of(cur[2])], dtype=np.int64), 0)
+    assert G.SCENE_Z_FAR == G.FOG_SOLID_Z
+    code = U.depth_code(np.asarray([U.rz_of(G.SCENE_Z_FAR)], dtype=np.int64), 0)
     assert tables.FOG[int(code[0]) >> G.FOG_INDEX_SHIFT] == G.FOG_SOLID
 
 

@@ -279,17 +279,22 @@ def concrete(seed=61, joint=32):
 
 
 def chainlink():
-    """Chain-link mesh on a 32 x 32 tile (50 mm texels, 1.6 m): diagonal wires,
-    a top rail; cut-out. Coverage mips like the lattice's: from level 1 the
-    mesh is a solid panel in the colour a mesh over grass averages to (index
-    4), under its top rail, so it cannot moire."""
+    """Chain-link mesh on a 32 x 32 tile (50 mm texels, 1.6 m): diagonal wires
+    on a 400 mm diamond, a top rail; cut-out. Coverage mips like the
+    lattice's: from level 1 the mesh is a solid panel in the colour a mesh
+    over grass averages to (index 4), under its top rail, so it cannot
+    moire. M5: the diamond was 200 mm; where the panel is minified across
+    the track (a fence seen along its length) its nearest-sampled wires
+    broke the windows and trunks behind it into glyph-like marks. At 400 mm
+    the wires are twice as far apart and a window or a trunk reads whole
+    between them."""
     lv = []
     for k in range(6):
         n = 32 >> k
         y, x = np.mgrid[0:n, 0:n].astype(np.int64)
         rail = y < max(1, 2 >> k)
         if k == 0:
-            on = (((x + y) & 3) == 0) | (((x - y) & 3) == 0)
+            on = (((x + y) & 7) == 0) | (((x - y) & 7) == 0)
             v = np.where(rail, 12, np.where(on, 9, 0))
         else:
             v = np.where(rail, 12, 4)
@@ -540,8 +545,6 @@ def build():
         plain("wire", c6(0x779)),
         plain("insulator", (40, 22, 16), jitter=4, seed=5),
         checker(),
-        G.Texture("curtain", (np.full((1, 1), 1, dtype=np.uint8),), ((0, 0, 0),) + (G.HAZE,) * 15,
-                  False),
         tex("concrete", conc, ramp_of(0x778)),
         tex("pf_face", concrete(seed=63, joint=16), ramp_of(0x998)),
         chainlink(), truss(),

@@ -131,8 +131,8 @@ def test_curve_frame_is_inside_every_limit_and_fully_drawn(curve):
     _, buf, cnt, cyc = curve
     assert cnt["setup"] <= G.MAX_SETUP_TRIS and cnt["rast"] <= G.MAX_RAST_TRIS
     assert cyc <= G.FRAME_CYCLE_BUDGET
-    keys = buf.colour[G.HZB:] == G.KEY
-    assert not keys.any(), np.argwhere(keys)[0]
+    from test_gpu_m5 import ground_holes                  # M5: no curtain
+    assert ground_holes(buf.colour) == []
 
 
 def test_track_follows_the_curve_on_screen(curve):
@@ -308,7 +308,8 @@ def test_name_board_texture_is_128_by_32_with_a_ramp_palette():
         assert lum == sorted(lum, reverse=True)                 # board (light) .. ink (dark)
     for pf in C.ROUTE:
         if pf.stopping and pf.stop_line:
-            assert any(e.d == pf.stop_line + 20480 and meshes.MODELS[e.model].name.startswith(
+            assert any(e.d == pf.stop_line + route3d.NAMEBOARD_PAST_STOP and
+                       meshes.MODELS[e.model].name.startswith(
                 "nameboard") for e in route3d.LINESIDE)
 
 

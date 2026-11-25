@@ -284,8 +284,10 @@ def test_guard_band_triangles_fit_every_register():
     ly = 1 << (G.CAM_Y_BITS - 1)
     for _ in range(60):
         tri = []
+        z0 = int(rng.integers(G.Z_NEAR, 1 << (G.CAM_Z_BITS - 1)))
+        z1 = min(z0 << G.DEPTH_RATIO_LOG2, (1 << (G.CAM_Z_BITS - 1)) - 1)
         for _ in range(3):
-            z = int(rng.integers(G.Z_NEAR, 1 << (G.CAM_Z_BITS - 1)))
+            z = int(rng.integers(z0, z1 + 1))     # M5: one triangle's depths within 32 : 1
             r = U.rz_of(z)
             sx, sy = geom.project(int(rng.integers(-lx, lx)), int(rng.integers(-ly, ly)), r)
             tri.append((sx, sy, r, int(rng.integers(0, 4096)), int(rng.integers(0, 4096))))

@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 
+from .. import consts as C
 from . import consts as G
 from .textures import TEX_ID
 
@@ -107,9 +108,12 @@ def _strip(b, x0, x1, y0, y1, length, tex, tmm_u, tmm_v, normal, u0=0.0, flags=0
                dshade=dshade, patch=patch)
 
 
-GRASS_EDGES = ((2500, 18500, 34500),
-               (2500, 18500, 34500, 66500, 98500, 126000))   # bent on the curve, the outer
-                                                                # edge stays inside 18 bits
+GRASS_EDGES = ((2500, 18500, 40000),   # level 0 to 40 m (M5): past the right edge of the view
+                                        # at the level's far end on the curve (34.5 m left a
+                                        # corner open where the level-1 near edge turns away)
+               (2500, 66500, 126000))   # level 1: two strips a side (M5: 12 triangles fewer a
+                                        # piece; each strip inside TRI_UV_SPAN at 128 mm); bent on
+                                        # the curve, the outer edge stays inside 18 bits
 
 
 CURVE_KAPPA = 2 * math.pi * G.CURVE_DH / G.YAW_STEPS / (1 << G.CL_LOG2)   # rad per mm
@@ -157,8 +161,11 @@ def ground(level, emb=False, arc=False):
     edges = GRASS_EDGES[level]
     for side, sgn in enumerate((-1, 1)):
         if emb:
+            # the low ground: one strip to the outer edge at level 0 (M5, 4 triangles
+            # fewer a piece; it is half hidden behind the berm from the cab)
+            low = edges[-1:] if level == 0 else [e for e in edges if e > G.LOW_X]
             prof = [(G.TOE_X, G.GRASS_Y), (G.BERM_X, G.GRASS_Y), (G.LOW_X, G.LOW_Y)] + \
-                [(e, G.LOW_Y) for e in edges if e > G.LOW_X]
+                [(e, G.LOW_Y) for e in low]
         else:
             prof = [(e, G.GRASS_Y) for e in edges]
         for j, ((x0, y0), (x1, y1)) in enumerate(zip(prof[:-1], prof[1:])):
@@ -187,22 +194,20 @@ def ground_cap():
         # set half an overlap past the segment boundary: its top edge then lies inside the
         # level ground's surface (no T-junction with that segment's strips) and in
         # front of the end of the embankment's overlap (no gap under its slope)
+        # M5: in two pieces split at the level-1 grass edge. A vertex outside the camera-space
+        # x format drops its triangle; on the curve's inside the 126 m corner leaves the format
+        # while the near piece is still in view (the review's 4 m sweep, 1,710 m: a 6-row hole)
         zc = G.GROUND_OVERLAP[0] >> 1
-        pts = [(sgn * G.BERM_X, G.GRASS_Y, zc), (sgn * G.LOW_X, G.LOW_Y, zc),
-               (sgn * 126000, G.LOW_Y, zc), (sgn * 126000, G.GRASS_Y, zc)]
-        uvs = [(p[0] * sgn / 256.0 - 13, (p[1] - G.LOW_Y) / 256.0) for p in pts]
-        b.poly(pts, uvs, "grass_far", (0, 0, -1), dshade=3)
-    return b.model()
-
-
-def curtain():
-    """The horizon curtain: one quad across the whole view at CURTAIN_Z, from
-    below the lowest ground up to eye height (the instance stands at the eye,
-    so the top edge is the horizon). Always in solid fog."""
-    b = Builder("curtain")
-    w = 131000
-    b.poly([(-w, G.CURTAIN_LOW, 0), (w, G.CURTAIN_LOW, 0), (w, 0, 0), (-w, 0, 0)],
-           [(0, 0), (1, 0), (1, 1), (0, 1)], "curtain", (0, 0, -1), shade=15)
+        xm = GRASS_EDGES[1][1]
+        for xa, xb in ((G.LOW_X, xm), (xm, GRASS_EDGES[1][2])):
+            pts = [(sgn * xa, G.LOW_Y, zc), (sgn * xb, G.LOW_Y, zc),
+                   (sgn * xb, G.GRASS_Y, zc), (sgn * xa, G.GRASS_Y, zc)]
+            if xa == G.LOW_X:
+                pts = [(sgn * G.BERM_X, G.GRASS_Y, zc)] + pts[:3]
+            if sgn > 0:
+                pts = pts[::-1]
+            uvs = [(p[0] * sgn / 256.0 - 13, (p[1] - G.LOW_Y) / 256.0) for p in pts]
+            b.poly(pts, uvs, "grass_far", (0, 0, -1), dshade=3)
     return b.model()
 
 
@@ -246,7 +251,10 @@ def _box(b, x0, x1, y0, y1, z0, z1, tex, tmm=64.0, faces="fblrtd", flags=0, shad
                tex, (0, -1, 0), **kw)
 
 
-def tower(near, stagger):
+TOWER_LEVELS = ("near", "far", "dist")
+
+
+def tower(level, stagger):
     """A tapered lattice mast (cut-out faces, two-sided) at x = 0 of the model,
     with a cantilever over the track: tube, diagonal brace, registration arm
     to the contact wire at its stagger (+1 or -1) and insulators. The
@@ -255,8 +263,12 @@ def tower(near, stagger):
     The far model is the same mast with the same texture (its mips go solid
     by the level a mast at TOWER_NEAR is drawn with) and the cantilever's
     front faces only, so the switch at TOWER_NEAR changes nothing a pixel
-    can show."""
-    b = Builder("tower_%s_%s" % ("near" if near else "far", "p" if stagger > 0 else "m"))
+    can show. The distant model (from TOWER_DIST, M5) is the mast and the
+    cantilever tube only: the brace, the registration arm and the insulators
+    are under a pixel there (150, 60 and 160 mm at 131 m are 0.6, 0.2 and
+    0.6 buffer pixels) and the fog factor is 4."""
+    near = level == 0
+    b = Builder("tower_%s_%s" % (TOWER_LEVELS[level], "p" if stagger > 0 else "m"))
     base, top, H = 300, 160, 8800
     y0 = G.GRASS_Y
     corners = lambda w: [(-w, -w), (w, -w), (w, w), (-w, w)]
@@ -271,6 +283,8 @@ def tower(near, stagger):
     reach = -G.TOWER_X + 400                        # to 400 mm past the track centre
     arm = -G.TOWER_X + stagger * G.STAGGER          # the contact wire at this mast
     _box(b, 0, reach, 5550, 5650, -50, 50, "steel", faces="fdt" if near else "f")
+    if level == 2:
+        return b.model()
     b.poly([(0, 7100, -40), (0, 6950, -40), (reach - 300, 5650, -40), (reach - 300, 5800, -40)],
            [(0, 0), (1, 0), (1, 8), (0, 8)], "steel", (0, 0, -1), G.FLAG_TWO_SIDED)
     b.poly([(arm - 30, 5550, -30), (arm + 30, 5550, -30), (arm + 30, G.WIRE_Y, -30),
@@ -383,7 +397,7 @@ def house(red):
                 (x_e, y_e, hd + eave)],
                [(0, 0), (slope / 100.0, 0), (slope / 100.0, (2 * hd + 2 * eave) / 100.0),
                 (0, (2 * hd + 2 * eave) / 100.0)], roof, n)
-    return b.model(zfar=262144)
+    return b.model(zfar=196608)
 
 
 def block(tall):
@@ -513,14 +527,22 @@ def kiosk():
 
 
 def name_board(k):
-    """A station name board on two posts, facing the cab."""
+    """A station name board on two posts, facing the cab. M5: 4.4 m wide
+    from 2.0 m to 6.4 m off the track (in front of the platform's rear
+    fence at 7.4 m, which crossed its right end, and clear of the canopy
+    column that stood in front of its last 0.6 m), and its texture read only
+    over the name and one letter's margin each side. At a stopping platform
+    it stands 32 m past the stop line, where from the stop it lies wholly
+    left of the stop marker's post (13 pixels clear) and under its chevron."""
     b = Builder("nameboard%d" % k)
-    y0, y1, x0, x1 = G.PF_TOP + 500, G.PF_TOP + 1700, 3300, 8100     # under the stop marker's
-                                                                        # chevron, seen from the stop
+    y0, y1, x0, x1 = G.PF_TOP + 500, G.PF_TOP + 1700, 2000, 6400
+    n = len(C.ROUTE[k].name)
+    u0 = (128 - 8 * n) // 2 - 8
+    u1 = u0 + 8 * n + 16
     for xp in (x0 + 250, x1 - 250):
         _box(b, xp - 50, xp + 50, G.PF_TOP, y0, -40, 40, "column", tmm=100.0, faces="f")
     b.poly([(x0, y0, -60), (x1, y0, -60), (x1, y1, -60), (x0, y1, -60)],
-           [(0, 32), (128, 32), (128, 0), (0, 0)], "name%d" % k, (0, 0, -1), shade=15)
+           [(u0, 32), (u1, 32), (u1, 0), (u0, 0)], "name%d" % k, (0, 0, -1), shade=15)
     return b.model(zfar=196608)
 
 
@@ -580,16 +602,15 @@ def ground_name(level, emb, arc=False):
 
 
 def build():
-    from .. import consts as C
     ms = []
     for level in range(len(G.LADDER)):
         for emb in (False, True):
             ms.append(ground(level, emb))
         ms.append(ground(level, True, True))          # the curve is in the houses section
-    ms += [ground_cap(), curtain(), sleepers()]
-    for near in (True, False):
+    ms += [ground_cap(), sleepers()]
+    for level in range(len(TOWER_LEVELS)):
         for st in (1, -1):
-            ms.append(tower(near, st))
+            ms.append(tower(level, st))
     for par in (0, 1):
         for k in range(4):
             ms.append(wire("c", par, k))

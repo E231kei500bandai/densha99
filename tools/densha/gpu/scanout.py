@@ -31,7 +31,6 @@ from .. import hw
 from .. import render
 from .. import tables
 from . import consts as G
-from . import geom
 from . import hud
 from . import scene
 from . import sky
@@ -133,12 +132,14 @@ def frame_setup3d(view, p=tables.DEFAULT):
     return render.Regs(**kw)
 
 
-def compose(colour, view, look, p=tables.DEFAULT):
-    """The 800 x 600 frame: scanline rows, with the 3D view in place of the
-    scene in the view band, and the HUD face over everything."""
+def compose(buf, view, look, p=tables.DEFAULT):
+    """The 800 x 600 frame: scanline rows, with the front buffer's 3D view
+    in place of the scene in the view band, and the HUD face over
+    everything. The sky pans by the heading latched with the buffer (the
+    picture is a frame behind view_t, and the sky with it); the HUD, the
+    shutter and the sight come from the current view."""
     fr = frame_setup3d(view, p)
-    heading = geom.pose(view.pos_mm)[2]
-    rows = scene_rows(colour, heading, look)
+    rows = scene_rows(buf.colour, buf.heading, look)
     marks = sight_masks(look.eye_h) if fr.sight else {}
     frame = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.uint16)
     for y in range(C.V_ACTIVE):

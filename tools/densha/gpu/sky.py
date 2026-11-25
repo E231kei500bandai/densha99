@@ -21,19 +21,23 @@ Per pixel (x is the screen column, sx = (x + pan) & 4095 by bit-select):
              crest >> 1, 15): crests lit, feet hazed into the fog colour
   clouds     per lobe, the column term (dx^2 << 8) >> 2*ax, dx = sx - x0 as
              a signed 12-bit bit-select (stepped by adds along the row);
-             density = min(15, (256 - q) >> 3) where q is the sum; the
-             cloud is the largest density over the lobes; colour: the sky
+             a lobe adds (256 - q) >> 4 where q < 256 (q the sum), the
+             density is the lobes' sum saturated at 15 (soft where they
+             overlap; M5: this text said max and >> 3); colour: the sky
              blended toward the cloud's light (above its lobe's centre) or
              its base: c + (((cloud - c) * d) >> 4), three 6 x 4-bit products
   dither     the 4x4 Bayer threshold at the screen pixel, 6 bits to 4
-Below the horizon row the layer is the fog colour exactly (only the
-horizon curtain's edge can leave a key pixel there).
+Below the horizon row the layer is the fog colour exactly: a key pixel
+there (beyond the far end of the ground, or a hole) shows what solid fog
+would have drawn. This is why the M3 horizon curtain was deleted in M5: it
+changed no output pixel (tested) and cost 18,800 pixel tests a frame.
 
 Cost (the same terms as the flat renderer's layers): line setup 3 cycles
-of multiply for the gradient, one cycle per cloud lobe row term (15), one
+of multiply for the gradient, one cycle per cloud lobe row term (15: the
+square dy * dy, on the one time-shared sky DSP of consts.DSP_UNITS), one
 for the pan: 19 cycles, well inside the 256-cycle horizontal blanking. Pixel
 path: 2 hill comparators and 2 ramp lookups, 15 lobe evaluators (two adds,
-a compare and a 4-bit subtract-shift each), a 15-way max, 3 blend products
+a compare and a 4-bit subtract-shift each), a 15-way saturating sum, 3 blend products
 (LUT multipliers, no DSP), 3 dither adds: 4 pipeline stages, no memory
 besides the hill ROM (2 x 1,024 x 6 bits, one RAMB18).
 """

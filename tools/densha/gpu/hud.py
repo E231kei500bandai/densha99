@@ -14,13 +14,16 @@ Two things are drawn here instead of by the flat text engine:
   banners    the banner_t line as a solid saturated pill (PILL_H rows,
              semicircular ends, a lighter upper half, a 2-pixel dark rim)
              with the project font at 16 x 16 (hudart.BANNER_FONT, white
-             fill, black outline) drawn 2x: 32 x 32 screen cells.
+             fill, black outline) drawn 2x: 32 x 32 screen cells, in the
+             top band of the view from PILL_X0 (M5: clear of the stop
+             marker and the sight at every stop).
 
 Every HUD colour is a 12-bit constant and reaches the DAC exactly (no
 dither, no fog, no smoothing: the layer is composed after the scan-out).
 
-Costs. ROM: numerals 10 x 32 x 24 x 2 = 15,360 bits (one RAMB18); banner
-font 64 x 16 x 16 x 2 = 32,768 bits (one RAMB36). Line buffers: the numeral
+Costs. ROM: numerals 10 x 32 x 24 x 2 = 15,360 bits (7,680 x 2, one RAMB18,
+both ports: the glyph and its shadow); banner font 55 x 16 x 16 x 2 =
+28,160 bits (14,080 x 2, two RAMB18: resources.py). Line buffers: the numeral
 line is 7 cells x 4-bit codes plus 7 blank bits (35 register bits); the
 banner line reuses the flat text engine's 25-cell line buffer (6-bit codes).
 Line setup: the cell row (y - NUM_Y0), the shadow row, the pill's cap inset
@@ -33,6 +36,7 @@ import numpy as np
 from .. import consts as C
 from .. import hw
 from .. import render
+from . import consts as G
 from . import hudart as A
 
 NUM_Y0 = 526                    # the numeral row band (shelf rows 524 .. 559)
@@ -91,7 +95,10 @@ PILL = {C.A_GOLD: (0xE80, 0xFA3, 0x420), C.A_YELLOW: (0xDA0, 0xFC3, 0x430),
         C.A_CYAN: (0x08C, 0x3AE, 0x024), C.A_ORANGE: (0xE50, 0xF83, 0x410),
         C.A_RED: (0xD12, 0xF45, 0x400), C.A_WHITE: (0x55A, 0x77C, 0x113),
         C.A_GREEN: (0x0A4, 0x3C6, 0x020)}
-PILL_Y0 = C.BANNER_Y0 - 8
+# M5: the pill sits in the top band of the 3D view, from the left edge, clear of the
+# stop marker's chevron and the stop sight (which stand right of centre and low)
+PILL_Y0 = G.VIEW_TOP + 8
+PILL_X0 = 16
 PILL_PAD = 24
 PILL_GLOSS_ROWS = 19            # the lighter upper part of the pill
 BANNER_CELL = 32
@@ -184,9 +191,8 @@ def _pill(y, fr, out):
     if not (0 <= r < A.PILL_H):
         return out
     n = len(b.text)
-    half = (n * BANNER_CELL >> 1) + PILL_PAD
-    x0 = (C.H_ACTIVE >> 1) - half
-    x1 = (C.H_ACTIVE >> 1) + half
+    x0 = PILL_X0
+    x1 = PILL_X0 + n * BANNER_CELL + 2 * PILL_PAD
     inset = A.PILL_CAP[r]
     fill, gloss, rim = PILL[b.attr]
     inside = (COLS >= x0 + inset) & (COLS < x1 - inset)
@@ -196,11 +202,11 @@ def _pill(y, fr, out):
     edge = inside & ((COLS < x0 + inset2 + 2) | (COLS >= x1 - inset2 - 2) | rim_r)
     body = gloss if r < PILL_GLOSS_ROWS else fill
     out = np.where(inside, np.where(edge, rim, body), out)
-    # the text: 16 x 16 glyphs at 2x, centred, rows PILL_Y0 + 8 .. + 39
+    # the text: 16 x 16 glyphs at 2x, rows PILL_Y0 + 8 .. + 39
     gr = (r - 8) >> 1
     if 0 <= gr < A.BF:
         from .. import tables
-        tx0 = (C.H_ACTIVE >> 1) - (n * BANNER_CELL >> 1)
+        tx0 = PILL_X0 + PILL_PAD
         c = COLS - tx0
         ins = (c >= 0) & (c < n * BANNER_CELL)
         cell = np.where(ins, c >> 5, 0)

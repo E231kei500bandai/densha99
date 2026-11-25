@@ -27,9 +27,10 @@ from .meshes import MODEL_ID, MODELS
 
 Entry = namedtuple("Entry", "d dx dy model yaw mirror")
 SEC = 1 << G.SECTION_LOG2
-ROUTE_END = 1 << 24
-LINESIDE_END = C.ROUTE[-1].end + 655360     # scenery stops 640 m past the last platform
+LINESIDE_END = T.POS_MAX + 1 + G.SCENE_Z_FAR     # M5: as far as the camera's last
+                                                 # position sees (it was 640 m past the end)
 PF_SEC = 1 << G.PF_LEN_LOG2
+NAMEBOARD_PAST_STOP = 32768     # the name board beyond a stop line (meshes.name_board)
 YAW_QUARTER = G.YAW_STEPS >> 2
 
 
@@ -223,13 +224,16 @@ def _lineside():
                 put(pf.start + zb, "bench", 0)
             put(pf.start + 60000, "kiosk", 0)
             put(pf.start + 28000, "nameboard%d" % i, 0)
-            put(pf.stop_line + 20480 if pf.stopping else pf.start + 116000, "nameboard%d" % i, 0)
+            put(pf.stop_line + NAMEBOARD_PAST_STOP if pf.stopping else pf.start + 116000,
+                "nameboard%d" % i, 0)
             put(pf.start + (nsec // 2) * PF_SEC + 6000, "destboard", 0)
         else:
             put(pf.start + 4000, "nameboard%d" % i, 0)
     out.sort(key=lambda e: (e.d, e.model, e.dx))
     for e in out:
-        assert -(1 << 17) <= e.dx < (1 << 17) and -(1 << 15) <= e.dy < (1 << 15)
+        assert 0 <= e.d < (1 << G.LS_D_BITS) and e.model < (1 << G.MODEL_ID_BITS)
+        assert -(1 << (G.LS_DX_BITS - 1)) <= e.dx < (1 << (G.LS_DX_BITS - 1))
+        assert -(1 << (G.LS_DY_BITS - 1)) <= e.dy < (1 << (G.LS_DY_BITS - 1))
     return tuple(out)
 
 
@@ -240,7 +244,7 @@ CHORDED = frozenset(MODEL_ID[n] for n in ("fence", "wall"))   # 16 m straight pi
 def _index():
     idx = []
     j = 0
-    for k in range(len(SECTIONS) + 1):
+    for k in range((T.POS_MAX >> G.SECTION_LOG2) + 1):        # buckets the camera can be in
         while j < len(LINESIDE) and LINESIDE[j].d < (k << G.SECTION_LOG2):
             j += 1
         idx.append(j)

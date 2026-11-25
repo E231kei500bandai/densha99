@@ -8,8 +8,11 @@ top edge is inside, on a right or bottom edge outside.
 
 The twin evaluates each attribute at a pixel in closed form,
   acc = (a0 << GRAD_FRAC) + dadx*(cx - x0) + dady*(cy - y0),
-which is the value the hardware's incremental accumulators hold there
-(integer adds are exact, so stepping and the closed form agree bit for bit).
+which is the value the hardware's incremental accumulators hold there:
+row_starts() is the hardware's row-start rule (an edge walk with carries, a
+reload at the middle vertex, a column-0 walker for the left clip), and a
+test proves it equals the closed form at every row of every triangle of the
+reference frames; within a row the value steps by 16 dadx a pixel.
 """
 from collections import namedtuple
 
@@ -24,17 +27,27 @@ Setup = namedtuple("Setup", "verts x0 y0 iw0 uw0 vw0 grad lo hi s lod tex shade 
 
 
 class Buffers(object):
-    """The back colour buffer (cleared to the key by the previous scan-out)
-    and the depth buffer (cleared at one word per cycle)."""
+    """A colour buffer and the depth buffer the engine draws it with, and
+    the camera heading latched with the picture (the sky layer pans by the
+    heading of the view the buffer was drawn for, not the current one).
+    Persistent: only clear() empties them, the engine's modelled clear of
+    84,000 cycles (colour to the key and depth to 0 together, each through
+    its own write port). Scan-out never writes (ruling R54)."""
 
     def __init__(self):
         self.colour = np.full((G.BH, G.BW), G.KEY, dtype=np.int64)
         self.depth = np.zeros((G.BH, G.BW), dtype=np.int64)
+        self.heading = 0
+
+    def clear(self):
+        self.colour[:, :] = G.KEY
+        self.depth[:, :] = 0
 
 
 def new_counters():
-    return dict(instances=0, vertices=0, clipped=0, setup=0, culled=0, rast=0, rows=0,
-                tested=0, written=0, divides=0, scene_culled=0)
+    return dict(instances=0, vertices=0, clipped=0, clip_divides=0, setup=0, culled=0, rast=0,
+                rows=0, tested=0, written=0, divides=0, candidates=0, list=0, drops=0,
+                drop_scan=0)
 
 
 def _bl(v):
@@ -56,6 +69,11 @@ def setup(tri, tex, shade, flags):
         hw.s(v[1], G.SCREEN_BITS, "sy")
         hw.u(v[2], G.RZ_BITS, "rz")
     (x0, y0, r0, u0, v0), (x1, y1, r1, u1, v1), (x2, y2, r2, u2, v2) = p
+    # the 1/w ratio across a triangle is at most DEPTH_RATIO_MAX (2^5): after the
+    # normalising shift the smallest vertex 1/w keeps 14 of its 20 bits (M5 review
+    # item 10; the route's largest is 8.1, swept)
+    if max(r0, r1, r2) > (min(r0, r1, r2) << G.DEPTH_RATIO_LOG2):
+        raise hw.WidthError("depth ratio over {} in one triangle".format(1 << G.DEPTH_RATIO_LOG2))
     area2 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
     hw.s(area2, 2 * G.SCREEN_BITS + 2, "area2")
     if area2 == 0:
@@ -188,6 +206,76 @@ def coverage(st):
     starts = np.repeat(xl, n)
     offs = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(n) - n, n)
     return (starts + offs, ys), rows, divs
+
+
+def row_starts(st):
+    """The rasteriser's row-start rule (M5 review item 7), as the hardware
+    computes it: for each row, the accumulator value of each attribute at
+    the row's first pixel, from an edge walk with no multiply per row.
+
+    The left edge is the long edge A -> C when B lies right of it, else A -> B
+    and, from the middle vertex's row, B -> C (a reload). Per left segment
+    and attribute, setup forms the closed-form value at the segment's first
+    row and unclipped edge pixel xe (2 products), and the two steps
+    S0 = 16 (gy + gx qs) and S1 = S0 + 16 gx (1 product): from row to row
+    the edge's pixel moves by qs, or qs + 1 on a DDA carry, and the value
+    by S0 or S1. A second walker runs down column 0 (setup: 1 product, gx
+    (8 - x0); then + 16 gy a row) and is used on rows whose edge pixel is
+    left of the buffer (the left clip). Within a row the value steps by
+    16 gx per pixel. At most 7 products per attribute, 21 a triangle
+    (consts.SETUP_SCHEDULE_CYCLES).
+
+    Returns (py, xs, acc) with acc a list of three integer lists (iw, uw,
+    vw accumulators at (xs, py)), or None when the triangle has no rows."""
+    v = sorted(st.verts, key=lambda t: (t[1], t[0]))
+    A, B, Cv = v
+    cross = (Cv[0] - A[0]) * (B[1] - A[1]) - (Cv[1] - A[1]) * (B[0] - A[0])
+    if cross == 0:
+        return None
+    b_right = cross < 0
+    first = max(_ceil16(A[1] - (G.SUB >> 1)), 0)
+    end = min(_ceil16(Cv[1] - (G.SUB >> 1)), G.BH)
+    mid = min(max(_ceil16(B[1] - (G.SUB >> 1)), first), end)
+    if first >= end:
+        return None
+    if b_right:
+        segs = [(A, Cv, first, end)]
+    else:
+        segs = [s for s in ((A, B, first, mid), (B, Cv, mid, end)) if s[3] > s[2]]
+    a0s = (st.iw0, st.uw0, st.vw0)
+    py_out, xs_out = [], []
+    acc_out = [[], [], []]
+    col0 = [(a0s[k] << G.GRAD_FRAC) + st.grad[k][0] * ((G.SUB >> 1) - st.x0) +
+            st.grad[k][1] * ((first << G.SUB_BITS) + (G.SUB >> 1) - st.y0) for k in range(3)]
+    for (P, Q, r0, r1) in segs:
+        xe, _ = edge_px(P, Q, r0, r1)
+        D = (Q[1] - P[1]) << G.SUB_BITS
+        qs, _ = U.floordiv((Q[0] - P[0]) << G.SUB_BITS, D, 2 * G.SCREEN_BITS + 4,
+                           G.SCREEN_BITS, "edge.qs")
+        e = [(a0s[k] << G.GRAD_FRAC) +
+             st.grad[k][0] * ((xe[0] << G.SUB_BITS) + (G.SUB >> 1) - st.x0) +
+             st.grad[k][1] * ((r0 << G.SUB_BITS) + (G.SUB >> 1) - st.y0) for k in range(3)]
+        s0 = [(st.grad[k][1] + st.grad[k][0] * qs) << G.SUB_BITS for k in range(3)]
+        s1 = [s0[k] + (st.grad[k][0] << G.SUB_BITS) for k in range(3)]
+        for i, py in enumerate(range(r0, r1)):
+            if i:
+                carry = xe[i] - xe[i - 1] - qs
+                if carry not in (0, 1):
+                    raise hw.WidthError("edge step is not qs or qs + 1")
+                for k in range(3):
+                    e[k] += s1[k] if carry else s0[k]
+            py_out.append(py)
+            if xe[i] < 0:
+                xs_out.append(0)
+                for k in range(3):
+                    acc_out[k].append(col0[k])
+            else:
+                xs_out.append(xe[i])
+                for k in range(3):
+                    acc_out[k].append(e[k])
+            for k in range(3):
+                col0[k] += st.grad[k][1] << G.SUB_BITS
+    return py_out, xs_out, acc_out
 
 
 # ---------------------------------------------------------------- pixels

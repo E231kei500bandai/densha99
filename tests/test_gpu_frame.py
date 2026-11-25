@@ -13,7 +13,7 @@ from densha import consts as C
 from densha import render
 from densha.fixtures import CRUISING, PERFECT_STOP, STATION_STOP, motion_frames
 from densha.gpu import consts as G
-from densha.gpu import engine, hudart, meshes, route3d, scanout, scene, tables, textures
+from densha.gpu import engine, meshes, scanout, scene, tables
 import densha_sim
 
 SHOT_DIR = os.path.join(ROOT, "docs", "shots")
@@ -54,7 +54,7 @@ def test_cost_model_charges_one_cycle_per_pixel_and_the_full_clear():
     assert G.COST.pixel == 1 and G.COST.clear == 1
     zero = dict((k, 0) for k in ("instances", "vertices", "clipped", "setup", "rast", "rows",
                                  "tested"))
-    assert engine.cycles(zero) == G.BW * G.BH + G.COST.vertex_latency
+    assert engine.cycles(zero) == G.BW * G.BH + G.COST.vertex_latency + G.COST.scene_latency
     one = dict(zero, tested=1)
     assert engine.cycles(one) - engine.cycles(zero) == 1
 
@@ -74,23 +74,10 @@ def test_buffers_take_90_ramb36():
 
 
 def test_roms_fit_32_ramb36():
-    blocks = {
-        "textures": _ceil(textures.rom_bits(), G.RAMB36_BITS),
-        "meshes": _ceil(meshes.rom_bits(), G.RAMB36_BITS),
-        "pixel reciprocal": _ceil(len(tables.REC_PIX) * G.REC_PIX_BITS, G.RAMB36_BITS),
-        # a quarter wave of sine (1,025 x 15 bits); cos and the other quadrants by symmetry
-        "sin + cos": _ceil((G.YAW_STEPS // 4 + 1) * (G.TRIG_BITS - 1), G.RAMB36_BITS),
-        "lineside + sections": _ceil(route3d.rom_bits(), G.RAMB36_BITS),
-        "fog": 1,
-        "centreline": _ceil(len(tables.CENTRELINE) * (2 * G.WORLD_BITS + G.YAW_LOG2),
-                            G.RAMB36_BITS),
-        # M4 scanline layers: hill profiles and the numerals share one RAMB36
-        # (two RAMB18 halves), the banner font another
-        "sky hills + numerals": _ceil(sum(hudart.rom_bits()[:2]), G.RAMB36_BITS),
-        "banner font": _ceil(hudart.rom_bits()[2], G.RAMB36_BITS),
-    }
-    assert hudart.rom_bits()[0] <= G.RAMB36_BITS // 2 and hudart.rom_bits()[1] <= G.RAMB36_BITS // 2
-    assert sum(blocks.values()) <= G.ROM_RAMB36_MAX, blocks
+    """M5: counted by block shape per memory (gpu/resources.py, tested in
+    test_gpu_m5.py)."""
+    from densha.gpu import resources
+    assert resources.table()[1] <= G.ROM_RAMB36_MAX
 
 
 def test_trig_rom_is_a_quarter_wave_by_symmetry():
@@ -154,10 +141,11 @@ def test_python3_renders_the_same_sim3d_bytes(sim3d_frames):
 
 # ---------------------------------------------------------------- scene
 def test_ground_covers_the_buffer_below_the_horizon(cruising):
-    """The ground ladder and the horizon curtain leave no key below the
-    horizon (review fix 4: the haze band no longer shows through)."""
-    col = cruising[1].colour
-    assert not (col[G.HZB:] == G.KEY).any()
+    """The ground ladder leaves no hole below the horizon (M5: without the
+    curtain; key pixels in the few rows beyond the ground's far end show the
+    fog colour of the sky layer)."""
+    from test_gpu_m5 import ground_holes
+    assert ground_holes(cruising[1].colour) == []
 
 
 def test_scene_places_nothing_wholly_behind_the_near_plane():

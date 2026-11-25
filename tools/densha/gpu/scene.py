@@ -4,7 +4,7 @@ The hardware is a small sequencer that walks the route from the camera
 outwards, one category at a time, and emits instances:
   ground     the ladder of track-bed segments, each in its section's kind
              (level or embankment) and with a 2-bit grass variant from its
-             index; a cap where an embankment ends; the horizon curtain
+             index; a cap where an embankment ends
   stop       the stop bar and stop marker beyond each stopping platform's
              stop line (their distance depends on the eye height)
   sleepers   eight to a model, near only
@@ -16,9 +16,24 @@ camera pose, its offset across the track turned to the heading there (2
 multiplies); straight pieces (sleepers, wires, fences, walls) are turned to
 their chord, and ground segments on the curve use the bent models (M4). Candidates whose
 bounding sphere is behind the near plane, beyond the model's far depth or
-SCENE_Z_FAR, or outside the side planes are not emitted. If the kept
-triangles would pass the setup limit, the farthest instances that are not
-ground (track bed, curtain, caps, sleepers) are dropped whole.
+SCENE_Z_FAR, or outside the side planes, or whose box (model-space
+extents, rotated) lies wholly nearer than the near plane, are not emitted.
+
+The instance list (M5, ruling R54). Every emitted instance is written to a
+list RAM (LIST_ENTRIES x LIST_BITS: model, camera-space offset, relative
+yaw, mirror, tone, protected bit, triangle bound) while a running total
+adds its triangle bound: the model's triangles, doubled when its sphere
+reaches the near plane (a triangle the near clip cuts becomes at most two).
+The total is therefore an upper bound on the triangles the frame sets up.
+The per-model far depths keep it at or under MAX_SETUP_TRIS on the whole
+route (a 4 m sweep asserts the drop rule never fires). The drop rule is the
+safety net: while the total is over the limit, one linear scan of the list
+(one entry a cycle, a strict greater-than, so the first maximum wins) finds
+the farthest instance that is not ground or sleepers, and it is dropped
+whole. Because the bound covers clipping, the engine's set-up count can
+never pass the limit once the rule has run, provided the protected
+instances alone fit, which a test asserts for the largest protected set the
+ladder can emit; engine.LimitError is an assertion that cannot fire.
 
 The stop target (R25, extended to 3D): the bar lies STOP_MARK_Z(eye) beyond
 the stop line, the nearest distance at which a bar 1 m overrun is still
@@ -34,8 +49,7 @@ from . import units as U
 from . import tables as T
 from .meshes import MODELS, MODEL_ID
 
-SETUP_MARGIN = 64            # set-up triangles kept free for near-plane clipping
-PROTECTED = ("ground", "curtain", "sleepers")
+PROTECTED = ("ground", "sleepers")
 
 
 def _place(d, model, eye_h, cam, dx=0, dy=0, yaw=0, mirror=0, tone=0, chord=0):
@@ -48,7 +62,7 @@ def _place(d, model, eye_h, cam, dx=0, dy=0, yaw=0, mirror=0, tone=0, chord=0):
         x = x + ((dx * T.COS[h]) >> G.TRIG_FRAC)
         z = z - ((dx * T.SIN[h]) >> G.TRIG_FRAC)
     if chord:
-        hm = geom.pose(hw.u(min(d + (1 << (chord - 1)), (1 << 24) - 1), 24, "route.dm"))[2]
+        hm = geom.pose(hw.u(min(d + (1 << (chord - 1)), T.CL_REACH - 1), 24, "route.dm"))[2]
         yaw = yaw + geom.heading_signed(hm - h)
     inst = G.Instance(model, x, dy, z, (h + yaw) & (G.YAW_STEPS - 1), mirror, tone)
     return inst, geom.instance_offset(inst, cam, eye_h)
@@ -116,20 +130,22 @@ def sight(eye_h):
 # ---------------------------------------------------------------- the build
 def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
     """(camera pose, list of (instance, rel z)) for the frame at pos_mm. cnt,
-    if given, receives the candidates the sequencer tested and culled."""
+    if given, receives the candidates the sequencer placed (emitted or not),
+    the list length and the drop rule's scans."""
     cam = geom.pose(pos)
     out = []
-    culled = [0]
+    cand = [0]
 
     def emit(d, name, dx=0, dy=0, yaw=0, mirror=0, tone=0, chord=0):
-        if d < 0 or d >= (1 << 24):
+        if d < 0 or d >= T.CL_REACH:
             return
+        cand[0] += 1
         m = MODEL_ID[name]
         inst, off = _place(d, m, eye_h, cam, dx, dy, yaw, mirror, tone, chord)
-        if _visible(off, MODELS[m].radius, MODELS[m].zfar):
-            out.append((inst, off[2], name.startswith(PROTECTED)))
-        else:
-            culled[0] += 1
+        if _visible(off, MODELS[m].radius, MODELS[m].zfar) and \
+                box_z(m, off, mirror)[1] >= G.Z_NEAR:
+            geom.list_entry(off)
+            out.append((inst, off[2], name.startswith(PROTECTED), tri_bound(m, off, mirror)))
 
     # ground ladder: each level's segments start on its own size, so the joins line up
     lo = pos + G.LADDER[0][1]
@@ -151,13 +167,6 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
             d += 1 << lg
         lo = hi
 
-    # the horizon curtain, straight ahead of the camera at eye height
-    cx, cz, ch = cam
-    m = MODEL_ID["curtain"]
-    inst = G.Instance(m, cx + ((G.CURTAIN_Z * T.SIN[ch]) >> G.TRIG_FRAC), eye_h,
-                      cz + ((G.CURTAIN_Z * T.COS[ch]) >> G.TRIG_FRAC), ch, 0)
-    out.append((inst, geom.instance_offset(inst, cam, eye_h)[2], True))
-
     # the stop target beyond each stopping platform's stop line
     mark = stop_mark_z(eye_h)
     for pf in C.ROUTE:
@@ -175,7 +184,8 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
     d = (pos >> G.TOWER_PITCH_LOG2) << G.TOWER_PITCH_LOG2
     while d < pos + G.TOWER_END:
         st = "p" if ((d >> G.TOWER_PITCH_LOG2) & 1) == 0 else "m"
-        emit(d, ("tower_near_" if d - pos < G.TOWER_NEAR else "tower_far_") + st, G.TOWER_X)
+        lvl = "near_" if d - pos < G.TOWER_NEAR else ("far_" if d - pos < G.TOWER_DIST else "dist_")
+        emit(d, "tower_" + lvl + st, G.TOWER_X)
         d += 1 << G.TOWER_PITCH_LOG2
 
     # wires: 8 m pieces of screen-space line from the first mast WIRE_START ahead
@@ -197,23 +207,71 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
              chord=G.PF_LEN_LOG2 if e.model in R3.CHORDED else 0)
         j += 1
 
-    out = drop_to_limit(out)
+    if len(out) > G.LIST_ENTRIES:
+        raise hw.WidthError("instance list: {} entries".format(len(out)))
+    stats = {}
+    out = drop_to_limit(out, stats=stats)
     if cnt is not None:
-        cnt["scene_culled"] = cnt.get("scene_culled", 0) + culled[0]
-    return cam, [(i, z) for i, z, _ in out]
+        cnt["candidates"] = cnt.get("candidates", 0) + cand[0]
+        cnt["list"] = len(out) + stats["dropped"]
+        cnt["drops"] = cnt.get("drops", 0) + stats["dropped"]
+        cnt["drop_scan"] = cnt.get("drop_scan", 0) + stats["scanned"]
+    return cam, [(i, z) for i, z, _, _ in out]
 
 
-def drop_to_limit(out, limit=G.MAX_SETUP_TRIS - SETUP_MARGIN):
-    """The setup limit: drop the farthest unprotected instances whole until
-    the triangles fit. out: (instance, rel z, protected) triples."""
-    total = sum(len(MODELS[i.model].tris) for i, _, _ in out)
-    if total <= limit:
-        return out
-    order = sorted((k for k in range(len(out)) if not out[k][2]), key=lambda k: -out[k][1])
-    drop = set()
-    for k in order:
-        if total <= limit:
-            break
-        drop.add(k)
-        total -= len(MODELS[out[k][0].model].tris)
-    return [o for k, o in enumerate(out) if k not in drop]
+# per model, its box in model space (x min, x max, z min, z max): four 18-bit fields
+# of the model record
+BOX = tuple((int(m.verts[:, 0].min()), int(m.verts[:, 0].max()),
+             int(m.verts[:, 2].min()), int(m.verts[:, 2].max())) for m in MODELS)
+
+
+def box_z(m, off, mirror):
+    """Bounds on the camera-space z of every vertex of the instance: the
+    box corners that rotate nearest and farthest, z cos - x sin with the
+    corners chosen by the signs (4 products, on the yaw DSPs in the cycle
+    after the offset's rotation). Exact as bounds: the vertex rotation
+    floors the same sums."""
+    tx, ty, tz, rel = off
+    x0, x1, z0, z1 = BOX[m]
+    if mirror:
+        x0, x1 = -x1, -x0
+    c, s = T.COS[rel], T.SIN[rel]
+    near = ((z0 if c >= 0 else z1) * c - (x1 if s >= 0 else x0) * s) >> G.TRIG_FRAC
+    far = ((z1 if c >= 0 else z0) * c - (x0 if s >= 0 else x1) * s) >> G.TRIG_FRAC
+    return tz + near, tz + far
+
+
+def tri_bound(m, off, mirror):
+    """The most triangles the instance can set up: the model's, twice over
+    if a vertex can be nearer than the near plane (the near clip makes at
+    most two of one triangle). One compare and a shift."""
+    n = len(MODELS[m].tris)
+    return n << 1 if box_z(m, off, mirror)[0] < G.Z_NEAR else n
+
+
+def drop_to_limit(out, limit=G.MAX_SETUP_TRIS, stats=None):
+    """The setup limit's safety net, as the hardware does it. out: (instance,
+    rel z, protected, triangle bound) entries in list order. While the
+    total bound is over the limit: one pass over the whole list, one entry a
+    cycle, keeping the first entry whose z is strictly greater than the best
+    so far among those not protected and not yet dropped; drop it.
+    stats, if given, receives the drops and the entries scanned."""
+    total = sum(e[3] for e in out)
+    keep = [True] * len(out)
+    dropped = scanned = 0
+    while total > limit:
+        best = -1
+        bz = -(1 << G.LIST_Z_BITS)
+        for k in range(len(out)):
+            scanned += 1
+            if keep[k] and not out[k][2] and out[k][1] > bz:
+                best, bz = k, out[k][1]
+        if best < 0:
+            raise hw.WidthError("setup limit: the protected instances alone exceed it")
+        keep[best] = False
+        total -= out[best][3]
+        dropped += 1
+    if stats is not None:
+        stats["dropped"] = dropped
+        stats["scanned"] = scanned
+    return [o for k, o in enumerate(out) if keep[k]]
