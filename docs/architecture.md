@@ -266,18 +266,20 @@ Rules, as approved at the Stage 3 gate (ruling R53; the exact tables are the twi
 ### `seven_seg_mux`
 | Port | Dir | Type | Meaning |
 |---|---|---|---|
-| `vw` | in | `view_t` | Uses mode, `speed_bcd`, `dist_bcd`, `err_*`, `dock`, `overspeed`, `frame_ctr` |
+| `vw` | in | `view_t` | Uses mode, banner, `speed_bcd`, `dist_bcd`, `err_*`, `dock`, `overspeed`, `frame_ctr`, `p_notch`, `b_notch`, `sw(1..0)`, `score_bcd`, rank |
 | `seg` | out | `std_logic_vector(6 downto 0)` | `CA..CG`, active-low |
 | `dp` | out | `std_logic` | Active-low |
 | `an` | out | `std_logic_vector(7 downto 0)` | Active-low, one digit at a time, 1 kHz per digit |
 
-Builds on the course `leddec16` from Lab 4 (which scans four digits of hex); this one scans eight and adds the letters.
+Builds on the course `leddec16` from Lab 4 (which scans four digits of hex); this one scans eight and adds the letters. Each digit has a 1 ms slot (40,000 cycles, the first 2,000 dark so no digit ghosts into the next), a full refresh every 8 ms, and all eight digits of a refresh come from one snapshot of `vw`. Left four digits: speed. Right four: metres to go; inside the docking window the error in cm behind `-` (short) or `o` (over); `o---` when past the window. Calibration shows the notch read-out, then `rEdy PASS`; the result shows the rank letter and the score (ruling R57).
 
 ### `audio_pwm`
 | Port | Dir | Type | Meaning |
 |---|---|---|---|
 | `snd` | in | `snd_t` | |
 | `aud_bit` | out | `std_logic` | Logical audio bit |
+
+A 10-bit PWM at 40 MHz / 1,024 = 39,062.5 Hz, which is also the sample rate. Eight voices from 20-bit phase accumulators, no multiplier: two horn squares (F#4, B4), overspeed warble, power-cut pip, one-shot blip/chirp, noise hiss from a 16-bit LFSR, jingle melody and bass. Peak amplitudes sum to 503 of 511, asserted at elaboration, so the mix cannot clip. While the horn sounds the warning voices are muted. Tables live in a generated package `src/audio_pkg.vhd` (ruling R57).
 
 `densha_top` does the pin: `AUD_PWM <= '0' when aud_bit = '0' else 'Z';` — the board's filter input must never be driven high (reference manual §15). `AUD_SD` is tied to '1'. Whether `AUD_SD` really is an active-low shutdown is from general knowledge, not the manual, and is on the Stage 6 bench checklist.
 
