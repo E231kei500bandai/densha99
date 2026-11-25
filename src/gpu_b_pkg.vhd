@@ -26,6 +26,65 @@ package gpu_pkg is
   subtype trig_t  is signed(G_TRIG_BITS - 1 downto 0);          -- Q1.14
   subtype faddr_t is unsigned(16 downto 0);                     -- buffer word 0 .. 83,999
 
+  -- ---------------------------------------------------------------- raster record
+  -- What gpu_setup hands gpu_raster (tests/vhdl/gpu1b_vec.py raster_record builds
+  -- the same from the twin's Setup): the edge DDAs as raster.edge_px starts them,
+  -- the left edge's row-start values as raster.row_starts forms them, the column-0
+  -- walker and the per-pixel step. Accumulators are ACC_BITS two's complement;
+  -- the row-start sums wrap there exactly as the hardware's adders do, and the
+  -- value at every covered pixel fits (the twin checks ACC_BITS).
+  subtype acc_t  is signed(G_ACC_BITS - 1 downto 0);
+  type acc3_t is array (0 to 2) of acc_t;
+  subtype eq_t   is signed(G_SCREEN_BITS + 2 downto 0);       -- edge pixel index, step
+  subtype er_t   is unsigned(G_SCREEN_BITS + 5 downto 0);     -- remainder, D = dy << 4
+  type edge_t is record
+    q  : eq_t;
+    r  : er_t;
+    qs : eq_t;
+    rs : er_t;
+    d  : er_t;
+  end record;
+  type rstart_t is record
+    e, s0, s1 : acc3_t;
+  end record;
+  subtype row_t is unsigned(7 downto 0);                      -- 0 .. BH
+  type rrec_t is record
+    first, mid, fin : row_t;                                  -- rows first .. fin - 1
+    b_right : std_logic;                                      -- B right of A -> C: left is long
+    l, s1, s2 : edge_t;                                       -- A -> C, A -> B, B -> C (from mid)
+    e1, e2 : rstart_t;                                        -- the left segments
+    col0, cstep, pstep : acc3_t;                              -- column 0 at first, + 16 gy, + 16 gx
+  end record;
+  -- what gpu_pixel keeps for one triangle
+  subtype uw_t is signed(G_UW_BITS - 1 downto 0);
+  type pconst_t is record
+    lo_iw, hi_iw : iw_t;
+    lo_uw, hi_uw, lo_vw, hi_vw : uw_t;
+    s     : unsigned(4 downto 0);
+    lod   : unsigned(2 downto 0);
+    tex   : unsigned(5 downto 0);
+    shade : unsigned(3 downto 0);
+    cut, emit : std_logic;
+  end record;
+
+  constant ACC3_ZERO : acc3_t := (others => (others => '0'));
+  constant EDGE_ZERO : edge_t := (q => (others => '0'), r => (others => '0'),
+                                  qs => (others => '0'), rs => (others => '0'),
+                                  d => (others => '1'));
+  constant RSTART_ZERO : rstart_t := (e => ACC3_ZERO, s0 => ACC3_ZERO, s1 => ACC3_ZERO);
+  constant RREC_ZERO : rrec_t := (first => (others => '0'), mid => (others => '0'),
+                                  fin => (others => '0'), b_right => '0',
+                                  l => EDGE_ZERO, s1 => EDGE_ZERO, s2 => EDGE_ZERO,
+                                  e1 => RSTART_ZERO, e2 => RSTART_ZERO,
+                                  col0 => ACC3_ZERO, cstep => ACC3_ZERO, pstep => ACC3_ZERO);
+  constant PCONST_ZERO : pconst_t := (lo_iw => to_unsigned(1, G_IW_BITS),
+                                      hi_iw => to_unsigned(1, G_IW_BITS),
+                                      lo_uw => (others => '0'), hi_uw => (others => '0'),
+                                      lo_vw => (others => '0'), hi_vw => (others => '0'),
+                                      s => (others => '0'), lod => (others => '0'),
+                                      tex => (others => '0'), shade => (others => '0'),
+                                      cut => '0', emit => '0');
+
   -- bits for 0 .. x
   function ubits(x : natural) return positive;
   -- position of the leading one + 1 (0 for 0), over the low `n` bits of a
@@ -68,7 +127,8 @@ package body gpu_pkg is
     variable m  : unsigned(G_IW_BITS - 1 downto 0);
     variable c  : depth_t;
   begin
-    e := bitlen(iw, G_IW_BITS) - 1;
+    -- iw >= 1 on every pixel; 0 (an idle pipeline stage) is taken as 1
+    e := maximum(bitlen(iw, G_IW_BITS), 1) - 1;
     ex := e - s - G_DEPTH_E_BIAS;
     if e >= G_DEPTH_MANT_BITS then
       m := shift_right(iw, e - G_DEPTH_MANT_BITS);
@@ -88,7 +148,7 @@ package body gpu_pkg is
     variable ee : natural;
     variable m  : unsigned(G_IW_BITS downto 0);
   begin
-    ee := bitlen(iw, G_IW_BITS) - 1;
+    ee := maximum(bitlen(iw, G_IW_BITS), 1) - 1;
     if ee >= 12 then
       m := shift_right(('0' & iw) + shift_left(to_unsigned(1, G_IW_BITS + 1), ee - 12), ee - 11);
     else

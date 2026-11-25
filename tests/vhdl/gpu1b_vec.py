@@ -103,3 +103,239 @@ def field(line, key):
         if tok.startswith(key + "="):
             return int(tok.split("=", 1)[1])
     raise KeyError(key)
+
+
+# ------------------------------------------------------------------ M2: raster replay
+# The record gpu_setup hands gpu_raster and gpu_pixel (the boundary of M2 and M3):
+# everything the rasteriser walks, as raster.row_starts and raster.edge_px compute
+# it. Every field is written as 16 hex digits of its 64-bit two's complement.
+RREC_FIELDS = (
+    ["first", "mid", "end", "b_right"] +
+    ["L_" + f for f in ("q", "r", "qs", "rs", "D")] +
+    ["S1_" + f for f in ("q", "r", "qs", "rs", "D")] +
+    ["S2_" + f for f in ("q", "r", "qs", "rs", "D")] +
+    ["E1_{}{}".format(f, k) for f in ("e", "s0", "s1") for k in range(3)] +
+    ["E2_{}{}".format(f, k) for f in ("e", "s0", "s1") for k in range(3)] +
+    ["col0_{}".format(k) for k in range(3)] + ["cstep_{}".format(k) for k in range(3)] +
+    ["pstep_{}".format(k) for k in range(3)] +
+    ["lo_{}".format(k) for k in range(3)] + ["hi_{}".format(k) for k in range(3)] +
+    ["s", "lod", "tex", "shade", "cut", "emit"] +
+    ["want_rows", "want_tested"])
+
+
+def _edge(P, Q, py0):
+    """The DDA state of edge P -> Q at row py0 (raster.edge_px's start)."""
+    from densha.gpu import consts as G
+    from densha.gpu import units as U
+    dy = Q[1] - P[1]
+    dx = Q[0] - P[0]
+    D = dy << G.SUB_BITS
+    y = (py0 << G.SUB_BITS) + (G.SUB >> 1)
+    n0 = (P[0] - (G.SUB >> 1)) * dy + (y - P[1]) * dx + D - 1
+    nb = 2 * G.SCREEN_BITS + 4
+    q, r = U.floordiv(n0, D, nb, G.SCREEN_BITS)
+    qs, rs = U.floordiv(dx << G.SUB_BITS, D, nb, G.SCREEN_BITS)
+    return [q, r, qs, rs, D]
+
+
+def _row_start(st, P, Q, r0):
+    """e, s0, s1 of a left segment from row r0 (raster.row_starts)."""
+    from densha.gpu import consts as G
+    q, _, qs, _, _ = _edge(P, Q, r0)
+    e = [(a0 << G.GRAD_FRAC) + st.grad[k][0] * ((q << G.SUB_BITS) + (G.SUB >> 1) - st.x0) +
+         st.grad[k][1] * ((r0 << G.SUB_BITS) + (G.SUB >> 1) - st.y0)
+         for k, a0 in enumerate((st.iw0, st.uw0, st.vw0))]
+    s0 = [(st.grad[k][1] + st.grad[k][0] * qs) << G.SUB_BITS for k in range(3)]
+    s1 = [s0[k] + (st.grad[k][0] << G.SUB_BITS) for k in range(3)]
+    return e + s0 + s1
+
+
+def raster_record(st, tex_id, want_rows, want_tested):
+    """The rasteriser's record of a Setup, or None when it has no rows."""
+    from densha.gpu import consts as G
+    from densha.gpu import raster as R
+    v = sorted(st.verts, key=lambda t: (t[1], t[0]))
+    A, B, C = v
+    cross = (C[0] - A[0]) * (B[1] - A[1]) - (C[1] - A[1]) * (B[0] - A[0])
+    if cross == 0:
+        return None
+    b_right = cross < 0
+    first = max(R._ceil16(A[1] - (G.SUB >> 1)), 0)
+    end = min(R._ceil16(C[1] - (G.SUB >> 1)), G.BH)
+    mid = min(max(R._ceil16(B[1] - (G.SUB >> 1)), first), end)
+    if first >= end:
+        return None
+    z5, z9 = [0] * 5, [0] * 9
+    L = _edge(A, C, first)
+    S1 = _edge(A, B, first) if mid > first else z5
+    S2 = _edge(B, C, mid) if end > mid else z5
+    if b_right:
+        E1, E2 = _row_start(st, A, C, first), z9
+    else:
+        E1 = _row_start(st, A, B, first) if mid > first else z9
+        E2 = _row_start(st, B, C, mid) if end > mid else z9
+    a0s = (st.iw0, st.uw0, st.vw0)
+    col0 = [(a0s[k] << G.GRAD_FRAC) + st.grad[k][0] * ((G.SUB >> 1) - st.x0) +
+            st.grad[k][1] * ((first << G.SUB_BITS) + (G.SUB >> 1) - st.y0) for k in range(3)]
+    cstep = [st.grad[k][1] << G.SUB_BITS for k in range(3)]
+    pstep = [st.grad[k][0] << G.SUB_BITS for k in range(3)]
+    rec = ([first, mid, end, int(b_right)] + L + S1 + S2 + E1 + E2 + col0 + cstep + pstep +
+           list(st.lo) + list(st.hi) +
+           [st.s, st.lod, tex_id, st.shade, int(st.cut), int(st.emit), want_rows, want_tested])
+    assert len(rec) == len(RREC_FIELDS)
+    return rec
+
+
+def hex64(v):
+    return "{:016X}".format(int(v) & ((1 << 64) - 1))
+
+
+def record_frame(view, look=None):
+    """Render `view` in the twin with raster.draw wrapped: returns (records,
+    twin Buffers, counters). records: one raster record per triangle the
+    twin rasterised or charged rows for, in draw order."""
+    from densha.gpu import consts as G
+    from densha.gpu import engine as E
+    from densha.gpu import raster as R
+    from densha.gpu.textures import TEXTURES
+    look = look or G.LOOK_DEFAULT
+    ids = {id(t): i for i, t in enumerate(TEXTURES)}
+    recs = []
+    orig = R.draw
+
+    def spy(st, buf, lk, cnt):
+        r0, t0 = cnt["rows"], cnt["tested"]
+        orig(st, buf, lk, cnt)
+        rec = raster_record(st, ids[id(st.tex)], cnt["rows"] - r0, cnt["tested"] - t0)
+        if rec is not None:
+            recs.append(rec)
+        else:
+            assert cnt["rows"] == r0
+    R.draw = spy
+    try:
+        _, buf, cnt, _ = E.render_view(view, look)
+    finally:
+        R.draw = orig
+    return recs, buf, cnt
+
+
+def write_raster_vectors(path, recs):
+    with open(path, "w") as f:
+        for r in recs:
+            f.write(" ".join(hex64(v) for v in r))
+            f.write("\n")
+    return path
+
+
+def read_buffer_dump(path):
+    """The TB's dump: one line per buffer word, '<colour hex> <depth hex>'."""
+    import numpy as np
+    col = np.zeros(84000, dtype=np.int64)
+    dep = np.zeros(84000, dtype=np.int64)
+    n = 0
+    with open(path) as f:
+        for i, line in enumerate(f):
+            a, b = line.split()
+            col[i] = int(a, 16)
+            dep[i] = int(b, 16)
+            n += 1
+    assert n == 84000, "dump has {} words".format(n)
+    return col.reshape(210, 400), dep.reshape(210, 400)
+
+
+def compare_buffers(col, dep, buf):
+    """(pixels whose colour differs, whose depth differs, first (x, y) or None)."""
+    import numpy as np
+    dc = col != buf.colour
+    dd = dep != buf.depth
+    bad = np.argwhere(dc | dd)
+    first = None if bad.size == 0 else (int(bad[0][1]), int(bad[0][0]))
+    return int(dc.sum()), int(dd.sum()), first
+
+
+# the M2 edge cases the four frames lack or hold only a few of (tie, emissive,
+# cut-out, clipping on every side, solid fog, a one-row mip level, deep
+# guard-band vertices, u/v far from 0): (tri, texture id, shade, flags)
+def _t(*v):
+    return tuple(v)
+
+
+EDGE_CASES = [
+    # an opaque triangle, then the same one again with another shade: a depth tie,
+    # the first drawn keeps the pixel (nothing of the second is written)
+    ((_t(800, 400, 60000, 0, 0), _t(5000, 600, 60000, 2048, 0), _t(2000, 3000, 60000, 0, 2048)), 2, 9, 0),
+    ((_t(800, 400, 60000, 0, 0), _t(5000, 600, 60000, 2048, 0), _t(2000, 3000, 60000, 0, 2048)), 2, 3, 0),
+    # a nearer one over it, B left of A -> C (the left edge reloads at the middle row)
+    ((_t(3000, 200, 90000, 0, 0), _t(4200, 3200, 70000, 1024, 0), _t(1200, 1800, 80000, 512, 1024)), 15, 12, 0),
+    # emissive (a lamp lens)
+    ((_t(5200, 500, 120000, 0, 0), _t(5900, 600, 120000, 128, 0), _t(5500, 1300, 120000, 0, 128)), 29, 15, 8),
+    # cut-out (lattice, chain-link), two-sided and wound backwards
+    ((_t(2400, 1000, 100000, 0, 0), _t(4400, 1100, 100000, 4096, 0), _t(3000, 2800, 100000, 0, 4096)), 10, 11, 2),
+    ((_t(4800, 1600, 50000, 0, 0), _t(3600, 3300, 50000, 0, 1024), _t(6200, 2500, 50000, 1024, 512)), 17, 14, 3),
+    # off the left, top and right edges at once, vertices deep in the guard band
+    ((_t(-90000, -40000, 30000, 0, 0), _t(95000, -1000, 40000, 30000, 0), _t(3000, 2500, 50000, 0, 30000)), 15, 10, 0),
+    # off the bottom, B right
+    ((_t(1000, 2900, 70000, 0, 0), _t(6000, 3100, 70000, 900, 0), _t(2500, 9000, 70000, 0, 900)), 2, 7, 0),
+    # solid fog (a far triangle) and partial fog
+    ((_t(50, 2600, 2100, 0, 0), _t(850, 2620, 2100, 512, 0), _t(400, 3300, 2100, 0, 512)), 15, 15, 0),
+    ((_t(6100, 2600, 9000, 0, 0), _t(6390, 2620, 9000, 512, 0), _t(6200, 3300, 9000, 0, 512)), 15, 15, 0),
+    # a one-row level: a small triangle with a large texel area (sleeper, lod 4: 1 x 4)
+    ((_t(300, 3000, 200000, 0, 0), _t(500, 3010, 200000, 30000, 0), _t(320, 3200, 200000, 0, 30000)), 7, 15, 0),
+    # u, v far from 0 (rebased), steep depth ratio (x 30)
+    ((_t(1500, 2000, 6000, 61000, 50000), _t(3900, 2100, 180000, 63000, 50200), _t(2000, 3300, 9000, 61200, 52000)), 49, 13, 0),
+    # a sliver and a one-pixel triangle
+    ((_t(100, 50, 40000, 0, 0), _t(6300, 70, 40000, 4000, 0), _t(100, 66, 40000, 0, 16)), 15, 8, 0),
+    ((_t(3208, 1608, 40000, 0, 0), _t(3224, 1608, 40000, 16, 0), _t(3208, 1624, 40000, 0, 16)), 15, 8, 0),
+]
+
+
+def record_cases(cases=None, look=None):
+    """The edge cases through the twin's setup and draw on fresh buffers.
+    Returns (records, Buffers, counters); a case setup rejects is left out
+    (and must not be one of the above: the caller checks the count)."""
+    from densha.gpu import consts as G
+    from densha.gpu import raster as R
+    from densha.gpu.textures import TEXTURES
+    look = look or G.LOOK_DEFAULT
+    buf = R.Buffers()
+    cnt = R.new_counters()
+    recs = []
+    for tri, tex, shade, flags in (cases or EDGE_CASES):
+        st = R.setup(tri, TEXTURES[tex], shade, flags)
+        if st is None:
+            continue
+        r0, t0 = cnt["rows"], cnt["tested"]
+        R.draw(st, buf, look, cnt)
+        rec = raster_record(st, tex, cnt["rows"] - r0, cnt["tested"] - t0)
+        if rec is not None:
+            recs.append(rec)
+    return recs, buf, cnt
+
+
+RASTER_SRC = src(*GPU_PKGS) + src("gpu_e_mul.vhd", "gpu_f_fb.vhd", "gpu_f_pixel.vhd",
+                                  "gpu_g_raster.vhd")
+
+
+def sim3d():
+    """tools/densha_sim.py's four 3D shots: {stem: view}."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("densha_sim", os.path.join(TOOLS, "densha_sim.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m.SIM3D
+
+
+def replay(name, recs, look, flat=True):
+    """Raster records through tb_gpu_raster; returns (result line, nvc colour,
+    nvc depth, seconds)."""
+    d = nvc_util.build_dir(name)
+    vec = write_raster_vectors(os.path.join(d, "recs.txt"), recs)
+    dump = os.path.join(d, "dump.txt")
+    from densha.gpu import consts as G
+    out, secs, _ = simulate(RASTER_SRC + [tb("tb_gpu_raster.vhd")], "tb_gpu_raster", name,
+                            {"VEC": vec, "DUMP": dump, "DITHER": G.DITHERS.index(look.dither),
+                             "FLAT": "true" if flat else "false"})
+    line = result_line(out, "TB_GPU_RASTER")
+    assert line is not None, out[-2000:]
+    col, dep = read_buffer_dump(dump)
+    return line, col, dep, secs
