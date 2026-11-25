@@ -12,7 +12,7 @@ Where this file and `docs/direction.md` disagree about *look or feel*, direction
 1. **One clock.** Every flip-flop in the design is clocked by `clk_pix` (40 MHz). The 100 MHz oscillator feeds the MMCM and nothing else. No derived or gated clocks; slow things use clock-enable pulses.
 2. **One reset.** `rst` is synchronous, active-high, generated in `densha_top` from `CPU_RESETN` (2-FF synchronised, inverted) OR-ed with `not locked`.
 3. **`ieee.numeric_std` only.** Never `std_logic_unsigned` / `std_logic_arith`. Arithmetic ports are `unsigned` / `signed` with the exact widths below; `std_logic_vector` is for bit-bags (switches, LEDs, segments) and board pins.
-4. **No `/`, `mod`, `rem`** on signals or variables anywhere in `src/`. Constant-by-constant arithmetic in a package is fine. Multiplication by a signal is allowed only in the frame-setup and line-setup phases, never in the per-pixel path. A **bit-serial** divide (shift, compare, subtract, one quotient bit per clock) is allowed in frame setup only (ruling R17); it is a subtractor and a shift register, not the `/` operator.
+4. **No `/`, `mod`, `rem`** on signals or variables anywhere in `src/`. Constant-by-constant arithmetic in a package is fine. Multiplication by a signal is free in the frame-setup and line-setup phases. In the per-pixel path it is allowed only in the forms listed in §7a (ruling R34): a registered multiply no larger than 7×4 bits built from LUTs, or one inferred DSP multiply with a register on its inputs and on its output, never two in series without a register between them. A **bit-serial** divide (shift, compare, subtract, one quotient bit per clock) is allowed in frame setup only (ruling R17); it is a subtractor and a shift register, not the `/` operator.
 5. **No latches, no inferred memories without a reset story.** Every `case` has `when others`; every combinational process assigns every output on every path.
 6. **No silent wrap.** Every subtraction on `unsigned` is guarded or saturating; every counter states its maximum next to its declaration.
 7. **Asynchronous inputs** (`SW`, `BTN*`, `CPU_RESETN`) pass through a 2-FF synchroniser before any logic.
@@ -185,6 +185,8 @@ Every entity also has `clk : in std_logic; rst : in std_logic;`.
 | `frame_tick` | out | `std_logic` | One cycle at `row = 600, col = 0` |
 | `frame_ctr` | out | `unsigned(7 downto 0)` | Increments on `frame_tick`, free-running |
 
+Reset puts the counters at `row = 600, col = 0`, so the first cycle after reset is a `frame_tick` and the first frame shown is a whole one. Sync pulses are exactly 128 cycles and 4 lines (§2); the Lab 3 file this descends from has both one too long, and the header of `vga_timing.vhd` says so (ruling R33).
+
 ### `densha_render`
 | Port | Dir | Type | Meaning |
 |---|---|---|---|
@@ -194,11 +196,13 @@ Every entity also has `clk : in std_logic; rst : in std_logic;`.
 | `rgb` | out | `unsigned(11 downto 0)` | `R(11:8) G(7:4) B(3:0)`; zero outside `active` |
 | `hsync`, `vsync` | out | `std_logic` | Delayed by `RENDER_LATENCY`, aligned with `rgb` |
 
+A `setup` pulse outside vertical blanking is held and acted on at row 600; a `setup` pulse while frame setup is busy restarts it from the newer `view`. With no `setup` since reset, frame setup runs once on the all-zero view (`M_CALIB`). "Frame setup cycles" means the cycles from the accepted `setup` to the last frame-register write. Line registers are kept in two banks: line setup writes the next row's bank, and one commit at `col = 1055` makes it current (ruling R33).
+
 Three phases, and work may only happen in the phase that can afford it:
 
 1. **Frame setup** (once, after `setup`): anything that needs a divide or a multiply per object. Sequential, multi-cycle.
 2. **Line setup** (after each `line_tick`, prepares the *next* row): everything that depends on the row but not the column. Edges, depth, tie phase, which text line, the 50-cell text line buffer. Results are registered. Budget: **240 cycles** of the 256 in horizontal blanking, counted by the twin and asserted.
-3. **Pixel path** (every cycle): comparisons of `col` against registered values, small ROM lookups, a priority mux. Adds, compares, shifts and LUTs only. `RENDER_LATENCY` is a package constant, at most 4 (the approved Stage 0 design uses 3). The one accumulator allowed here is the platform's lateral-distance adder for the chevrons.
+3. **Pixel path** (every cycle): comparisons of `col` against registered values, small ROM lookups, a priority mux. Adds, compares, shifts and LUTs only. Adds, compares, shifts and LUTs, plus the block-RAM reads, accumulators and registered multiplies listed in §7a. `RENDER_LATENCY` is a generated constant, at most 8 (the flat Stage 0 picture uses 3); the testbench checks the alignment against the sync edge, not against the constant.
 
 ### `console_input`
 | Port | Dir | Type | Meaning |
@@ -303,6 +307,25 @@ The route table holds **five platforms** (origin, a passed local, stop 1, a pass
 
 ---
 
+## 7a. The look pipeline: what the pixel path may use (ruling R34)
+
+Frozen 2026-11-25 from the Stage 1 coder's feasibility report for 40 MHz on the XC7A100T-1. Timing figures are engineering estimates until the Stage 5 Vivado report; the forms below were chosen to leave wide margin. The twin may draw nothing that needs more than this.
+
+| Primitive | Allowed form | Not allowed |
+|---|---|---|
+| Texture ROM | Inferred synchronous block-RAM ROM with an output register, power-of-two width and height (wrap is a bit select). `v` is a line register; `u` is the top bits of a registered per-pixel accumulator (`acc += step` each column). 2 stages. | Per-pixel multiply or divide to form an address |
+| Mip level | Chosen in line setup (ground) or frame setup (sprites) as high address bits. | Per-pixel mip choice |
+| Filtering | 4-tap bilinear on at most 2 samplers (the ground planes), by two dual-ported copies of the ROM; fractions of 3 bits or fewer; the vertical fraction is a line register. 2-tap horizontal elsewhere. Which is used is picked from the Stage 0b look sheet. | Bilinear on sprite slots |
+| Vertical wall | A per-camera ROM `Z_WALL[k]` (depth of the wall at column offset `k`), then `height = (r × z) >> n` on one registered DSP multiply; `u = z + pos_mm` by an adder. | A reciprocal followed by two multiplies in series |
+| Sprites | At most 8 slots. Per slot: two column comparators, one `u` accumulator, one ROM port, about 54 bits of line registers; `v` advances by a line-to-line accumulator; the left-clip start value comes from frame setup. Texels are 4-bit indexed with a 16-entry palette per texture; index 0 is transparent. Frame setup sorts slots by depth; the pixel path has a fixed-priority mux. | More than 8 slots; direct-colour sprites; per-pixel scale |
+| Fog | Once, after the layer mux, with the 4-bit factor of the winning layer: `c + (((fog − c) × f) >> 4)` per channel, arithmetic shift (floor). Factor is per row for ground, per object for sprites. | Fog per layer; per-pixel fog factor |
+| Colour and dither | 6-bit internal channels. Ordered 4×4 Bayer to the 4-bit DAC: `min(15, (c + (BAYER[row & 3][col & 3] >> 2)) >> 2)`. HUD colours are composited so they reach the DAC exactly. | 5-bit channels; any dither that changes with `frame_ctr` |
+| Accumulators | One `u` accumulator per ground sampler and per sprite slot, plus the wall's. Each states its width and is loaded in line setup. | An accumulator that carries state from frame to frame |
+
+Budgets: textures, sprites and tables together use at most **64 RAMB36** (of 135; ceiling 96 by ruling only); at most **10 DSP** multipliers in the renderer; `RENDER_LATENCY` at most 8; line setup at most 240 cycles; frame setup at most 16,896 cycles including the sprite sort. Every ROM and multiply is written as plain VHDL that the tools infer (an array constant with a registered read; `*` between registers) so that `nvc` simulates exactly what is synthesised. No vendor primitives or IP in `densha_render`.
+
+---
+
 ## 8. Screen layout
 
 | Band | Rows | Contents |
@@ -311,7 +334,7 @@ The route table holds **five platforms** (origin, a passed local, stop 1, a pass
 | Viewport | 80..499 | Sky 80..239, horizon 240, ground 241..499 |
 | Dashboard shelf | 500..599 | Power and brake notch brackets, speed, status tags |
 
-Text is drawn on a cell grid from one 8×8 glyph ROM, pixel-doubled (16 px cells, 50 columns) for HUD text and quadrupled for banners. The glyph ROM and all strings live in distributed ROM (LUTs). No block RAM, no framebuffer. The font is either drawn for this project or a public-domain one; its source is stated in the file that holds it.
+Text is drawn on a cell grid from one 8×8 glyph ROM, pixel-doubled (16 px cells, 50 columns) for HUD text and quadrupled for banners. The glyph ROM and all strings live in distributed ROM (LUTs). Block RAM is used only as read-only texture, sprite and table ROM (§7a); there is no framebuffer. The font is either drawn for this project or a public-domain one; its source is stated in the file that holds it.
 
 Colours are the 12-bit values in `docs/direction.md` §2–3, named in `consts.py`. All HUD units are km/h and metres; the "MPH" in the direction mock-up is superseded.
 
