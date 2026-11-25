@@ -74,8 +74,5 @@ def test_src_analyses_clean():
     rest = [p for p in src_files() if not p.endswith(("densha_pkg.vhd", "densha_const_pkg.vhd"))]
     files = [os.path.join(nvc_util.SRC, "densha_pkg.vhd"), pkg] + rest
     _, out = nvc_util.analyse(files, "lint")
-    # The contract names a port `view` (architecture §6), reserved from VHDL-2019
-    # but legal in 2008; that warning, and only that one, is accepted.
-    warns = [l for l in out.splitlines() if "Warning" in l or "Error" in l]
-    other = [l for l in warns if "VIEW is a reserved word in VHDL-2019" not in l]
-    assert not other, out[-2000:]
+    problems = [l for l in out.splitlines() if "Warning" in l or "Error" in l]
+    assert not problems, out[-2000:]

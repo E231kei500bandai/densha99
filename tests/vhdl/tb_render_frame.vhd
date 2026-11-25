@@ -76,7 +76,7 @@ begin
   dut : entity work.densha_render
     port map (clk => clk, rst => rst, col => col, row => row, active => active,
               hsync_in => hs_in, vsync_in => vs_in, line_tick => line_tick,
-              setup => setup, view => view, rgb => rgb, hsync => hsync, vsync => vsync);
+              setup => setup, vw => view, rgb => rgb, hsync => hsync, vsync => vsync);
 
   -- ------------------------------------------------------------ stimulus
   stim : process
