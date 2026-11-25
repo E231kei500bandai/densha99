@@ -309,6 +309,8 @@ The route table holds **five platforms** (origin, a passed local, stop 1, a pass
 
 ## 7a. The look pipeline: what the pixel path may use (ruling R34)
 
+> **Superseded in part by ruling R37 (2026-11-25).** The 3D view is now drawn by a polygon engine into a block-RAM frame buffer; its contract becomes §7b when the Stage 0b design is approved. Of this section, the rows for texture ROMs, colour and dither, and fog remain as building blocks; the rows for sprite slots, wall slots and solid boxes are no longer the plan. The scanline renderer of §6 and §7 remains as the HUD layer, the sky layer and the fallback picture.
+
 Frozen 2026-11-25 from the Stage 1 coder's feasibility report for 40 MHz on the XC7A100T-1. Timing figures are engineering estimates until the Stage 5 Vivado report; the forms below were chosen to leave wide margin. The twin may draw nothing that needs more than this.
 
 | Primitive | Allowed form | Not allowed |
@@ -324,6 +326,20 @@ Frozen 2026-11-25 from the Stage 1 coder's feasibility report for 40 MHz on the 
 | Accumulators | One `u` accumulator per ground sampler and per sprite slot, plus the wall's. Each states its width and is loaded in line setup. | An accumulator that carries state from frame to frame |
 
 Budgets: textures, sprites and tables together use at most **64 RAMB36** (of 135; ceiling 96 by ruling only); at most **16 DSP** multipliers in the renderer; `RENDER_LATENCY` at most 8; line setup at most 240 cycles; frame setup at most 16,896 cycles including the sprite sort. Every ROM and multiply is written as plain VHDL that the tools infer (an array constant with a registered read; `*` between registers) so that `nvc` simulates exactly what is synthesised. No vendor primitives or IP in `densha_render`.
+
+---
+
+## 7b. The 3D engine (ruling R37) — provisional envelope
+
+Provisional until the Stage 0b design draft is approved; the orchestrator then replaces this with the frozen contract (entities, fixed-point formats, fill rule, buffer formats).
+
+- **Place in the design:** between `view_t` and the pixel. Frame setup builds the visible scene from the route tables and `view.pos_mm`; the engine renders it into the back buffer during the frame; buffers swap at `frame_tick`; scan-out reads the front buffer, doubles each pixel, puts the scanline sky where the buffer is empty and the scanline HUD on top. The picture on screen is one frame behind `view_t`.
+- **Buffers:** 400x210 colour, double-buffered, plus one depth buffer, all inferred dual-port block RAM. Colour and depth formats are the coder's proposal. Buffers at most 96 RAMB36; textures, models and tables at most 32.
+- **Clock and rate:** the one 40 MHz clock; at most one pixel written per cycle; clear, geometry and rasterising for the worst frame finish within 600,000 of the frame's 663,168 cycles, counted by the twin and asserted. No dropped or torn frames by design.
+- **Arithmetic:** fixed point throughout, formats stated per pipeline stage; at most 64 DSP multipliers; divides only as explicit shift-subtract or reciprocal-ROM-and-multiply units, each with a tested error bound; no `/`, `mod`, `rem`.
+- **Geometry:** indexed triangle meshes in ROM, instanced along the route; camera on the track; near-plane clipping; back-face culling; a stated triangle limit per frame.
+- **Pixels:** one documented fill rule (top-left); depth test; perspective-correct texture coordinates; mip level per triangle; fog from depth; ordered dither at the write.
+- **The twin** models the engine bit-exactly, integer only, in new modules beside the flat renderer, with its own constants file. The flat picture's path is not touched and its dumps do not change.
 
 ---
 
