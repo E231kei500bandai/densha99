@@ -45,6 +45,7 @@ entity gpu_scene is
   generic (
     G_FLAT  : boolean := false;
     G_LIMIT : natural := G_MAX_SETUP_TRIS;             -- test only: a lowered limit
+    G_EMPTY : boolean := false;                         -- test only: every candidate invisible
     G_EYE_H : integer := G_EYE_H_DEFAULT
   );
   port (
@@ -59,6 +60,7 @@ entity gpu_scene is
     head     : out lent_t;                             -- the next entry to draw
     head_v   : out std_logic;
     fin      : out std_logic;                          -- no entry is left
+    empty    : out std_logic;                          -- with done: the list is empty
     adv      : in  std_logic                           -- head taken
   );
 end entity;
@@ -315,6 +317,8 @@ begin
   head <= h_r;
   head_v <= h_v;
   fin <= h_fin;
+  -- no entry written and none being written in the scene's last cycle
+  empty <= '1' when sc_last = '1' and n = 0 and not (pp(21).v = '1' and pp(21).emit = '1') else '0';
 
   process (clk)
     variable c, o : cand_t;
@@ -660,7 +664,7 @@ begin
         lhs := shift_left(ax - r, G_FOCAL_LOG2);
         rhs := shift_left(tzr + r, 7) + shift_left(tzr + r, 6) + shift_left(tzr + r, 3);
         assert G_CXB = 200 report "gpu_scene: the CXB shift-adds are for 200" severity failure;
-        vis := vis and lhs <= rhs;
+        vis := vis and lhs <= rhs and not G_EMPTY;
         bok := resize(o.tz, 40) + resize(o.far, 40) >= G_Z_NEAR;
         if vis and bok then o.emit := '1'; else o.emit := '0'; end if;
         if resize(o.tz, 40) + resize(o.near, 40) < G_Z_NEAR then

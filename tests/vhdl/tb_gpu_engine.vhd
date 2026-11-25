@@ -20,7 +20,8 @@ entity tb_gpu_engine is
     DUMP   : string;
     DITHER : natural := 0;
     LIMIT  : natural := 1536;
-    FLAT   : boolean := true
+    FLAT   : boolean := true;
+    EMPTY  : boolean := false
   );
 end entity;
 
@@ -43,7 +44,7 @@ architecture sim of tb_gpu_engine is
 begin
   clk <= not clk after 12.5 ns when not stop;
 
-  u_e : entity work.gpu_engine generic map (G_FLAT => FLAT, G_LIMIT => LIMIT)
+  u_e : entity work.gpu_engine generic map (G_FLAT => FLAT, G_LIMIT => LIMIT, G_EMPTY => EMPTY)
     port map (clk => clk, job_start => job_start, pos => to_unsigned(POS, 24),
               dither => to_unsigned(DITHER, 2), job_done => job_done, busy => busy,
               heading => heading, counts => counts, clear_start => clear_start,

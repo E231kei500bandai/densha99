@@ -27,7 +27,8 @@ entity gpu_engine is
   generic (
     G_FLAT  : boolean := false;
     G_LIMIT : natural := G_MAX_SETUP_TRIS;     -- test only
-    G_STALL : natural := 0                     -- test only
+    G_STALL : natural := 0;                    -- test only
+    G_EMPTY : boolean := false                 -- test only: an empty list (off-path F3)
   );
   port (
     clk         : in  std_logic;
@@ -64,14 +65,15 @@ architecture rtl of gpu_engine is
   signal cnt : ecnts_t := (others => 0);
   signal stall : natural range 0 to 2 ** 20 := 0;
   signal last, go : std_logic := '0';
+  signal sc_empty : std_logic;
   constant PREP_AT : natural := G_BUF_PIXELS - SCENE_PREP - 4;   -- clear cycle of prep
 begin
   assert PREP_AT > 0 report "gpu_engine: the clear is shorter than the scene prep" severity failure;
 
-  u_s : entity work.gpu_scene generic map (G_FLAT => G_FLAT, G_LIMIT => G_LIMIT)
+  u_s : entity work.gpu_scene generic map (G_FLAT => G_FLAT, G_LIMIT => G_LIMIT, G_EMPTY => G_EMPTY)
     port map (clk => clk, prep => prep, pos => pos, start => sc_start, ph_scene => ph_scene,
               ph_drop => ph_drop, done => sc_done, heading => sc_heading, head => head,
-              head_v => head_v, fin => fin, adv => adv);
+              head_v => head_v, fin => fin, empty => sc_empty, adv => adv);
   u_d : entity work.gpu_draw generic map (G_FLAT => G_FLAT)
     port map (clk => clk, inst_start => inst_start, inst => head.inst, inst_done => inst_done,
               dither => dither, cnt_clr => cnt_clr, counts => dcnt,
@@ -84,9 +86,10 @@ begin
   inst_start <= go and head_v;
   adv <= inst_start;
   -- the job's last cycle: the last instance's, the scene's for an empty list, the stall's
-  -- (an empty list ends in the cycle after the scene's last: one cycle no phase charges)
+  -- (an empty list ends in the scene's last cycle: every cycle of a job is a phase's,
+  -- ruling R68 b)
   last <= '1' when (st = S_DRAW and inst_done = '1' and head_v = '0' and fin = '1') or
-                   (st = S_DRAW and go = '1' and head_v = '0' and fin = '1') or
+                   (st = S_SCENE and sc_done = '1' and sc_empty = '1') or
                    (st = S_STALL and stall = 1) else '0';
   job_done <= last when G_STALL = 0 or st = S_STALL else '0';
   busy <= '0' when st = S_IDLE else '1';
@@ -120,12 +123,20 @@ begin
         when S_SCENE =>
           if ph_scene = '1' then cnt(E_SCENE) <= cnt(E_SCENE) + 1; end if;
           if ph_drop = '1' then cnt(E_DROP) <= cnt(E_DROP) + 1; end if;
+          if sc_start = '1' then
+            hd <= sc_heading;                  -- the camera of the clear's prep: valid by job_done
+          end if;
           if sc_done = '1' then
-            st <= S_DRAW; go <= '1';
-            hd <= sc_heading;                  -- valid from the draw's start through job_done
+            if sc_empty = '1' then
+              if G_STALL > 0 then st <= S_STALL; stall <= G_STALL; else st <= S_IDLE; end if;
+            else
+              st <= S_DRAW; go <= '1';
+            end if;
           end if;
         when S_DRAW =>
-          if inst_done = '1' or (go = '1' and head_v = '0') then
+          assert not (go = '1' and head_v = '0') report "gpu_engine: no entry at the draw's start"
+            severity failure;
+          if inst_done = '1' then
             if head_v = '1' then
               go <= '1';
             else

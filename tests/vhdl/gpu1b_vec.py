@@ -598,9 +598,10 @@ ENGINE_SRC = src(*GPU_PKGS) + src("gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_mu
                                   "gpu_h_draw.vhd", "gpu_i_engine.vhd")
 
 
-def record_job(pos, look=None, limit=None):
+def record_job(pos, look=None, limit=None, empty=False):
     """FramePair.draw's job at pos_mm: (Buffers, counters, heading), with the drop
-    rule at `limit`."""
+    rule at `limit`; `empty`: every candidate found invisible (scene._visible
+    false: placed and charged, never listed), the empty list of off-path case F3."""
     from densha.gpu import consts as G
     from densha.gpu import engine as E
     from densha.gpu import raster as R
@@ -611,16 +612,20 @@ def record_job(pos, look=None, limit=None):
     def drop(out, limit_=G.MAX_SETUP_TRIS, stats=None):
         return orig(out, limit if limit is not None else limit_, stats)
     scene.drop_to_limit = drop
+    vis = scene._visible
+    if empty:
+        scene._visible = lambda *a, **k: False
     try:
         cnt = R.new_counters()
         cam, insts = scene.build(pos, look.eye_h, cnt)
     finally:
         scene.drop_to_limit = orig
+        scene._visible = vis
     buf, cnt = E.draw_instances([i for i, _ in insts], cam, look, cnt=cnt)
     return buf, cnt, cam[2]
 
 
-def replay_job(name, pos, look, limit=None, flat=True):
+def replay_job(name, pos, look, limit=None, flat=True, empty=False):
     """One job through tb_gpu_engine: (result line, colour, depth, seconds)."""
     from densha.gpu import consts as G
     d = nvc_util.build_dir(name)
@@ -628,7 +633,8 @@ def replay_job(name, pos, look, limit=None, flat=True):
     out, secs, _ = simulate(ENGINE_SRC + [tb("tb_gpu_engine.vhd")], "tb_gpu_engine", name,
                             {"POS": pos, "DUMP": dump, "DITHER": G.DITHERS.index(look.dither),
                              "LIMIT": G.MAX_SETUP_TRIS if limit is None else limit,
-                             "FLAT": "true" if flat else "false"})
+                             "FLAT": "true" if flat else "false",
+                             "EMPTY": "true" if empty else "false"})
     line = result_line(out, "TB_GPU_ENGINE")
     assert line is not None, out[-3000:]
     col, dep = read_buffer_dump(dump)
@@ -834,9 +840,10 @@ VIDEO_UNITS = ["gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_frameseq.vhd", "gpu_e
                "gpu_k_face.vhd", "gpu_k_sky.vhd", "gpu_l_scanout.vhd", "gpu_m_video.vhd"]
 
 
-def replay_video(name, views, frames=2, g3d=True, **generics):
-    """tb_gpu_video: a view (normal) or a list of views (sequence, one a frame);
-    returns ((600, 800) frames, seconds)."""
+def replay_video(name, views, frames=2, g3d=True, view_b=None, **generics):
+    """tb_gpu_video: a view (normal, late, reset) or a list of views (sequence, one
+    a frame); view_b: the late scenario's second view; returns ((600, 800) frames,
+    seconds)."""
     import vhdl_harness as VH
     d = nvc_util.build_dir(name)
     files = m5_sources(d, *VIDEO_UNITS[:-1])
@@ -849,6 +856,8 @@ def replay_video(name, views, frames=2, g3d=True, **generics):
     else:
         g = dict(VIEW_A=VH.write_view(views, os.path.join(d, "view_a.txt")), FRAMES=frames)
     g.update(DUMP_PREFIX=os.path.join(d, "frame"), G3D="true" if g3d else "false")
+    if view_b is not None:
+        g["VIEW_B"] = VH.write_view(view_b, os.path.join(d, "view_b.txt"))
     g.update(generics)
     for i in range(g["FRAMES"]):
         p = os.path.join(d, "frame{}.rgb12".format(i))

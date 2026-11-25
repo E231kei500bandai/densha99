@@ -220,7 +220,7 @@ def test_synth_script_top_checks_the_shipped_test_generics(tmp_path):
     lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
     assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
     ships = [l for l in lines if " ships " in l or "does not ship" in l]
-    assert len(ships) == 7 and all(l.startswith("PASS") for l in ships), ships
+    assert len(ships) == 9 and all(l.startswith("PASS") for l in ships), ships
     assert sum(1 for l in lines if "gpu_video" in l) == 6, lines
 
 

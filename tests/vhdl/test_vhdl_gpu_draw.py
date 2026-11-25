@@ -39,6 +39,7 @@ def check(name, entries, setups, buf, cnt, look, flat=True):
     assert not bad, "phase cycles (got, twin): {}".format(bad)
 
 
+@pytest.mark.slow
 @pytest.mark.nvc
 @pytest.mark.parametrize("stem", ["sim3d_cruising", "sim3d_station_stop",
                                   "sim3d_perfect_stop", "sim3d_curve"])
@@ -58,6 +59,7 @@ def test_off_path_instances_equal_the_twin():
     check("gd_off_path", entries, setups, buf, cnt, G.LOOK_DEFAULT)
 
 
+@pytest.mark.slow
 @pytest.mark.nvc
 def test_block_memories_frame_equals_the_twin():
     """The curve frame with every memory in its block form (G_FLAT false)."""

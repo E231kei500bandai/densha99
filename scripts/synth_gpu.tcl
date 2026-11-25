@@ -99,22 +99,26 @@ proc check_memory {name halves} {
 # the test-only generics must ship at their defaults (ruling R59)
 proc check_shipped_generics {} {
     global root
-    foreach {file pat} {
-        gpu_i_engine.vhd {G_LIMIT : natural := G_MAX_SETUP_TRIS}
-        gpu_i_engine.vhd {G_STALL : natural := 0 }
-        gpu_j_core.vhd   {G_LIMIT : natural := G_MAX_SETUP_TRIS}
-        gpu_j_core.vhd   {G_STALL : natural := 0 }
-        gpu_g_scene.vhd  {G_LIMIT : natural := G_MAX_SETUP_TRIS}
-        gpu_m_video.vhd  {G_LIMIT : natural := G_MAX_SETUP_TRIS}
-        gpu_m_video.vhd  {G_STALL : natural := 0 }
+    # each generic's default as declared: name, type, value, then a word end
+    foreach {file name val} {
+        gpu_i_engine.vhd G_LIMIT {natural := G_MAX_SETUP_TRIS}
+        gpu_i_engine.vhd G_STALL {natural := 0}
+        gpu_i_engine.vhd G_EMPTY {boolean := false}
+        gpu_j_core.vhd   G_LIMIT {natural := G_MAX_SETUP_TRIS}
+        gpu_j_core.vhd   G_STALL {natural := 0}
+        gpu_g_scene.vhd  G_LIMIT {natural := G_MAX_SETUP_TRIS}
+        gpu_g_scene.vhd  G_EMPTY {boolean := false}
+        gpu_m_video.vhd  G_LIMIT {natural := G_MAX_SETUP_TRIS}
+        gpu_m_video.vhd  G_STALL {natural := 0}
     } {
         set fh [open [file join $root src $file] r]
         set text [read $fh]
         close $fh
-        if {[string first $pat $text] >= 0} {
-            note PASS "$file ships $pat"
+        set re "\\m${name}\\s*:\\s*[string map {{ } {\s*}} $val]\\M"
+        if {[regexp -- $re $text]} {
+            note PASS "$file ships $name : $val"
         } else {
-            note CHECK "$file does not ship $pat"
+            note CHECK "$file does not ship $name : $val"
         }
     }
 }

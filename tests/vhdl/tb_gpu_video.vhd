@@ -12,6 +12,13 @@
 -- Scenarios (generic SCENARIO):
 --   normal    setup(A) SETUP_DELAY cycles after every frame_tick
 --   sequence  setup(VIEW_A & k) SETUP_DELAY cycles after frame_tick k
+--   late      setup(A) after tick 0 as normal; after tick 1 setup(B) seen at
+--             (PULSE_ROW, 0), outside the start window (so held to the next
+--             vblank); no pulse after later ticks
+--   reset     as normal, and gpu_video alone (not vga_timing) reset for 3 cycles
+--             at (300, 100) of frame RESET_FRAME
+-- STALL is gpu_video's test-only G_STALL (a job that overruns its frame); FLAT its
+-- G_FLAT (false: every memory in its block form).
 -- Frames 0 .. FRAMES-1 after reset are dumped to DUMP_PREFIX<n>.rgb12. Ends with
 -- "TB_GPU_VIDEO PASS frames=<n>".
 
@@ -30,13 +37,19 @@ entity tb_gpu_video is
     SCENARIO    : string := "normal";
     FRAMES      : positive := 2;
     SETUP_DELAY : natural := 4353;
-    G3D         : boolean := true
+    G3D         : boolean := true;
+    FLAT        : boolean := true;
+    STALL       : natural := 0;
+    VIEW_B      : string := "";
+    PULSE_ROW   : natural := 620;
+    RESET_FRAME : natural := 1
   );
 end entity;
 
 architecture sim of tb_gpu_video is
   signal clk : std_logic := '0';
   signal rst : std_logic := '1';
+  signal rrst, dut_rst : std_logic := '0';
   signal stop : boolean := false;
   signal col : unsigned(10 downto 0);
   signal row : unsigned(9 downto 0);
@@ -67,11 +80,13 @@ begin
               frame_tick => frame_tick, frame_ctr => frame_ctr);
 
   dut : entity work.gpu_video
-    generic map (G_3D => G3D, G_FLAT => true)
-    port map (clk => clk, rst => rst, col => col, row => row, active => active,
+    generic map (G_3D => G3D, G_FLAT => FLAT, G_STALL => STALL)
+    port map (clk => clk, rst => dut_rst, col => col, row => row, active => active,
               hsync_in => hs_in, vsync_in => vs_in, line_tick => line_tick,
               frame_tick => frame_tick, setup => setup, vw => view, rgb => rgb,
               hsync => hsync, vsync => vsync);
+
+  dut_rst <= rst or rrst;
 
   stim : process
     variable va : view_t;
@@ -84,18 +99,49 @@ begin
       if SCENARIO = "sequence" then
         va := read_view(VIEW_A & integer'image(k));
       else
-        assert SCENARIO = "normal" report "unknown SCENARIO " & SCENARIO severity failure;
+        assert SCENARIO = "normal" or SCENARIO = "late" or SCENARIO = "reset"
+          report "unknown SCENARIO " & SCENARIO severity failure;
         va := read_view(VIEW_A);
       end if;
       wait until rising_edge(clk) and frame_tick = '1';
-      for i in 1 to SETUP_DELAY loop
+      if SCENARIO = "late" and k >= 1 then
+        if k = 1 then
+          va := read_view(VIEW_B);
+          wait until rising_edge(clk) and row = PULSE_ROW - 1 and col = H_TOTAL - 1;
+          view <= va;
+          setup <= '1';
+          wait until rising_edge(clk);
+          setup <= '0';
+          assert row = PULSE_ROW and col = 0 report "late pulse misplaced" severity failure;
+        end if;
+      else
+        for i in 1 to SETUP_DELAY loop
+          wait until rising_edge(clk);
+        end loop;
+        view <= va;
+        setup <= '1';
         wait until rising_edge(clk);
-      end loop;
-      view <= va;
-      setup <= '1';
-      wait until rising_edge(clk);
-      setup <= '0';
+        setup <= '0';
+      end if;
     end loop;
+    wait;
+  end process;
+
+  reset_mid : process
+  begin
+    if SCENARIO /= "reset" then
+      wait;
+    end if;
+    wait until rising_edge(clk) and rst = '0';
+    for k in 0 to RESET_FRAME loop
+      wait until rising_edge(clk) and frame_tick = '1';
+    end loop;
+    wait until rising_edge(clk) and row = 300 and col = 99;
+    rrst <= '1';
+    for i in 1 to 3 loop
+      wait until rising_edge(clk);
+    end loop;
+    rrst <= '0';
     wait;
   end process;
 
