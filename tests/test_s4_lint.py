@@ -14,7 +14,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-S4_HARDWARE_PATH = ["sevenseg.py"]
+S4_HARDWARE_PATH = ["sevenseg.py", "audio.py"]
 
 
 def _lint():
