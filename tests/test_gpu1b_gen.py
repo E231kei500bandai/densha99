@@ -200,3 +200,24 @@ def test_synth_script_runs_on_stubbed_vivado_commands(tmp_path):
     lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
     assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
     assert len(lines) == len(_gen().memories()), lines
+
+
+def test_synth_script_top_checks_the_shipped_test_generics(tmp_path):
+    """In top mode the script finds gpu_core, asserts the test-only generics (the
+    lowered triangle limit, the stall) ship at their defaults, and walks the top's
+    checks (stubbed: DSP, latches, BRAM, LUTRAM, slack lines)."""
+    import shutil
+    import subprocess
+    tclsh = shutil.which("tclsh")
+    if tclsh is None:
+        pytest.skip("no tclsh")
+    stub = tmp_path / "stub.tcl"
+    stub.write_text((STUBS % ROOT).replace("set argv {mems}", "set argv {top}"))
+    env = dict(os.environ, SYNTH_GPU_OUT=str(tmp_path / "out"))
+    r = subprocess.run([tclsh, str(stub)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True, timeout=60, env=env)
+    lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
+    assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
+    ships = [l for l in lines if " ships " in l or "does not ship" in l]
+    assert len(ships) == 5 and all(l.startswith("PASS") for l in ships), ships
+    assert sum(1 for l in lines if "gpu_core" in l) == 5, lines

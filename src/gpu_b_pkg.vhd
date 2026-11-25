@@ -80,6 +80,14 @@ package gpu_pkg is
     mirror : std_logic;
     tone   : unsigned(1 downto 0);
   end record;
+  -- a list entry: the instance, protected (ground, sleepers), its triangle bound
+  type lent_t is record
+    inst  : inst_t;
+    prot  : std_logic;
+    bound : natural range 0 to 2047;
+  end record;
+  -- cycles gpu_scene's prep takes (the camera pose; during the engine's clear)
+  constant SCENE_PREP : natural := 16;
   -- a vertex-cache entry (resources.VCACHE_BITS = 150): projected and camera space
   type vtx_t is record
     sx, sy : scr_t;
@@ -113,6 +121,16 @@ package gpu_pkg is
   constant PH_DRAIN : natural := 7;
   subtype phcnt_t is natural range 0 to 2 ** 24 - 1;     -- (an unsigned array would make "&" ambiguous)
   type phcnts_t is array (0 to 7) of phcnt_t;
+  -- the engine's job: every engine.phases entry (the draw's at E_DRAW + PH_*), and
+  -- the stall a test generic adds, and the job's cycles in all
+  constant E_CLEAR : natural := 0;
+  constant E_SCENE : natural := 1;
+  constant E_DROP  : natural := 2;
+  constant E_DRAW  : natural := 3;
+  constant E_STALL : natural := 11;
+  constant E_TOTAL : natural := 12;
+  subtype ecnt_t is natural range 0 to 2 ** 24 - 1;
+  type ecnts_t is array (0 to 12) of ecnt_t;
 
   constant ACC3_ZERO : acc3_t := (others => (others => '0'));
   constant EDGE_ZERO : edge_t := (q => (others => '0'), r => (others => '0'),
@@ -131,6 +149,11 @@ package gpu_pkg is
   constant INST_ZERO : inst_t := (model => (others => '0'), tx => (others => '0'),
                                   ty => (others => '0'), tz => (others => '0'),
                                   rel => (others => '0'), mirror => '0', tone => (others => '0'));
+  constant LENT_ZERO : lent_t := (inst => (model => (others => '0'), tx => (others => '0'),
+                                           ty => (others => '0'), tz => (others => '0'),
+                                           rel => (others => '0'), mirror => '0',
+                                           tone => (others => '0')),
+                                  prot => '0', bound => 0);
   constant TRI_ZERO : tri_t := (idx => (others => '0'), tex => (others => '0'),
                                 shade => (others => '0'), flags => (others => '0'),
                                 skip => '1', clip => '0');

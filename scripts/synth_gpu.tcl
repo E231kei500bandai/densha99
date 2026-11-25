@@ -8,7 +8,7 @@
 #     vivado -mode batch -source scripts/synth_gpu.tcl
 #
 #   Optional: -tclargs mems    only the memory checks (a few minutes)
-#             -tclargs top     only the engine top (when src/ has gpu_engine)
+#             -tclargs top     only the top, gpu_core (when src/ has it)
 #   No board, no constraints file and no project are needed. Part
 #   xc7a100tcsg324-1, one 25 ns clock (40 MHz) on the port clk.
 #
@@ -18,10 +18,11 @@
 #      table in scripts/synth_gpu_expect.tcl (generated from the twin's
 #      resource table); it must have no distributed RAM, no latch and few
 #      flip-flops (a memory built in registers shows as thousands of them).
-#   2. If src/ holds the engine top (gpu_engine, from milestone M4), it is
-#      synthesised with its memories: DSP48E1 count (limit 64), latches (0),
-#      BRAM total, distributed RAM (the vertex cache, about 3,000 LUTs), and
-#      the worst setup slack at 25 ns.
+#   2. If src/ holds the drawing top (gpu_core: engine, frame sequencing and
+#      both buffers, from milestone M4), it is synthesised with its memories:
+#      DSP48E1 count (limit 64), latches (0), BRAM total, distributed RAM (the
+#      vertex cache and flags, the about 3,000 LUTs), and the worst setup slack
+#      at 25 ns; the test-only generics are checked to ship at their defaults.
 #
 # WHAT TO SEND BACK
 #   The console block between "==== SYNTH_GPU SUMMARY" and "==== END" (every
@@ -90,14 +91,36 @@ proc check_memory {name halves} {
 }
 
 # ------------------------------------------------------------------ engine
+# the test-only generics must ship at their defaults (ruling R59)
+proc check_shipped_generics {} {
+    global root
+    foreach {file pat} {
+        gpu_i_engine.vhd {G_LIMIT : natural := G_MAX_SETUP_TRIS}
+        gpu_i_engine.vhd {G_STALL : natural := 0 }
+        gpu_j_core.vhd   {G_LIMIT : natural := G_MAX_SETUP_TRIS}
+        gpu_j_core.vhd   {G_STALL : natural := 0 }
+        gpu_g_scene.vhd  {G_LIMIT : natural := G_MAX_SETUP_TRIS}
+    } {
+        set fh [open [file join $root src $file] r]
+        set text [read $fh]
+        close $fh
+        if {[string first $pat $text] >= 0} {
+            note PASS "$file ships $pat"
+        } else {
+            note CHECK "$file does not ship $pat"
+        }
+    }
+}
+
 proc check_top {} {
     global part out
+    set top gpu_core
     load_sources
-    synth_design -top gpu_engine -part $part -mode out_of_context
+    synth_design -top $top -part $part -mode out_of_context
     constrain
-    report_utilization -hierarchical -file [file join $out gpu_engine.util_hier.rpt]
-    report_utilization -file [file join $out gpu_engine.util.rpt]
-    report_timing_summary -max_paths 20 -file [file join $out gpu_engine.timing.rpt]
+    report_utilization -hierarchical -file [file join $out $top.util_hier.rpt]
+    report_utilization -file [file join $out $top.util.rpt]
+    report_timing_summary -max_paths 20 -file [file join $out $top.timing.rpt]
     set dsp [count_ref DSP48E1]
     set r36 [count_ref RAMB36E1]
     set r18 [count_ref RAMB18E1]
@@ -105,12 +128,12 @@ proc check_top {} {
     set lutram [expr {[count_ref RAM*X*] + [count_ref RAM*M]}]
     # UNSURE: get_timing_paths returns the worst path; its SLACK property is ns
     set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
-    note [expr {$dsp <= 64 ? "PASS" : "CHECK"}] "gpu_engine DSP48E1 $dsp (limit 64)"
-    note [expr {$latches == 0 ? "PASS" : "CHECK"}] "gpu_engine latches $latches"
+    note [expr {$dsp <= 64 ? "PASS" : "CHECK"}] "$top DSP48E1 $dsp (limit 64)"
+    note [expr {$latches == 0 ? "PASS" : "CHECK"}] "$top latches $latches"
     note [expr {2 * $r36 + $r18 <= 2 * 120 ? "PASS" : "CHECK"}] \
-        "gpu_engine RAMB36 $r36 RAMB18 $r18 (buffers 90 + ROMs 30 = 120 RAMB36)"
-    note PASS "gpu_engine LUTRAM primitives $lutram (vertex cache, about 3,000 LUTs)"
-    note [expr {$wns >= 0 ? "PASS" : "CHECK"}] "gpu_engine worst setup slack $wns ns at 25 ns  gpu_engine.timing.rpt"
+        "$top RAMB36 $r36 RAMB18 $r18 (buffers 90 + ROMs 30 = 120 RAMB36)"
+    note PASS "$top LUTRAM primitives $lutram (vertex cache and flags)"
+    note [expr {$wns >= 0 ? "PASS" : "CHECK"}] "$top worst setup slack $wns ns at 25 ns  $top.timing.rpt"
     close_design
 }
 
@@ -123,13 +146,14 @@ if {$mode eq "all" || $mode eq "mems"} {
     }
 }
 if {$mode eq "all" || $mode eq "top"} {
-    if {[llength [glob -nocomplain [file join $root src gpu_*engine*.vhd]]] > 0} {
+    if {[llength [glob -nocomplain [file join $root src gpu_*core*.vhd]]] > 0} {
+        check_shipped_generics
         if {[catch {check_top} err]} {
-            note CHECK "gpu_engine failed: $err"
+            note CHECK "gpu_core failed: $err"
             catch {close_design}
         }
     } else {
-        note PASS "gpu_engine not in src/ yet (milestone M4): top not synthesised"
+        note PASS "gpu_core not in src/ yet (milestone M4): top not synthesised"
     }
 }
 

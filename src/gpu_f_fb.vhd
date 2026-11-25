@@ -64,6 +64,7 @@ architecture rtl of gpu_fb is
   signal w_addr_c : faddr_t;
   signal w_col_c, w_dep_c : std_logic_vector(11 downto 0);
   signal w_en_c : std_logic;
+  signal fr_w : std_logic;
 begin
   assert G_BUF_PIXELS <= 2 ** 17 report "gpu_fb: address width" severity failure;
 
@@ -101,9 +102,11 @@ begin
   end process;
 
   -- a write goes to the back buffer and the depth buffer in the cycle it is given
-  -- (the memories commit it at that cycle's edge)
-  we0 <= w_en_c when fr = '1' else '0';      -- buffer 0 is back when front = 1
-  we1 <= w_en_c when fr = '0' else '0';
+  -- (the memories commit it at that cycle's edge); in a swap's cycle, to the buffer
+  -- that is back after it (a job's clear starts in the swap's cycle)
+  fr_w <= fr xor swap;
+  we0 <= w_en_c when fr_w = '1' else '0';    -- buffer 0 is back when front = 1
+  we1 <= w_en_c when fr_w = '0' else '0';
   sre0 <= sr_en when fr = '0' else '0';
   sre1 <= sr_en when fr = '1' else '0';
 
