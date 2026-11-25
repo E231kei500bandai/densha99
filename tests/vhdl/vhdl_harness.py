@@ -73,10 +73,17 @@ def assert_same(want, got, what):
 
 
 def run(name, view_a, view_b=None, scenario="normal", frames=1, edit_pkg=None, **generics):
-    """Run one tb_render_frame scenario. Returns (frames, stats, seconds)."""
+    """Run one tb_render_frame scenario. Returns (frames, stats, seconds).
+    A list for view_a runs the "sequence" scenario: frame k from view_a[k]."""
     d = nvc_util.build_dir(name)
     pkg = write_const_pkg(d, edit_pkg)
-    va = write_view(view_a, os.path.join(d, "view_a.txt"))
+    if isinstance(view_a, (list, tuple)):
+        scenario, frames = "sequence", len(view_a)
+        for k, v in enumerate(view_a):
+            write_view(v, os.path.join(d, "view_s{}".format(k)))
+        va = os.path.join(d, "view_s")
+    else:
+        va = write_view(view_a, os.path.join(d, "view_a.txt"))
     g = dict(VIEW_A=va, DUMP_PREFIX=os.path.join(d, "frame"), SCENARIO=scenario, FRAMES=frames)
     if view_b is not None:
         g["VIEW_B"] = write_view(view_b, os.path.join(d, "view_b.txt"))
@@ -88,7 +95,9 @@ def run(name, view_a, view_b=None, scenario="normal", frames=1, edit_pkg=None, *
     out, secs, _ = nvc_util.simulate(sources(pkg), "tb_render_frame", name, generics=g)
     m = re.search(r"TB_RENDER PASS fs_max=(\d+) ls_max=(\d+)", out)
     assert m, out[-2000:]
-    stats = {"fs_max": int(m.group(1)), "ls_max": int(m.group(2))}
+    stats = {"fs_max": int(m.group(1)), "ls_max": int(m.group(2)),
+             "fs": [int(x) for x in re.findall(r"TB_FS (\d+)", out)],
+             "ls": [int(x) for x in re.findall(r"TB_LS (\d+)", out)]}
     got = [read_dump(os.path.join(d, "frame{}.rgb12".format(i))) for i in range(frames)]
     return got, stats, secs
 

@@ -15,6 +15,8 @@
 --   restart  setup(A), then setup(B) RESTART_GAP cycles later
 --   defer    setup(A) as normal; at row 300 of frame 0 a one-cycle setup(B)
 --            with the view input put back to A at once
+--   sequence frame k is drawn from view file VIEW_A & k (k = 0 .. FRAMES-1),
+--            each set up SETUP_DELAY cycles after the frame_tick before it
 -- Frames 0 .. FRAMES-1 after reset are dumped to DUMP_PREFIX<n>.rgb12.
 -- Budgets (external names into the DUT): frame setup <= FRAME_SETUP_BUDGET and
 -- idle by the line_tick of row V_TOTAL-1; line setup <= LINE_SETUP_BUDGET.
@@ -90,6 +92,21 @@ begin
       setup <= '0';
     end procedure;
   begin
+    if SCENARIO = "sequence" then
+      for i in 1 to 4 loop
+        wait until rising_edge(clk);
+      end loop;
+      rst <= '0';
+      for k in 0 to FRAMES - 1 loop
+        va := read_view(VIEW_A & integer'image(k));
+        wait until rising_edge(clk) and frame_tick = '1';
+        for i in 1 to SETUP_DELAY loop
+          wait until rising_edge(clk);
+        end loop;
+        pulse(va);
+      end loop;
+      wait;
+    end if;
     va := read_view(VIEW_A);
     if VIEW_B'length > 0 then
       vb := read_view(VIEW_B);
@@ -193,7 +210,7 @@ begin
     alias fs_cycles is << signal .tb_render_frame.dut.fs_cycles : unsigned(15 downto 0) >>;
     alias ls_done   is << signal .tb_render_frame.dut.ls_done   : std_logic >>;
     alias ls_cycles is << signal .tb_render_frame.dut.ls_cycles : unsigned(8 downto 0) >>;
-    variable fs_max, ls_max, fs_runs, ls_runs : natural := 0;
+    variable fs_max, ls_max, fs_runs, ls_runs, ls_frame : natural := 0;
   begin
     wait until rising_edge(clk) and rst = '0';
     while not stop loop
@@ -201,6 +218,7 @@ begin
       exit when stop;
       if fs_done = '1' then
         fs_runs := fs_runs + 1;
+        report "TB_FS " & integer'image(to_integer(fs_cycles));
         if to_integer(fs_cycles) > fs_max then fs_max := to_integer(fs_cycles); end if;
         assert to_integer(fs_cycles) <= FRAME_SETUP_BUDGET
           report "frame setup took " & integer'image(to_integer(fs_cycles)) severity failure;
@@ -208,13 +226,21 @@ begin
       if ls_done = '1' then
         ls_runs := ls_runs + 1;
         if to_integer(ls_cycles) > ls_max then ls_max := to_integer(ls_cycles); end if;
+        if to_integer(ls_cycles) > ls_frame then ls_frame := to_integer(ls_cycles); end if;
         assert to_integer(ls_cycles) <= LINE_SETUP_BUDGET
           report "line setup took " & integer'image(to_integer(ls_cycles)) severity failure;
+      end if;
+      if frame_tick = '1' and ls_frame > 0 then
+        report "TB_LS " & integer'image(ls_frame);      -- worst line setup of the frame just drawn
+        ls_frame := 0;
       end if;
       if line_tick = '1' and row = V_TOTAL - 1 then
         assert fs_busy = '0' report "frame setup still busy at row V_TOTAL-1" severity failure;
       end if;
     end loop;
+    if ls_frame > 0 then
+      report "TB_LS " & integer'image(ls_frame);
+    end if;
     assert fs_runs >= 1 and ls_runs >= V_ACTIVE report "setup phases did not run" severity failure;
     report "TB_RENDER PASS fs_max=" & integer'image(fs_max) & " ls_max=" & integer'image(ls_max)
            & " fs_runs=" & integer'image(fs_runs) & " ls_runs=" & integer'image(ls_runs);
