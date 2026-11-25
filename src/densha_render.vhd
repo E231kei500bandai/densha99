@@ -5,10 +5,15 @@
 -- starting point. A port of the flat Stage 0 picture, tools/densha/render.py at
 -- tag densha99-stage0, bit for bit.
 --
--- Control (ruling R33): the view is latched on every setup pulse; a pulse
--- outside vertical blanking is held and acted on at row V_ACTIVE; a pulse while
--- frame setup is busy restarts it from the newer view; reset requests a frame
--- setup of VIEW_ZERO. fs_cycles counts the cycles from the accepted setup to the
+-- Control (ruling R33, review s1-m6): the view is latched on every setup pulse.
+-- Frame setup starts only inside the start window: vertical blanking with at
+-- least FRAME_SETUP_BUDGET cycles left before the line_tick of row V_TOTAL-1
+-- (row*H_TOTAL + col <= (V_TOTAL-1)*H_TOTAL + H_ACTIVE - FRAME_SETUP_BUDGET:
+-- row 611, col 800 at 800x600). A pulse outside the window is held and acted on
+-- at row V_ACTIVE of the next blanking. A pulse while frame setup is busy
+-- restarts it from the newer view; reset requests a frame setup of VIEW_ZERO.
+-- Every register width is derived from the generated constants it holds, and
+-- elaboration-time checks (CHK) stop on a constant that outgrows one. fs_cycles counts the cycles from the accepted setup to the
 -- last frame-register write. Line setup starts on line_tick when the next row is
 -- visible and writes the NEXT bank of line registers; one commit at
 -- col = H_TOTAL-1 copies it to the CURRENT bank, which the pixel path reads.
@@ -69,11 +74,158 @@ architecture rtl of densha_render is
   constant REM0     : natural := 2 ** (CAM_LOG2_FH + RQ_FRAC - RQ_BITS);  -- divider start
   constant GCB      : natural := GLYPH_CODE_BITS;
 
+  -- width helpers: every register width below is derived from the generated
+  -- constants it must hold, so a changed constant changes the width or fails
+  -- an elaboration assert, never a silent truncation
+  function ubits(x : natural) return positive is       -- bits for 0 .. x
+    variable n : positive := 1;
+  begin
+    while n < 31 and 2 ** n <= x loop
+      n := n + 1;
+    end loop;
+    return n;
+  end function;
+
+  function sbits(x : natural) return positive is       -- signed bits for -x .. x
+  begin
+    return ubits(x) + 1;
+  end function;
+
+  function amax(a : int_array) return integer is
+    variable m : integer := a(a'low);
+  begin
+    for i in a'range loop
+      if a(i) > m then m := a(i); end if;
+    end loop;
+    return m;
+  end function;
+
+  function amin(a : int_array) return integer is
+    variable m : integer := a(a'low);
+  begin
+    for i in a'range loop
+      if a(i) < m then m := a(i); end if;
+    end loop;
+    return m;
+  end function;
+
+  function imax(a, b : integer) return integer is
+  begin
+    if a > b then return a; end if;
+    return b;
+  end function;
+
+  function iabs(a : integer) return natural is
+  begin
+    if a < 0 then return -a; end if;
+    return a;
+  end function;
+
   subtype col_t   is unsigned(COL_BITS - 1 downto 0);       -- 0..2047, saturating
   subtype rowx_t  is signed(ROW_BITS - 1 downto 0);         -- object extents, may be < 0
   subtype depth_t is signed(DEPTH_BITS - 1 downto 0);       -- +-16.7 km from the camera
-  subtype c12_t   is unsigned(11 downto 0);
+  subtype c12_t   is unsigned(rgb'range);                  -- one 12-bit colour
   subtype code_t  is unsigned(GCB - 1 downto 0);
+
+  constant ROWU_W : positive := row'length;                          -- screen rows, 10
+  constant POS_W  : positive := VIEW_ZERO.pos_mm'length;              -- 24
+  constant WIPE_W : positive := VIEW_ZERO.wipe'length;                -- 10
+  constant HALF_W : positive := WIPE_W - 1;                           -- wipe / 2
+  -- shutter rows: WIPE_CENTRE +- (wipe / 2 + WIPE_EDGE_ROWS), compared with 0..V_ACTIVE-1
+  constant SH_W   : positive := sbits(imax(WIPE_CENTRE + 2 ** HALF_W + WIPE_EDGE_ROWS, V_ACTIVE));
+  constant DY_W   : positive := sbits(SHAKE_DY);                      -- f_dy: -SHAKE_DY .. SHAKE_DY
+  constant HUP_W  : positive := ubits(HORIZON_Y - VIEW_TOP);          -- sky rows above the horizon
+  constant R_W    : positive := ubits(VIEW_BOT - HORIZON_Y);          -- ground rows below it
+  constant YS_W   : positive := sbits(2 ** ROWU_W - 1 + SHAKE_DY);    -- a row moved by the shake
+  -- an object's foot row: HORIZON_Y + (r_q >> RQ_FRAC)
+  constant FOOT_W : positive := ubits(HORIZON_Y + 2 ** (RQ_BITS - RQ_FRAC) - 1);
+  -- the gantry walk: first depth <= z_min - 1 + pitch, then NSLOT more pitches
+  constant GZ_W   : positive := ubits(CAM_Z_MIN - 1 + (NSLOT + 1) * 2 ** GANTRY_PITCH_LOG2);
+  -- line-setup laterals: half widths x r, and the chevron seed -CX x zt
+  constant LM_K   : int_array(0 to 6) := (
+    RAIL_HALF_GAUGE - RAIL_HEAD_HALF, RAIL_HALF_GAUGE + RAIL_HEAD_HALF, TIE_HALF_LEN,
+    BALLAST_HALF, PLATFORM_EDGE, PLATFORM_EDGE + PLATFORM_YELLOW, PLATFORM_BACK);
+  constant LM_A_W : positive := sbits(imax(2 ** R_W - 1, 2 ** (ZLUT_BITS - 1) - 1));
+  constant LM_B_W : positive := sbits(imax(amax(LM_K), CX));
+  constant LM_P_W : positive := LM_A_W + LM_B_W;
+  constant HILL_W : positive := HILL_BITS;
+  constant ATT_W  : positive := TXT_ATTR_BITS;
+  constant VF_W   : positive := VIEW_FIELD_BITS;
+  constant FL_W   : positive := TXT_SHADOW_BIT + 1;                   -- FIELD entry flags word
+  constant BCD_W  : positive := 4;                                    -- one BCD digit (definition)
+  function fit_count(total, w : positive) return natural is          -- floor(total / w)
+    variable n, t : natural := 0;
+  begin
+    while t + w <= total loop
+      t := t + w;
+      n := n + 1;
+    end loop;
+    return n;
+  end function;
+  constant BCD_N  : positive := fit_count(VF_W, BCD_W);               -- digits in a view field, 6
+  -- frame-setup multiplicands: r_q x one of these per object edge or height.
+  -- Index: 0 platform edge; 1..6 sign; 7..11 gantry (see ob_const)
+  constant OB_MULT : int_array(0 to 11) := (
+    PLATFORM_EDGE,
+    SIGN_LAT + SIGN_POST_HALF_W, 2 * SIGN_POST_HALF_W, SIGN_LAT + SIGN_BOARD_HALF_W,
+    2 * SIGN_BOARD_HALF_W, CAM_H - SIGN_BOARD_TOP, CAM_H - SIGN_BOARD_BOT,
+    GANTRY_LAT + GANTRY_HALF_W, 2 * GANTRY_HALF_W, CAM_H - GANTRY_H, CAM_H - BEAM_TOP,
+    CAM_H - BEAM_BOT);
+  constant FM_A_W : positive := sbits(imax(iabs(amax(OB_MULT)), iabs(amin(OB_MULT))));
+  constant FM_B_W : positive := RQ_BITS + 1;                          -- r_q as a signed operand
+  constant FM_P_W : positive := FM_A_W + FM_B_W;
+
+  -- worst-case frame setup, state by state (see frame_setup): accept, platform
+  -- walk, its clip, two edge divides with one multiply each, sign walk, the sign
+  -- (6 multiplies), gantry init, NSLOT gantries (5 multiplies), the final slot
+  -- check, MISC, FIN. Each multiply is 3 cycles; each divide RQ_BITS.
+  constant FS_WORST : positive :=
+    1 + ROUTE_END'length + 1 + 2 * (RQ_BITS + 3 * 1 + 1) + WHISTLE'length
+    + (RQ_BITS + 3 * 6 + 1) + 1 + NSLOT * (1 + RQ_BITS + 3 * 5 + 1) + 1 + 1 + 1;
+
+  -- The last frame position (row, col) at which a setup may start: frame setup
+  -- must be idle by the line_tick of row V_TOTAL-1 (col H_ACTIVE), when line
+  -- setup for row 0 begins, and is allowed FRAME_SETUP_BUDGET cycles (§2, §6).
+  -- So a setup starts only at row*H_TOTAL + col <= (V_TOTAL-1)*H_TOTAL + H_ACTIVE
+  -- - FRAME_SETUP_BUDGET. Computed by subtraction: no divider, not even here.
+  type pos2_t is array (0 to 1) of natural;
+  function last_accept return pos2_t is
+    variable cyc : integer := (V_TOTAL - 1) * H_TOTAL + H_ACTIVE - FRAME_SETUP_BUDGET;
+    variable r   : natural := 0;
+  begin
+    while cyc >= H_TOTAL loop
+      cyc := cyc - H_TOTAL;
+      r := r + 1;
+    end loop;
+    return (r, cyc);
+  end function;
+  constant LAST_ACC  : pos2_t := last_accept;
+  constant ACC_ROW   : natural := LAST_ACC(0);      -- 611 at 800x600
+  constant ACC_COL   : natural := LAST_ACC(1);      -- 800
+
+  -- elaboration-time checks: a constant that outgrows a width stops nvc and
+  -- Vivado here, not with a run-time truncation warning
+  function check(c : boolean; msg : string) return boolean is
+  begin
+    assert c report "densha_render: " & msg severity failure;
+    return c;
+  end function;
+  constant CHK : boolean :=
+    check(ACC_ROW >= V_ACTIVE, "FRAME_SETUP_BUDGET leaves no vblank to start a frame setup") and
+    check(FS_WORST <= FRAME_SETUP_BUDGET, "frame setup worst case exceeds FRAME_SETUP_BUDGET") and
+    check(ZLUT'high >= VIEW_BOT - HORIZON_Y, "ZLUT shorter than the ground rows") and
+    check(FOOT_W < ROW_BITS, "object foot rows do not fit ROW_BITS") and
+    check(GZ_W <= DEPTH_BITS, "gantry depth walk does not fit DEPTH_BITS") and
+    check(CAM_Z_FAR < 2 ** Z_BITS, "CAM_Z_FAR does not fit Z_BITS") and
+    check(amax(HILL) < 2 ** HILL_W, "HILL does not fit HILL_BITS") and
+    check(amax(ROUTE_END) < 2 ** POS_W and amax(ROUTE_START) < 2 ** POS_W
+          and amax(ROUTE_STOP_LINE) < 2 ** POS_W and amax(WHISTLE) < 2 ** POS_W,
+          "a route position does not fit pos_mm") and
+    check(amax(TXT_B) < 2 ** VF_W and amax(TXT_D) < 2 ** VF_W, "text program B/D wider than a field") and
+    check(amax(TXT_F) < 2 ** FL_W, "text program flags wider than TXT_SHADOW_BIT") and
+    check(HUD_PALETTE'length = 2 ** ATT_W, "HUD_PALETTE is not 2^TXT_ATTR_BITS entries") and
+    check(TXT_ATTR_BITS * TXT_SEL_MAX <= VF_W and GCB * TXT_SEL_MAX <= VF_W, "packed selectors too wide") and
+    check(STOP_SIGHT_Z < 2 ** (DEPTH_BITS - 1), "STOP_SIGHT_Z does not fit DEPTH_BITS");
 
   function bool_sl(b : boolean) return std_logic is
   begin
@@ -90,7 +242,7 @@ architecture rtl of densha_render is
 
   function c12(x : integer) return c12_t is
   begin
-    return to_unsigned(x, 12);
+    return to_unsigned(x, c12_t'length);
   end function;
 
   function code(x : integer) return code_t is
@@ -123,7 +275,7 @@ architecture rtl of densha_render is
   signal fs_done   : std_logic := '0';
   signal fs_cycles : unsigned(15 downto 0) := (others => '0');    -- saturates at 65535
   signal fs_i      : natural range 0 to 7 := 0;                   -- route / whistle / slot index
-  signal fs_gz     : unsigned(25 downto 0) := (others => '0');    -- gantry depth walk
+  signal fs_gz     : unsigned(GZ_W - 1 downto 0) := (others => '0');  -- gantry depth walk
 
   -- the object engine: one bit-serial divide, then up to 6 multiplies by r_q
   signal ob_job : fs_job_t := J_XA;
@@ -133,20 +285,20 @@ architecture rtl of densha_render is
   signal ob_it  : natural range 0 to RQ_BITS := 0;
   signal ob_k   : natural range 0 to 7 := 0;                      -- multiply index
   signal ob_ph  : natural range 0 to 3 := 0;                      -- multiply phase
-  type raw_t is array (0 to 5) of signed(30 downto 0);
+  type raw_t is array (0 to 5) of signed(FM_P_W - 1 downto 0);
   signal ob_raw : raw_t := (others => (others => '0'));
   -- frame-setup multiplier (DSP48E1): constant x r_q, operands and product registered
-  signal fm_a : signed(15 downto 0) := (others => '0');
-  signal fm_b : signed(14 downto 0) := (others => '0');
-  signal fm_p : signed(30 downto 0) := (others => '0');
+  signal fm_a : signed(FM_A_W - 1 downto 0) := (others => '0');
+  signal fm_b : signed(FM_B_W - 1 downto 0) := (others => '0');
+  signal fm_p : signed(FM_P_W - 1 downto 0) := (others => '0');
 
   -- frame registers ------------------------------------------------------
   type gslot_t is record
     valid     : std_logic;
     inner     : col_t;
     outer     : col_t;
-    foot      : unsigned(9 downto 0);
-    foot_r    : unsigned(9 downto 0);
+    foot      : unsigned(FOOT_W - 1 downto 0);
+    foot_r    : unsigned(FOOT_W - 1 downto 0);
     top       : rowx_t;
     btop      : rowx_t;
     bbot      : rowx_t;
@@ -159,7 +311,7 @@ architecture rtl of densha_render is
   type sign_t is record
     valid : std_logic;
     inner, outer, b_in, b_out : col_t;
-    foot  : unsigned(9 downto 0);
+    foot  : unsigned(FOOT_W - 1 downto 0);
     btop, bbot : rowx_t;
   end record;
   constant SIGN_NONE : sign_t := ('0', (others => '0'), (others => '0'), (others => '0'),
@@ -174,9 +326,9 @@ architecture rtl of densha_render is
   signal f_xa, f_xb : col_t := (others => '0');
   signal f_aim_on  : std_logic := '0';
   signal f_aim     : depth_t := (others => '0');
-  signal f_dy      : signed(3 downto 0) := (others => '0');  -- -SHAKE_DY, 0, +SHAKE_DY
+  signal f_dy      : signed(DY_W - 1 downto 0) := (others => '0');  -- -SHAKE_DY, 0, +SHAKE_DY
   signal f_flash   : std_logic := '0';
-  signal f_lo, f_hi : signed(10 downto 0) := (others => '0'); -- shutter opening rows
+  signal f_lo, f_hi : signed(SH_W - 1 downto 0) := (others => '0'); -- shutter opening rows
   signal f_shutter : std_logic := '0';
   signal f_sight   : std_logic := '0';
   signal f_calib   : std_logic := '1';
@@ -186,7 +338,7 @@ architecture rtl of densha_render is
 
   -- ------------------------------------------------------------- line setup
   signal ls_start  : std_logic;                        -- this cycle: prepare row ls_ny
-  signal ls_ny     : unsigned(9 downto 0);
+  signal ls_ny     : unsigned(ROWU_W - 1 downto 0);
   signal ls_busy   : std_logic := '0';
   signal ls_done   : std_logic := '0';
   signal ls_ready  : std_logic := '0';
@@ -196,42 +348,55 @@ architecture rtl of densha_render is
   -- scene line setup
   signal sc_t   : natural range 0 to 15 := 0;
   signal sc_run : std_logic := '0';
-  signal sc_ys  : unsigned(9 downto 0) := (others => '0');
-  signal sc_r   : unsigned(8 downto 0) := (others => '0');      -- ys - HORIZON_Y, ground rows
+  signal sc_ys  : unsigned(ROWU_W - 1 downto 0) := (others => '0');
+  signal sc_r   : unsigned(R_W - 1 downto 0) := (others => '0');  -- ys - HORIZON_Y, ground rows
   signal sc_gnd : std_logic := '0';                    -- ys > HORIZON_Y
   signal sc_z   : unsigned(ZLUT_BITS - 1 downto 0) := (others => '0');
   signal sc_zt  : unsigned(ZLUT_BITS - 2 downto 0) := (others => '0');
   signal sc_dz  : unsigned(DEPTH_BITS - 1 downto 0) := (others => '0');
-  type lraw_t is array (0 to 6) of signed(34 downto 0);
+  type lraw_t is array (0 to 6) of signed(LM_P_W - 1 downto 0);
   signal sc_raw : lraw_t := (others => (others => '0'));
   -- line-setup multiplier (DSP48E1): operands and product registered
-  signal lm_a : signed(20 downto 0) := (others => '0');
-  signal lm_b : signed(13 downto 0) := (others => '0');
-  signal lm_p : signed(34 downto 0) := (others => '0');
+  signal lm_a : signed(LM_A_W - 1 downto 0) := (others => '0');
+  signal lm_b : signed(LM_B_W - 1 downto 0) := (others => '0');
+  signal lm_p : signed(LM_P_W - 1 downto 0) := (others => '0');
 
   -- hud line setup
+  -- each text-program column gets the range its generated ROM actually holds
+  subtype txt_kind_t is integer range amin(TXT_KIND) to amax(TXT_KIND);
+  subtype txt_a_t is integer range amin(TXT_A) to amax(TXT_A);
+  subtype txt_b_t is integer range amin(TXT_B) to amax(TXT_B);
+  subtype txt_c_t is integer range amin(TXT_C) to amax(TXT_C);
+  subtype txt_d_t is integer range amin(TXT_D) to amax(TXT_D);
+  subtype txt_e_t is integer range amin(TXT_E) to amax(TXT_E);
+  subtype txt_f_t is integer range amin(TXT_F) to amax(TXT_F);
   type op_t is record
-    kind : natural range 0 to 7;
-    a, b, c, d, e, f : integer;
+    kind : txt_kind_t;
+    a    : txt_a_t;
+    b    : txt_b_t;
+    c    : txt_c_t;
+    d    : txt_d_t;
+    e    : txt_e_t;
+    f    : txt_f_t;
   end record;
   signal hd_t    : natural range 0 to 3 := 0;
   signal hd_run  : std_logic := '0';
-  signal hd_y    : unsigned(9 downto 0) := (others => '0');
+  signal hd_y    : unsigned(ROWU_W - 1 downto 0) := (others => '0');
   signal hd_ptr  : natural range 0 to 1023 := 0;
   signal hd_left : natural range 0 to 255 := 0;         -- program entries still to fetch
-  signal hd_op   : op_t := (0, 0, 0, 0, 0, 0, 0);
+  signal hd_op   : op_t := (TXT_KIND(0), TXT_A(0), TXT_B(0), TXT_C(0), TXT_D(0), TXT_E(0), TXT_F(0));
   signal hd_opv  : std_logic := '0';                    -- hd_op holds an entry to execute
   signal hd_fcol : natural range 0 to 63 := 0;          -- field start cell
   signal hd_fi   : natural range 0 to 63 := 0;          -- cell index within the field
   signal hd_fon  : std_logic := '0';                    -- field enabled
-  signal hd_fatt : unsigned(3 downto 0) := (others => '0');
+  signal hd_fatt : unsigned(ATT_W - 1 downto 0) := (others => '0');
   signal hd_fshd : std_logic := '0';
 
   -- line registers: one record per layer, two banks -------------------------
   type flags_t is array (0 to NSLOT - 1) of std_logic;
   type scene_lr_t is record
     sky     : std_logic;                   -- this row is above the horizon
-    hup     : unsigned(7 downto 0);        -- HORIZON_Y - ys, sky rows
+    hup     : unsigned(HUP_W - 1 downto 0);  -- HORIZON_Y - ys, sky rows
     sky_col : c12_t;
     post_l, post_r, beam : flags_t;
     s_post, s_board : std_logic;
@@ -257,7 +422,7 @@ architecture rtl of densha_render is
   constant SHUT_EDGE   : natural := 1;
   constant SHUT_CLOSED : natural := 2;
   type codes_t  is array (0 to CELLS - 1) of code_t;
-  type attrs_t  is array (0 to CELLS - 1) of unsigned(3 downto 0);
+  type attrs_t  is array (0 to CELLS - 1) of unsigned(ATT_W - 1 downto 0);
   type shadow_t is array (0 to CELLS - 1) of std_logic;
   type hud_lr_t is record
     band        : natural range 0 to 3;
@@ -284,11 +449,11 @@ architecture rtl of densha_render is
   -- S1
   signal s1_k     : col_t := (others => '0');
   signal s1_left  : std_logic := '0';
-  signal s1_hill  : unsigned(7 downto 0) := (others => '0');
+  signal s1_hill  : unsigned(HILL_W - 1 downto 0) := (others => '0');
   signal s1_strip : std_logic := '0';
   signal s1_bcol  : std_logic := '0';              -- calibration border column
   signal s1_code  : code_t := (others => '0');
-  signal s1_attr  : unsigned(3 downto 0) := (others => '0');
+  signal s1_attr  : unsigned(ATT_W - 1 downto 0) := (others => '0');
   signal s1_shd   : std_logic := '0';
   signal s1_gcol  : unsigned(2 downto 0) := (others => '0');
   -- S2
@@ -307,7 +472,7 @@ architecture rtl of densha_render is
   -- value of a text-program field id: a view_t field or a frame-setup derived value
   function field_val(v : view_t; id : integer; thr, brk, all_ok : std_logic)
     return unsigned is
-    variable r : unsigned(23 downto 0) := (others => '0');
+    variable r : unsigned(VF_W - 1 downto 0) := (others => '0');
   begin
     if id = FLD_THR_OK then
       r(0) := thr;
@@ -321,29 +486,13 @@ architecture rtl of densha_render is
     return r;
   end function;
 
-  -- r_q multiplicand k of an object job (constants only)
+  -- r_q multiplicand k of an object job: an index into OB_MULT (LUT ROM)
   function ob_const(j : fs_job_t; k : natural) return integer is
   begin
     case j is
-      when J_XA | J_XB =>
-        return PLATFORM_EDGE;
-      when J_SIGN =>
-        case k is
-          when 0 => return SIGN_LAT + SIGN_POST_HALF_W;
-          when 1 => return 2 * SIGN_POST_HALF_W;
-          when 2 => return SIGN_LAT + SIGN_BOARD_HALF_W;
-          when 3 => return 2 * SIGN_BOARD_HALF_W;
-          when 4 => return CAM_H - SIGN_BOARD_TOP;
-          when others => return CAM_H - SIGN_BOARD_BOT;
-        end case;
-      when J_GANTRY =>
-        case k is
-          when 0 => return GANTRY_LAT + GANTRY_HALF_W;
-          when 1 => return 2 * GANTRY_HALF_W;
-          when 2 => return CAM_H - GANTRY_H;
-          when 3 => return CAM_H - BEAM_TOP;
-          when others => return CAM_H - BEAM_BOT;
-        end case;
+      when J_XA | J_XB => return OB_MULT(0);
+      when J_SIGN      => return OB_MULT(1 + k);
+      when J_GANTRY    => return OB_MULT(7 + k);
     end case;
   end function;
 
@@ -387,7 +536,7 @@ architecture rtl of densha_render is
 
   function foot_row(q : unsigned; sh : natural) return unsigned is
   begin
-    return to_unsigned(HORIZON_Y, 10) + resize(shift_right(q, sh), 10);
+    return to_unsigned(HORIZON_Y, FOOT_W) + resize(shift_right(q, sh), FOOT_W);
   end function;
 
 begin
@@ -396,14 +545,14 @@ begin
 
   -- =================================================== setup and frame setup
   frame_setup : process (clk)
-    variable vblank : boolean;
+    variable window : boolean;
     variable src    : view_t;
-    variable pos    : unsigned(23 downto 0);
+    variable pos    : unsigned(POS_W - 1 downto 0);
     variable zs     : depth_t;
     variable inner, outer, b_in, b_out : col_t;
-    variable half   : unsigned(8 downto 0);
-    variable near   : unsigned(24 downto 0);
-    variable zg     : signed(26 downto 0);
+    variable half   : unsigned(HALF_W - 1 downto 0);
+    variable near   : unsigned(POS_W downto 0);
+    variable zg     : signed(DEPTH_BITS downto 0);
     variable g      : gslot_t;
     variable diff   : unsigned(DIV_REM_BITS - 1 downto 0);
 
@@ -426,7 +575,8 @@ begin
         fs_busy   <= '0';
         fs_cycles <= (others => '0');
       else
-        vblank := row >= V_ACTIVE;
+        -- the start window: vblank with at least FRAME_SETUP_BUDGET cycles left
+        window := row >= V_ACTIVE and (row < ACC_ROW or (row = ACC_ROW and col <= ACC_COL));
         if setup = '1' then
           view_pend <= vw;
           src := vw;
@@ -435,7 +585,7 @@ begin
         end if;
         pos := view_cur.pos_mm;
 
-        if (setup = '1' or setup_req = '1') and vblank then
+        if (setup = '1' or setup_req = '1') and window then
           view_cur  <= src;
           setup_req <= '0';
           fs_state  <= FS_PF_WALK;
@@ -451,7 +601,7 @@ begin
           f_wall <= '0';
         else
           if setup = '1' then
-            setup_req <= '1';                      -- outside vblank: hold it
+            setup_req <= '1';                      -- outside the window: hold it
           end if;
           if fs_busy = '1' and fs_cycles /= 2 ** fs_cycles'length - 1 then
             fs_cycles <= fs_cycles + 1;
@@ -463,7 +613,7 @@ begin
 
             -- the platform drawn: the first in ROUTE whose far end is ahead
             when FS_PF_WALK =>
-              if to_unsigned(ROUTE_END(fs_i), 25) > resize(pos, 25) then
+              if to_unsigned(ROUTE_END(fs_i), POS_W + 1) > resize(pos, POS_W + 1) then
                 f_pf <= '1';
                 f_pf_stp <= bool_sl(ROUTE_STOPPING(fs_i) /= 0);
                 f_z_a <= to_signed(ROUTE_START(fs_i), DEPTH_BITS) - signed(resize(pos, DEPTH_BITS));
@@ -522,9 +672,9 @@ begin
 
             -- first gantry at depth >= z_min: g = (((pos + z_min - 1) >> pitch) + 1) << pitch
             when FS_G_INIT =>
-              near := resize(pos, 25) + to_unsigned(CAM_Z_MIN - 1, 25);
-              fs_gz <= shift_left(resize(shift_right(near, GANTRY_PITCH_LOG2), 26) + 1,
-                                  GANTRY_PITCH_LOG2) - resize(pos, 26);
+              near := resize(pos, POS_W + 1) + to_unsigned(CAM_Z_MIN - 1, POS_W + 1);
+              fs_gz <= resize(shift_left(resize(shift_right(near, GANTRY_PITCH_LOG2), POS_W + 2) + 1,
+                                         GANTRY_PITCH_LOG2) - resize(pos, POS_W + 2), GZ_W);
               fs_i <= 0;
               fs_state <= FS_G_SLOT;
 
@@ -562,8 +712,8 @@ begin
             when FS_OB_MUL =>
               case ob_ph is
                 when 0 =>
-                  fm_a <= to_signed(ob_const(ob_job, ob_k), 16);
-                  fm_b <= signed(resize(ob_q, 15));
+                  fm_a <= to_signed(ob_const(ob_job, ob_k), FM_A_W);
+                  fm_b <= signed(resize(ob_q, FM_B_W));
                   ob_ph <= 1;
                 when 1 =>
                   ob_ph <= 2;
@@ -614,9 +764,10 @@ begin
                   g.btop   := obj_row(ob_raw(3));
                   g.bbot   := obj_row(ob_raw(4));
                   -- painter's order (R29), and the right post standing on the platform top
-                  zg := signed(resize(fs_gz, 27));
-                  g.behind_pf := f_pf and bool_sl(zg > resize(f_z_b, 27));
-                  if f_pf = '1' and resize(f_z_a, 27) <= zg and zg <= resize(f_z_b, 27) then
+                  zg := signed(resize(fs_gz, DEPTH_BITS + 1));
+                  g.behind_pf := f_pf and bool_sl(zg > resize(f_z_b, DEPTH_BITS + 1));
+                  if f_pf = '1' and resize(f_z_a, DEPTH_BITS + 1) <= zg
+                     and zg <= resize(f_z_b, DEPTH_BITS + 1) then
                     g.foot_r := foot_row(ob_q, RQ_FRAC + PLATFORM_PLANE_SHIFT);
                   end if;
                   f_g(fs_i) <= g;
@@ -630,15 +781,15 @@ begin
               f_dy <= (others => '0');
               if view_cur.fx_shake = '1' then
                 if view_cur.frame_ctr(0) = '1' then
-                  f_dy <= to_signed(SHAKE_DY, 4);
+                  f_dy <= to_signed(SHAKE_DY, DY_W);
                 else
-                  f_dy <= to_signed(-SHAKE_DY, 4);
+                  f_dy <= to_signed(-SHAKE_DY, DY_W);
                 end if;
               end if;
               f_flash <= view_cur.fx_flash and view_cur.frame_ctr(2);
-              half := resize(shift_right(view_cur.wipe, 1), 9);
-              f_lo <= to_signed(WIPE_CENTRE, 11) - signed(resize(half, 11));
-              f_hi <= to_signed(WIPE_CENTRE, 11) + signed(resize(half, 11));
+              half := resize(shift_right(view_cur.wipe, 1), HALF_W);
+              f_lo <= to_signed(WIPE_CENTRE, SH_W) - signed(resize(half, SH_W));
+              f_hi <= to_signed(WIPE_CENTRE, SH_W) + signed(resize(half, SH_W));
               f_calib   <= bool_sl(view_cur.mode = M_CALIB);
               f_shutter <= bool_sl(view_cur.mode /= M_CALIB);
               f_aim_on  <= f_pf and f_pf_stp;
@@ -710,15 +861,12 @@ begin
   --   9      product 5; zt x -CX issued    10: product 6    11: accumulator start
   --   12     edges finalised; done
   scene_ls : process (clk)
-    constant LM_K : integer_vector(0 to 6) := (
-      RAIL_HALF_GAUGE - RAIL_HEAD_HALF, RAIL_HALF_GAUGE + RAIL_HEAD_HALF, TIE_HALF_LEN,
-      BALLAST_HALF, PLATFORM_EDGE, PLATFORM_EDGE + PLATFORM_YELLOW, PLATFORM_BACK);
-    variable ys    : signed(11 downto 0);
+    variable ys    : signed(YS_W - 1 downto 0);
     variable ysx   : rowx_t;
-    variable yu    : unsigned(9 downto 0);
+    variable yu    : unsigned(ROWU_W - 1 downto 0);
     variable sc    : c12_t;
     variable ztd, d : signed(DEPTH_BITS downto 0);
-    variable phase : unsigned(24 downto 0);
+    variable phase : unsigned(imax(POS_W, ZLUT_BITS) downto 0);
     variable rin, rout, et, eg : col_t;
     variable top   : std_logic;
   begin
@@ -740,14 +888,14 @@ begin
           when 1 =>
             -- the scene row this screen row shows; under a shake the rows the
             -- scene moved away from repeat the last scene row
-            ys := signed(resize(sc_ys, 12)) + resize(f_dy, 12);
-            if ys < VIEW_TOP then ys := to_signed(VIEW_TOP, 12); end if;
-            if ys > VIEW_BOT then ys := to_signed(VIEW_BOT, 12); end if;
-            yu := unsigned(ys(9 downto 0));
+            ys := signed(resize(sc_ys, YS_W)) + resize(f_dy, YS_W);
+            if ys < VIEW_TOP then ys := to_signed(VIEW_TOP, YS_W); end if;
+            if ys > VIEW_BOT then ys := to_signed(VIEW_BOT, YS_W); end if;
+            yu := unsigned(ys(ROWU_W - 1 downto 0));
             sc_ys <= yu;
             if yu > HORIZON_Y then
               sc_gnd <= '1';
-              sc_r   <= resize(yu - HORIZON_Y, 9);
+              sc_r   <= resize(yu - HORIZON_Y, R_W);
             else
               sc_gnd <= '0';
               sc_r   <= (others => '0');
@@ -766,25 +914,25 @@ begin
             sl_next.s_post  <= f_sign.valid and bool_sl(f_sign.bbot <= ysx
                                and ysx <= signed(resize(f_sign.foot, ROW_BITS)));
             sl_next.s_board <= f_sign.valid and bool_sl(f_sign.btop <= ysx and ysx <= f_sign.bbot);
-            sc := to_unsigned(SKY_BANDS(0, 1), 12);
+            sc := c12(SKY_BANDS(0, 1));
             for b in SKY_BANDS'range(1) loop
               if sc_ys >= SKY_BANDS(b, 0) then
-                sc := to_unsigned(SKY_BANDS(b, 1), 12);
+                sc := c12(SKY_BANDS(b, 1));
               end if;
             end loop;
             sl_next.sky_col <= sc;
             sl_next.sky <= not sc_gnd;
             if sc_gnd = '0' then
-              sl_next.hup <= resize(to_unsigned(HORIZON_Y, 10) - sc_ys, 8);
+              sl_next.hup <= resize(to_unsigned(HORIZON_Y, ROWU_W) - sc_ys, HUP_W);
             else
               sl_next.hup <= (others => '0');
             end if;
-            lm_a <= signed(resize(sc_r, 21));
-            lm_b <= to_signed(LM_K(0), 14);
+            lm_a <= signed(resize(sc_r, LM_A_W));
+            lm_b <= to_signed(LM_K(0), LM_B_W);
           when 3 =>
             sc_zt <= resize(shift_right(sc_z, PLATFORM_PLANE_SHIFT), ZLUT_BITS - 1);
             -- one 25-bit add serves ties and grass: a bit-select of it is depth mod pitch
-            phase := resize(sc_z, 25) + resize(view_cur.pos_mm, 25);
+            phase := resize(sc_z, phase'length) + resize(view_cur.pos_mm, phase'length);
             if sc_r < R_TIE_MIN then
               sl_next.far_bed <= '1';
               sl_next.tie_on  <= '0';
@@ -818,22 +966,22 @@ begin
               d := signed(resize(sc_z, DEPTH_BITS + 1)) - resize(f_aim, DEPTH_BITS + 1);
               sl_next.bar_on <= bool_sl(d >= -STOP_BAR_HALF and d <= STOP_BAR_HALF);
             end if;
-            lm_a <= signed(resize(sc_r, 21));
-            lm_b <= to_signed(LM_K(1), 14);
+            lm_a <= signed(resize(sc_r, LM_A_W));
+            lm_b <= to_signed(LM_K(1), LM_B_W);
           when 4 to 8 =>
             sc_raw(sc_t - 4) <= lm_p;
-            lm_a <= signed(resize(sc_r, 21));
-            lm_b <= to_signed(LM_K(sc_t - 2), 14);
+            lm_a <= signed(resize(sc_r, LM_A_W));
+            lm_b <= to_signed(LM_K(sc_t - 2), LM_B_W);
           when 9 =>
             sc_raw(5) <= lm_p;
-            lm_a <= signed(resize(sc_zt, 21));
-            lm_b <= to_signed(-CX, 14);
+            lm_a <= signed(resize(sc_zt, LM_A_W));
+            lm_b <= to_signed(-CX, LM_B_W);
           when 10 =>
             sc_raw(6) <= lm_p;
           when 11 =>
             -- (col - CX) * zt at col 0 with the depth offset folded in (carry-in 2):
             -- bit (FOCAL_SH + CHEV_LOG2) of acc is bit 0 of ((acc0 >> FOCAL_SH) + dz) >> CHEV_LOG2
-            sl_next.acc0 <= resize(lm_p + shift_left(resize(signed('0' & sc_dz), 35), FOCAL_SH),
+            sl_next.acc0 <= resize(lm_p + shift_left(resize(signed('0' & sc_dz), LM_P_W), FOCAL_SH),
                                    ACC_BITS);
             sl_next.zt <= sc_zt;
           when 12 =>
@@ -885,14 +1033,14 @@ begin
   -- Entry fields are unpacked by bit-select: the program words hold packed
   -- 4-bit attributes, 6-bit codes and the enable mask with blink/shadow flags.
   hud_ls : process (clk)
-    variable y      : unsigned(9 downto 0);
-    variable ys     : signed(11 downto 0);
+    variable y      : unsigned(ROWU_W - 1 downto 0);
+    variable ys     : signed(SH_W - 1 downto 0);
     variable found  : integer;
-    variable lo_e, hi_e : signed(11 downto 0);
-    variable v, sh  : unsigned(23 downto 0);
-    variable fl     : unsigned(17 downto 0);
+    variable lo_e, hi_e : signed(SH_W - 1 downto 0);
+    variable v, sh  : unsigned(VF_W - 1 downto 0);
+    variable fl     : unsigned(FL_W - 1 downto 0);
     variable cd     : code_t;
-    variable att    : unsigned(3 downto 0);
+    variable att    : unsigned(ATT_W - 1 downto 0);
     variable blank  : boolean;
     variable en    : boolean;
     variable cidx   : integer;
@@ -927,12 +1075,12 @@ begin
                                          or (y >= SHELF_TOP and y < SHELF_TOP + SHELF_BORDER_ROWS));
           hl_next.border_row <= bool_sl(y < CALIB_BORDER or y >= V_ACTIVE - CALIB_BORDER);
           -- departure shutter (R18, R28): rows lo .. hi-1 show the game
-          ys := signed(resize(y, 12));
-          lo_e := resize(f_lo, 12) - WIPE_EDGE_ROWS;
-          hi_e := resize(f_hi, 12) + WIPE_EDGE_ROWS;
-          if f_shutter = '0' or (resize(f_lo, 12) <= ys and ys < resize(f_hi, 12)) then
+          ys := signed(resize(y, SH_W));
+          lo_e := f_lo - WIPE_EDGE_ROWS;
+          hi_e := f_hi + WIPE_EDGE_ROWS;
+          if f_shutter = '0' or (f_lo <= ys and ys < f_hi) then
             hl_next.shut <= SHUT_OPEN;
-          elsif (lo_e <= ys and ys < resize(f_lo, 12)) or (resize(f_hi, 12) <= ys and ys < hi_e) then
+          elsif (lo_e <= ys and ys < f_lo) or (f_hi <= ys and ys < hi_e) then
             hl_next.shut <= SHUT_EDGE;
           else
             hl_next.shut <= SHUT_CLOSED;
@@ -989,27 +1137,27 @@ begin
             if hd_op.kind = TK_FIELD then
               -- a: start cell, b: attr or -1, c: attr-select field, d: packed attrs,
               -- e: enable field or -1, f: enable mask | blink << 16 | shadow << 17
-              fl := to_unsigned(hd_op.f, 18);
+              fl := to_unsigned(hd_op.f, FL_W);
               en := true;
               if hd_op.e >= 0 then
                 v := field_val(view_cur, hd_op.e, f_thr_ok, f_brk_ok, f_all_ok);
-                if (v and resize(fl(15 downto 0), 24)) = 0 then
+                if (v and resize(fl(TXT_MASK_BITS - 1 downto 0), VF_W)) = 0 then
                   en := false;
                 end if;
               end if;
-              if fl(16) = '1' and f_blink = '0' then
+              if fl(TXT_BLINK_BIT) = '1' and f_blink = '0' then
                 en := false;
               end if;
               hd_fon <= bool_sl(en);
               if hd_op.c >= 0 then
                 v := field_val(view_cur, hd_op.c, f_thr_ok, f_brk_ok, f_all_ok);
-                sh := shift_right(to_unsigned(hd_op.d, 24), 4 * to_integer(v(1 downto 0)));
-                att := sh(3 downto 0);
+                sh := shift_right(to_unsigned(hd_op.d, VF_W), ATT_W * to_integer(v(1 downto 0)));
+                att := sh(ATT_W - 1 downto 0);
               else
-                att := to_unsigned(hd_op.b, 4);
+                att := to_unsigned(hd_op.b, ATT_W);
               end if;
               hd_fatt <= att;
-              hd_fshd <= fl(17);
+              hd_fshd <= fl(TXT_SHADOW_BIT);
               hd_fcol <= hd_op.a;
               hd_fi   <= 0;
             else
@@ -1022,16 +1170,16 @@ begin
                     cd := code(hd_op.a);
                   when TK_SEL =>
                     v := field_val(view_cur, hd_op.a, f_thr_ok, f_brk_ok, f_all_ok);
-                    sh := shift_right(to_unsigned(hd_op.b, 24), GCB * to_integer(v(1 downto 0)));
+                    sh := shift_right(to_unsigned(hd_op.b, VF_W), GCB * to_integer(v(1 downto 0)));
                     cd := sh(GCB - 1 downto 0);
                   when TK_DIG =>
                     v := field_val(view_cur, hd_op.a, f_thr_ok, f_brk_ok, f_all_ok);
-                    sh := shift_right(v, 4 * hd_op.b);
-                    cd := resize(sh(3 downto 0), GCB);      -- a BCD nibble is its own glyph code
+                    sh := shift_right(v, BCD_W * hd_op.b);
+                    cd := resize(sh(BCD_W - 1 downto 0), GCB);  -- a BCD digit is its own glyph code
                     if hd_op.c >= 0 then
                       blank := true;
-                      for n in 0 to 5 loop
-                        if n >= hd_op.b and n <= hd_op.c and v(4 * n + 3 downto 4 * n) /= 0 then
+                      for n in 0 to BCD_N - 1 loop
+                        if n >= hd_op.b and n <= hd_op.c and v(BCD_W * n + BCD_W - 1 downto BCD_W * n) /= 0 then
                           blank := false;
                         end if;
                       end loop;
@@ -1045,7 +1193,7 @@ begin
                       cd := code(GLYPH_BLOCK);
                     else
                       cd := code(GLYPH_BOX);
-                      att := to_unsigned(A_DIM, 4);
+                      att := to_unsigned(A_DIM, ATT_W);
                     end if;
                   when TK_RCP =>
                     up := view_cur.sw(hd_op.a);
@@ -1055,9 +1203,9 @@ begin
                       cd := code(GLYPH_DOT);
                     end if;
                     if up = bool_sl(hd_op.b = 1) then
-                      att := to_unsigned(C_A_GREEN, 4);
+                      att := to_unsigned(C_A_GREEN, ATT_W);
                     else
-                      att := to_unsigned(C_A_RED, 4);
+                      att := to_unsigned(C_A_RED, ATT_W);
                       if f_blink = '0' then
                         cd := code(GLYPH_SPACE);           -- a wrong switch blinks
                       end if;
@@ -1097,7 +1245,7 @@ begin
         s1_left <= '1';
       end if;
       if col < H_ACTIVE then
-        s1_hill <= to_unsigned(HILL(to_integer(shift_right(col, HILL_COL_SHIFT))), 8);  -- LUT ROM
+        s1_hill <= to_unsigned(HILL(to_integer(shift_right(col, HILL_COL_SHIFT))), HILL_W);  -- LUT ROM
       else
         s1_hill <= (others => '0');
       end if;
@@ -1183,7 +1331,7 @@ begin
       b := 7 - to_integer(s1_gcol);
       s2_ink <= frow(b);
       s2_shd <= orow(b) and s1_shd;
-      s2_pal <= to_unsigned(HUD_PALETTE(to_integer(s1_attr)), 12);                      -- LUT ROM
+      s2_pal <= c12(HUD_PALETTE(to_integer(s1_attr)));                                  -- LUT ROM
     end if;
   end process;
 
@@ -1271,7 +1419,7 @@ begin
       hud_col <= s2_pal;
     elsif hl_cur.shut = SHUT_OPEN and hl_cur.text_on = '1' and s2_shd = '1' then
       hud_on  <= '1';
-      hud_col <= to_unsigned(HUD_PALETTE(A_SHADOW), 12);
+      hud_col <= c12(HUD_PALETTE(A_SHADOW));
     elsif hl_cur.shut = SHUT_OPEN and hl_cur.band = BAND_SCENE and m_sight = '1' then
       hud_on  <= '1';
       hud_col <= c12(COL_SIGHT);

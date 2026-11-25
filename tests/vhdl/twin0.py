@@ -21,8 +21,9 @@ ROOT = os.path.dirname(os.path.dirname(nvc_util.HERE))      # the project direct
 _SCRIPT = r"""
 import json, sys
 import numpy as np
-from densha import render, view as V
+from densha import render, tables, view as V
 req = json.load(open(sys.argv[1]))
+p = tables.CAMERAS[sys.argv[3]]
 out = {}
 for name, fields in req.items():
     kw = {}
@@ -30,8 +31,8 @@ for name, fields in req.items():
         v = fields[f]
         kw[f] = v if isinstance(kind, int) else kind(v)
     vw = V.View(**kw)
-    np.save(sys.argv[2] + name + ".npy", render.render(vw))
-    out[name] = render.stats(vw)
+    np.save(sys.argv[2] + name + ".npy", render.render(vw, p))
+    out[name] = render.stats(vw, p)
 json.dump(out, open(sys.argv[2] + "stats.json", "w"), default=str)
 """
 
@@ -56,15 +57,16 @@ def tools_dir():
     return tools
 
 
-def render_many(views, tag="twin"):
-    """{name: (600, 800) frame} and {name: stats} from the tagged twin."""
-    d = nvc_util.build_dir("stage0_" + tag)
+def render_many(views, tag="twin", camera="C"):
+    """{name: (600, 800) frame} and {name: stats} from the tagged twin, drawn
+    with that camera's tables."""
+    d = nvc_util.build_dir("stage0_{}_{}".format(tag, camera))
     req = {n: {f: int(getattr(v, f)) for f in v.__slots__} for n, v in views.items()}
     rp = os.path.join(d, "req.json")
     with open(rp, "w") as f:
         json.dump(req, f)
     env = dict(os.environ, PYTHONPATH=tools_dir())
-    subprocess.run([sys.executable, "-c", _SCRIPT, rp, d + os.sep], check=True, env=env,
+    subprocess.run([sys.executable, "-c", _SCRIPT, rp, d + os.sep, camera], check=True, env=env,
                    cwd=d, capture_output=True)
     frames = {n: np.load(os.path.join(d, n + ".npy")) for n in views}
     with open(os.path.join(d, "stats.json")) as f:

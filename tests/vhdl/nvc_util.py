@@ -20,6 +20,37 @@ class NvcError(AssertionError):
     pass
 
 
+# The one warning a clean run may print: at time 0, before vga_timing's first
+# clock, the renderer's concurrent line_tick/row compare sees 'U' on row.
+ALLOWED_WARNINGS = (
+    lambda block: block[0].startswith('** Warning: 0ms+0: NUMERIC_STD."=": metavalue detected'),
+)
+
+
+def warning_blocks(out):
+    """Each '** Warning' message with its indented context lines."""
+    blocks, cur = [], None
+    for line in out.splitlines():
+        if line.startswith("** "):
+            cur = [line] if line.startswith("** Warning") else None
+            if cur is not None:
+                blocks.append(cur)
+        elif cur is not None and line.startswith(" "):
+            cur.append(line)
+        else:
+            cur = None
+    return blocks
+
+
+def check_warnings(out):
+    """Fail on any run-time warning (numeric_std truncation, metavalues, ...)
+    not on the allowlist."""
+    bad = [b for b in warning_blocks(out) if not any(ok(b) for ok in ALLOWED_WARNINGS)]
+    if bad:
+        raise NvcError("{} unexpected warning(s) in the run; first:\n{}".format(
+            len(bad), "\n".join(bad[0])))
+
+
 def build_dir(name):
     d = os.path.join(BUILD, name)
     os.makedirs(d, exist_ok=True)
@@ -55,6 +86,7 @@ def simulate(files, top, name, generics=None, timeout=1800):
     rc, out, secs = _run([NVC, STD, "--work=work:" + work, "-r", top], d, timeout)
     if rc != 0:
         raise NvcError("nvc run failed (rc {}):\n{}".format(rc, out[-4000:]))
+    check_warnings(out)
     return out, secs, d
 
 

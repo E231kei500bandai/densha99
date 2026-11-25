@@ -17,6 +17,13 @@
 --            with the view input put back to A at once
 --   sequence frame k is drawn from view file VIEW_A & k (k = 0 .. FRAMES-1),
 --            each set up SETUP_DELAY cycles after the frame_tick before it
+--   late     setup(A) as normal; in the vblank after frame 0, setup(B) seen by
+--            the renderer at (PULSE_ROW, PULSE_COL)
+--   restart_div / restart_mul
+--            setup(A), then setup(B) the cycle the divider is at iteration 6 /
+--            the multiplier holds its second operand pair (ob_k = 1, ob_ph = 1)
+--   rreset   setup(A) as normal; the renderer alone (not vga_timing) is reset
+--            for 3 cycles seen at (300, RESET_COL) of frame 0
 -- Frames 0 .. FRAMES-1 after reset are dumped to DUMP_PREFIX<n>.rgb12.
 -- Budgets (external names into the DUT): frame setup <= FRAME_SETUP_BUDGET and
 -- idle by the line_tick of row V_TOTAL-1; line setup <= LINE_SETUP_BUDGET.
@@ -39,13 +46,18 @@ entity tb_render_frame is
     SCENARIO    : string := "normal";
     FRAMES      : positive := 1;
     SETUP_DELAY : natural := 4353;      -- 1 + 256 + 4096: the upstream chain's worst case
-    RESTART_GAP : positive := 20
+    RESTART_GAP : positive := 20;
+    PULSE_ROW   : natural := 0;
+    PULSE_COL   : natural := 0;
+    RESET_COL   : natural := 100
   );
 end entity;
 
 architecture sim of tb_render_frame is
   signal clk : std_logic := '0';
   signal rst : std_logic := '1';
+  signal rrst : std_logic := '0';                  -- renderer-only reset
+  signal dut_rst : std_logic;
   signal stop : boolean := false;
   signal col : unsigned(10 downto 0);
   signal row : unsigned(9 downto 0);
@@ -76,13 +88,19 @@ begin
               frame_tick => frame_tick, frame_ctr => frame_ctr);
 
   dut : entity work.densha_render
-    port map (clk => clk, rst => rst, col => col, row => row, active => active,
+    port map (clk => clk, rst => dut_rst, col => col, row => row, active => active,
               hsync_in => hs_in, vsync_in => vs_in, line_tick => line_tick,
               setup => setup, vw => view, rgb => rgb, hsync => hsync, vsync => vsync);
+
+  dut_rst <= rst or rrst;
 
   -- ------------------------------------------------------------ stimulus
   stim : process
     variable va, vb : view_t;
+    variable pr, pc : natural;
+    alias ob_it is << signal .tb_render_frame.dut.ob_it : natural >>;
+    alias ob_k  is << signal .tb_render_frame.dut.ob_k  : natural >>;
+    alias ob_ph is << signal .tb_render_frame.dut.ob_ph : natural >>;
 
     procedure pulse(v : view_t) is
     begin
@@ -130,6 +148,33 @@ begin
         wait until rising_edge(clk);
       end loop;
       pulse(vb);
+    elsif SCENARIO = "restart_div" then
+      wait until rising_edge(clk) and ob_it = 6;
+      pulse(vb);
+    elsif SCENARIO = "restart_mul" then
+      wait until rising_edge(clk) and ob_k = 1 and ob_ph = 1;
+      pulse(vb);
+    elsif SCENARIO = "late" then
+      -- setup is registered by the renderer one cycle after the tb drives it, so
+      -- wait for the position just before the one the renderer is to see
+      if PULSE_COL = 0 then
+        pr := PULSE_ROW - 1;
+        pc := H_TOTAL - 1;
+      else
+        pr := PULSE_ROW;
+        pc := PULSE_COL - 1;
+      end if;
+      wait until rising_edge(clk) and frame_tick = '1';
+      wait until rising_edge(clk) and row = pr and col = pc;
+      pulse(vb);
+      assert row = PULSE_ROW and col = PULSE_COL report "late pulse misplaced" severity failure;
+    elsif SCENARIO = "rreset" then
+      wait until rising_edge(clk) and row = 300 and col = RESET_COL - 1;
+      rrst <= '1';
+      for i in 1 to 3 loop
+        wait until rising_edge(clk);
+      end loop;
+      rrst <= '0';
     elsif SCENARIO = "defer" then
       view <= va;
       wait until rising_edge(clk) and row = 300 and col = 0;

@@ -141,3 +141,56 @@ def test_line_setup_worst_case_fits_by_construction():
     consts = {c.name: c.value for c in G.build()[0]}
     hud = max(consts["TLINE_LEN"]) + 3
     assert hud <= LINE_SETUP_BUDGET and 13 <= LINE_SETUP_BUDGET, hud
+
+
+# ------------------------------------------------- review fixes (s1-m6)
+@pytest.mark.nvc
+@pytest.mark.parametrize("camera", ["A", "B"])
+def test_other_cameras_match_the_twin(camera):
+    """The package is generated per camera; the tagged twin draws with the
+    same camera's tables. Cruising and one station frame per camera."""
+    named = [("cruising", FX.CRUISING), ("station_stop", FX.STATION_STOP)]
+    want, _ = twin0.render_many(dict(named), "cam", camera)
+    got, stats, secs = VH.run("r_cam" + camera, [v for _, v in named], camera=camera)
+    print("camera {}: {:.1f} s nvc, frame setup {}, line setup {}".format(
+        camera, secs, stats["fs"][1:], stats["ls"]))
+    bad = []
+    for (name, _), g in zip(named, got):
+        n, first = VH.compare(want[name], g)
+        if n:
+            bad.append("{}: {} pixels, first {}".format(name, n, first))
+    assert not bad, "camera {}: {}".format(camera, "; ".join(bad))
+
+
+# The start window (R33 + review): a setup starts only while at least
+# FRAME_SETUP_BUDGET cycles remain before the line_tick of row V_TOTAL-1.
+_LAST = (_C.V_TOTAL - 1) * _C.H_TOTAL + _C.H_ACTIVE - FRAME_SETUP_BUDGET
+_LAST_RC = (_LAST // _C.H_TOTAL, _LAST % _C.H_TOTAL)          # (611, 800) at 800x600
+
+
+@pytest.mark.nvc
+@pytest.mark.parametrize("where", [
+    ("last_in_window", _LAST_RC),
+    ("first_out_of_window", (_LAST_RC[0], _LAST_RC[1] + 1)),
+    ("row_626", (626, 0)),
+    ("row_627_early", (627, 0)),
+    ("row_627_late", (627, 1000)),
+], ids=lambda w: w[0])
+def test_setup_late_in_vblank_waits_for_the_next_one(where):
+    """Frame 0 from A; B pulsed at (row, col) of the vblank after it. Inside the
+    window frame 1 is B; outside it frame 1 is still A and B starts in the next
+    vblank, so frame 2 is B. The testbench asserts frame setup is idle by the
+    line_tick of row V_TOTAL-1 in every frame."""
+    name, (r, c) = where
+    a, b = FX.CRUISING, FX.STATION_STOP
+    want, _ = twin0.render_many({"a": a, "b": b}, "late")
+    got, stats, _ = VH.run("r_late_" + name, a, b, scenario="late", frames=3,
+                           PULSE_ROW=r, PULSE_COL=c)
+    inside = r * _C.H_TOTAL + c <= _LAST
+    expect = [want["a"], want["b"] if inside else want["a"], want["b"]]
+    bad = []
+    for k, (w, g) in enumerate(zip(expect, got)):
+        n, first = VH.compare(w, g)
+        if n:
+            bad.append("frame {}: {} pixels, first {}".format(k, n, first))
+    assert not bad, "{} (inside={}): {}".format(name, inside, "; ".join(bad))

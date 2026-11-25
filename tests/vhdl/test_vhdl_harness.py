@@ -12,6 +12,7 @@ import pytest
 import nvc_util
 import twin0
 import vhdl_harness as VH
+from densha import fixtures as FX
 from densha.view import View, Mode, Aspect, Banner
 
 # every field non-zero and distinct, widest fields at full width
@@ -97,3 +98,72 @@ def test_compare_reports_count_and_first_pixel():
     b[300, 1] = 1
     assert VH.compare(a, b) == (2, (7, 9, "000", "ABC"))
     assert VH.compare(a, a) == (0, None)
+
+
+@pytest.mark.nvc
+@pytest.mark.parametrize("where", ["restart_div", "restart_mul"])
+def test_restart_in_the_middle_of_the_object_engine(where):
+    """A second setup landing mid-divide or mid-multiply restarts from the newer
+    view; nothing of the abandoned object survives."""
+    a, b = FX.STATION_STOP, FX.CRUISING
+    want, _ = twin0.render_many({"b": b}, "restart")
+    got, _, _ = VH.run("h_" + where, a, b, scenario=where)
+    VH.assert_same(want["b"], got[0], where)
+
+
+@pytest.mark.nvc
+def test_renderer_reset_mid_frame():
+    """Renderer reset for 3 cycles at row 300 of frame 0 (vga_timing runs on):
+    only the pixels in the pipeline then (cols 100-RENDER_LATENCY .. 102) go
+    dark; frame 1 is the reset view (VIEW_ZERO)."""
+    a = FX.STATION_STOP
+    want, _ = twin0.render_many({"a": a, "zero": View()}, "rreset")
+    got, _, _ = VH.run("h_rreset", a, scenario="rreset", frames=2, RESET_COL=100)
+    lo, hi = 100 - 8, 100 + 3          # RENDER_LATENCY <= 8
+    f0 = got[0].copy()
+    hit = f0[300, lo:hi].copy()
+    f0[300, lo:hi] = want["a"][300, lo:hi]
+    VH.assert_same(want["a"], f0, "rreset: frame 0 away from the reset pixels")
+    assert (hit == 0).sum() >= 3, "rreset: the reset cycles did not blank row 300: {}".format(hit)
+    VH.assert_same(want["zero"], got[1], "rreset: frame 1")
+
+
+def test_unexpected_warnings_fail_the_run():
+    trunc = ("** Warning: 12us+3: NUMERIC_STD.TO_UNSIGNED: vector truncated\n"
+             "   Process :tb:dut:_p0 at x.vhd:1\n")
+    t0 = ('** Warning: 0ms+0: NUMERIC_STD."=": metavalue detected, returning FALSE\n'
+          "   Function ...\n")
+    nvc_util.check_warnings(t0)
+    with pytest.raises(nvc_util.NvcError):
+        nvc_util.check_warnings(t0 + trunc)
+
+
+@pytest.mark.nvc
+def test_truncation_in_a_real_run_fails():
+    d = nvc_util.build_dir("h_trunc")
+    tb = os.path.join(d, "tb_trunc.vhd")
+    with open(tb, "w") as f:
+        # n is a signal so the conversion is not folded away at analysis
+        f.write("library ieee; use ieee.numeric_std.all;\nentity tb_trunc is end entity;\n"
+                "architecture a of tb_trunc is\n  signal u : unsigned(7 downto 0);\n"
+                "  signal n : natural := 300;\nbegin\n  process\n  begin\n"
+                "    wait for 1 ns;\n    u <= to_unsigned(n, 8);\n    wait;\n  end process;\n"
+                "end architecture;\n")
+    with pytest.raises(nvc_util.NvcError) as e:
+        nvc_util.simulate([tb], "tb_trunc", "h_trunc")
+    assert "truncat" in str(e.value).lower()
+
+
+@pytest.mark.nvc
+@pytest.mark.parametrize("old,new,msg", [
+    ("constant FRAME_SETUP_BUDGET : integer := 16896;",
+     "constant FRAME_SETUP_BUDGET : integer := 200;", "worst case exceeds FRAME_SETUP_BUDGET"),
+    ("constant HILL_BITS : integer := 6;", "constant HILL_BITS : integer := 5;", "HILL does not fit"),
+], ids=["budget", "hill_bits"])
+def test_a_constant_that_outgrows_its_width_stops_elaboration(old, new, msg):
+    def edit(text):
+        assert old in text
+        return text.replace(old, new)
+    with pytest.raises(nvc_util.NvcError) as e:
+        VH.run("h_chk_" + msg.split()[0], VIEW_B, edit_pkg=edit)
+    assert msg in str(e.value) and "run failed" not in str(e.value), str(e.value)[-800:]

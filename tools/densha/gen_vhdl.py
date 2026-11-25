@@ -74,6 +74,13 @@ protected sequence property assume cover fairness restrict vmode vprop vunit def
 
 # text program kinds
 TK_FIELD, TK_CODE, TK_SEL, TK_DIG, TK_NOTCH, TK_RCP = range(6)
+# FIELD entry packing: F = enable mask | blink << TXT_BLINK_BIT | shadow << TXT_SHADOW_BIT,
+# D = up to TXT_SEL_MAX attributes of TXT_ATTR_BITS each
+TXT_MASK_BITS = 16
+TXT_BLINK_BIT = TXT_MASK_BITS
+TXT_SHADOW_BIT = TXT_MASK_BITS + 1
+TXT_ATTR_BITS = 4
+TXT_SEL_MAX = 4
 DERIVED = ("thr_ok", "brk_ok", "all_ok")
 
 
@@ -248,26 +255,26 @@ def encode_line(line, fid):
     ops = []
     for fl in line.fields:
         if isinstance(fl.attr, C.AttrSel):
-            if len(fl.attr.attrs) > 4:
-                raise GenError("AttrSel with more than 4 attrs")
-            attr, asel, apack = -1, fid[fl.attr.field], _pack(fl.attr.attrs, 4)
+            if len(fl.attr.attrs) > TXT_SEL_MAX:
+                raise GenError("AttrSel with more than {} attrs".format(TXT_SEL_MAX))
+            attr, asel, apack = -1, fid[fl.attr.field], _pack(fl.attr.attrs, TXT_ATTR_BITS)
         else:
             attr, asel, apack = fl.attr, -1, 0
         if fl.enable is None:
             en, mask = -1, 0
         else:
             en, mask = fid[fl.enable.field], fl.enable.mask
-        if not 0 <= mask < (1 << 16):
-            raise GenError("enable mask wider than 16 bits")
-        flags = mask | (int(bool(fl.blink)) << 16) | (int(bool(fl.shadow)) << 17)
+        if not 0 <= mask < (1 << TXT_MASK_BITS):
+            raise GenError("enable mask wider than {} bits".format(TXT_MASK_BITS))
+        flags = mask | (int(bool(fl.blink)) << TXT_BLINK_BIT) | (int(bool(fl.shadow)) << TXT_SHADOW_BIT)
         ops.append((TK_FIELD, fl.col, attr, asel, apack, en, flags))
         for cell in fl.cells:
             k = cell[0]
             if k == "c":
                 ops.append((TK_CODE, cell[1], 0, 0, 0, 0, 0))
             elif k == "sel":
-                if len(cell[2]) > 4:
-                    raise GenError("Sel with more than 4 texts")
+                if len(cell[2]) > TXT_SEL_MAX:
+                    raise GenError("Sel with more than {} texts".format(TXT_SEL_MAX))
                 ops.append((TK_SEL, fid[cell[1]], _pack(cell[2], C.GLYPH_CODE_BITS), 0, 0, 0, 0))
             elif k == "dig":
                 ops.append((TK_DIG, fid[cell[1]], cell[2], cell[3], 0, 0, 0))
@@ -306,6 +313,8 @@ def _text_entries():
     ops, lines, screens, banner_line = text_program()
     out = [Const("TK_" + n, "int", i) for i, n in
            enumerate(("FIELD", "CODE", "SEL", "DIG", "NOTCH", "RCP"))]
+    for n in ("TXT_MASK_BITS", "TXT_BLINK_BIT", "TXT_SHADOW_BIT", "TXT_ATTR_BITS", "TXT_SEL_MAX"):
+        out.append(Const(n, "int", globals()[n]))
     for i, col in enumerate("KIND A B C D E F".split()):
         out.append(Const("TXT_" + col, "array", [op[i] for op in ops],
                          "text program column; LUT ROM" if i == 0 else ""))

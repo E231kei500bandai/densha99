@@ -24,8 +24,36 @@ def _by_name(entries):
     return dict((e.name, e) for e in entries)
 
 
+def differ(want, got):
+    """(count of differing positions incl. length mismatch, first as (index, want, got))."""
+    want, got = list(want), list(got)
+    n = abs(len(want) - len(got))
+    first = None
+    for i, (a, b) in enumerate(zip(want, got)):
+        if a != b:
+            n += 1
+            if first is None:
+                first = (i, a, b)
+    if first is None and len(want) != len(got):
+        i = min(len(want), len(got))
+        first = (i, want[i] if i < len(want) else "<end>", got[i] if i < len(got) else "<end>")
+    return n, first
+
+
+def assert_same_list(want, got, what):
+    n, first = differ(want, got)
+    assert n == 0, "{}: {} entries differ (len {} vs {}), first (index, want, got) = {}".format(
+        what, n, len(want), len(got), first)
+
+
+def test_differ_reports_count_and_first():
+    assert differ([1, 2, 3], [1, 9, 3]) == (1, (1, 2, 9))
+    assert differ([1, 2], [1, 2, 3]) == (1, (2, "<end>", 3))
+    assert differ("ab", "ab") == (0, None)
+
+
 def test_deterministic():
-    assert G.generate() == G.generate()
+    assert_same_list(G.generate().splitlines(), G.generate().splitlines(), "two generations")
 
 
 def test_every_public_const_is_emitted(built):
@@ -46,17 +74,18 @@ def test_every_public_const_is_emitted(built):
 def test_tables_match_source(built):
     e = _by_name(built[0])
     p = T.CAMERAS[G.default_camera()]
-    assert e["ZLUT"].value == list(p.zlut)
-    assert e["HILL"].value == list(p.hill)
+    assert_same_list(p.zlut, e["ZLUT"].value, "ZLUT")
+    assert_same_list(p.hill, e["HILL"].value, "HILL")
     assert e["CAM_Z_MIN"].value == p.z_min and e["CAM_SIGHT_KV"].value == p.sight_kv
     n = len(T.FONT)
-    assert [tuple(r) for r in e["FONT"].value[:n]] == list(T.FONT)
-    assert [tuple(r) for r in e["FONT_OUT"].value[:n]] == list(T.FONT_OUT)
-    assert all(r == [0] * 8 for r in e["FONT"].value[n:])
+    assert_same_list(T.FONT, [tuple(r) for r in e["FONT"].value[:n]], "FONT")
+    assert_same_list(T.FONT_OUT, [tuple(r) for r in e["FONT_OUT"].value[:n]], "FONT_OUT")
+    pad = e["FONT"].value[n:]
+    assert_same_list([[0] * 8] * len(pad), pad, "FONT padding")
     assert len(e["FONT"].value) == 1 << C.GLYPH_CODE_BITS
-    assert e["HUD_PALETTE"].value == list(C.HUD_PALETTE)
-    assert e["ROUTE_STOP_LINE"].value == [pf.stop_line for pf in C.ROUTE]
-    assert e["SKY_BANDS"].value == [list(b) for b in C.SKY_BANDS]
+    assert_same_list(C.HUD_PALETTE, e["HUD_PALETTE"].value, "HUD_PALETTE")
+    assert_same_list([pf.stop_line for pf in C.ROUTE], e["ROUTE_STOP_LINE"].value, "ROUTE_STOP_LINE")
+    assert_same_list([list(b) for b in C.SKY_BANDS], e["SKY_BANDS"].value, "SKY_BANDS")
     assert e["C_A_GREEN"].value == C.A_GREEN          # renamed: aspect_t has A_GREEN
     for w in G.WIDTH_NAMES:
         assert w in e
@@ -66,8 +95,8 @@ def test_tables_match_source(built):
 def test_camera_selection():
     a = _by_name(G.build("B")[0])
     assert a["CAMERA_NAME"].value == "B"
-    assert a["ZLUT"].value == list(T.CAMERAS["B"].zlut)
-    assert a["ZLUT"].value != list(T.CAMERAS["C"].zlut)
+    assert_same_list(T.CAMERAS["B"].zlut, a["ZLUT"].value, "camera B ZLUT")
+    assert differ(T.CAMERAS["C"].zlut, a["ZLUT"].value)[0] > 0, "camera B ZLUT equals camera C's"
     with pytest.raises(G.GenError):
         G.build("Q")
 

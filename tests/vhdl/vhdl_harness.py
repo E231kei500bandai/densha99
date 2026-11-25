@@ -21,10 +21,10 @@ def write_view(view, path):
     return path
 
 
-def write_const_pkg(d, edit=None):
-    """Generate densha_const_pkg.vhd into build dir `d`; `edit(text) -> text`
-    may alter it (tests that vary a constant)."""
-    text = G.generate()
+def write_const_pkg(d, edit=None, camera=None):
+    """Generate densha_const_pkg.vhd (for `camera`, default C) into build dir
+    `d`; `edit(text) -> text` may alter it (tests that vary a constant)."""
+    text = G.generate(camera)
     if edit is not None:
         text = edit(text)
     path = os.path.join(d, "densha_const_pkg.vhd")
@@ -72,11 +72,12 @@ def assert_same(want, got, what):
     assert n == 0, "{}: {} pixels differ, first (row, col, want, got) = {}".format(what, n, first)
 
 
-def run(name, view_a, view_b=None, scenario="normal", frames=1, edit_pkg=None, **generics):
+def run(name, view_a, view_b=None, scenario="normal", frames=1, edit_pkg=None, camera=None,
+        **generics):
     """Run one tb_render_frame scenario. Returns (frames, stats, seconds).
     A list for view_a runs the "sequence" scenario: frame k from view_a[k]."""
     d = nvc_util.build_dir(name)
-    pkg = write_const_pkg(d, edit_pkg)
+    pkg = write_const_pkg(d, edit_pkg, camera)
     if isinstance(view_a, (list, tuple)):
         scenario, frames = "sequence", len(view_a)
         for k, v in enumerate(view_a):

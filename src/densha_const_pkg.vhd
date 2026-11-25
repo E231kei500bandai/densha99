@@ -2,7 +2,7 @@
 -- Source of truth: tools/densha/consts.py and tools/densha/tables.py.
 -- camera C
 -- renamed (collide with densha_pkg): A_GREEN -> C_A_GREEN, A_RED -> C_A_RED, A_YELLOW -> C_A_YELLOW
--- inputs sha256 b4bcba4f7659bfebd2109d5cbea016553c28ad5138e17d675dbc867c0a68f9ed
+-- inputs sha256 38b4427d8047435c5c70856c5642d930c439a0e64eb70f3e2d7deda48446aa64
 --
 -- Arrays are ROMs: read them through a register (architecture §7a). Small ones
 -- become LUTs; which one infers what is stated where the renderer reads it.
@@ -420,6 +420,11 @@ package densha_const_pkg is
   constant TK_DIG : integer := 3;
   constant TK_NOTCH : integer := 4;
   constant TK_RCP : integer := 5;
+  constant TXT_MASK_BITS : integer := 16;
+  constant TXT_BLINK_BIT : integer := 16;
+  constant TXT_SHADOW_BIT : integer := 17;
+  constant TXT_ATTR_BITS : integer := 4;
+  constant TXT_SEL_MAX : integer := 4;
   -- text program column; LUT ROM
   constant TXT_KIND : int_array(0 to 681) := (
      0, 1, 0, 2, 2, 2, 2, 2, 2, 2, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1,
