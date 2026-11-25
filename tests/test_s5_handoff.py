@@ -1,6 +1,6 @@
-"""Stage 5a: the hand-off zip (tools/s5_handoff.py, ruling R63).
+"""Stage 5a/5b: the hand-off zip (tools/s5_handoff.py, rulings R63, R73).
 
-Drafted with generative AI (Claude Opus, Stage 5 coder session).
+Drafted with generative AI (Claude Opus, Stage 5 coder session; Stage 5b by Coder99).
 """
 import os
 import sys
@@ -13,7 +13,7 @@ import s5_handoff as H  # noqa: E402
 
 def test_zip_holds_what_the_build_reads(tmp_path):
     path = H.write("2099-01-01", str(tmp_path))
-    assert os.path.basename(path) == "densha99_build_2099-01-01.zip"
+    assert os.path.basename(path) == "densha99_3d_build_2099-01-01.zip"
     names = zipfile.ZipFile(path).namelist()
     assert all(n.startswith("densha99/") for n in names)
     rel = set(n[len("densha99/"):] for n in names)
@@ -21,7 +21,7 @@ def test_zip_holds_what_the_build_reads(tmp_path):
                  "constraints/densha_top.xdc", "scripts/build.tcl", "scripts/program.tcl",
                  "scripts/build_probe.tcl", "scripts/probe/probe_asserts.vhd", "docs/BUILD.md"):
         assert want in rel, want
-    assert not [n for n in rel if os.path.basename(n).startswith("gpu_") and n.startswith("src/")]
+    assert "src/gpu_m_video.vhd" in rel and "src/gpu_d_mems.vhd" in rel
     with open(os.path.join(H.ROOT, "scripts", "build.tcl")) as f:
         text = f.read()
     import re
@@ -29,10 +29,29 @@ def test_zip_holds_what_the_build_reads(tmp_path):
     assert set(srcs) <= rel
 
 
-def test_no_stage_1b_files_until_5b(tmp_path):
-    """R66 item 7: neither src/gpu_*.vhd nor scripts/synth_gpu*.tcl go to the owner yet."""
-    open_names = [a for _, a in H.members()]
-    assert not [n for n in open_names if os.path.basename(n).startswith(("gpu_", "synth_gpu"))], open_names
+def test_3d_zip_holds_the_engine_and_its_synthesis_check():
+    """R73 b: the 3D zip carries every src/gpu_*.vhd and Stage 1b's synthesis check."""
+    rel = set(a[len("densha99/"):] for _, a in H.members())
+    gpu = set("src/" + f for f in os.listdir(os.path.join(H.ROOT, "src")) if f.startswith("gpu_"))
+    assert gpu and gpu <= rel
+    assert {"scripts/synth_gpu.tcl", "scripts/synth_gpu_expect.tcl"} <= rel
+
+
+def test_the_stage_5a_zip_is_never_written(tmp_path):
+    """R73 b: the flat zip Master was handed keeps its bytes; the writer refuses its names
+    and writes nothing into dist/ but its own zip."""
+    import pytest
+    path = H.write("2026-11-25", str(tmp_path))
+    assert os.path.basename(path) not in H.PROTECTED
+    assert os.listdir(str(tmp_path)) == [os.path.basename(path)]
+    old = H.NAME
+    try:
+        H.NAME = "densha99_build_{}.zip"
+        with pytest.raises(ValueError):
+            H.write("2026-11-25", str(tmp_path))
+    finally:
+        H.NAME = old
+    assert os.listdir(str(tmp_path)) == [os.path.basename(path)]
 
 
 def test_zip_layout_is_what_build_md_says(tmp_path):

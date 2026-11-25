@@ -29,10 +29,16 @@ def build_sources():
     return m.group(1).split()
 
 
-def test_sources_exist_and_no_gpu_files_until_5b():
+def test_sources_are_every_src_file_once():
+    """Stage 5b: densha_top holds gpu_video, so every file in src/ and src/xilinx/ is
+    read, each exactly once, the top last."""
     src = build_sources()
     assert all(os.path.exists(os.path.join(ROOT, p)) for p in src)
-    assert not [p for p in src if os.path.basename(p).startswith("gpu_")]
+    have = set()
+    for d in ("src", os.path.join("src", "xilinx")):
+        have |= set(os.path.join(d, f).replace(os.sep, "/")
+                    for f in os.listdir(os.path.join(ROOT, d)) if f.endswith(".vhd"))
+    assert set(src) == have, sorted(set(src) ^ have)
     assert src[-1] == "src/densha_top.vhd"
     assert len(set(src)) == len(src)
 
@@ -186,7 +192,8 @@ def test_build_dry_run_prints_a_passing_summary(tmp_path):
     assert rc == 0, out[-2000:]
     for want in ("Pixel clock     25.000 ns = 40.000 MHz", "Setup timing    WNS 0.512",
                  "ASYNC_REG FFs   38, all plain flip-flops: 38 (want 2 x 18 inputs + 2 = 38)  PASS",
-                 "AUD_PWM driver  OBUFT", "VGA in IOB      14 of 14", "VHDL-2008 files 14 of 14",
+                 "AUD_PWM driver  OBUFT", "VGA in IOB      14 of 14",
+                 "VHDL-2008 files {0} of {0}".format(len(build_sources())),
                  "RESULT          PASS", "BUILD_DONE"):
         assert want in out, (want, out[-3000:])
     assert "could not check (" not in out

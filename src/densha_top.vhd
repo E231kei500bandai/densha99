@@ -12,6 +12,8 @@
 --     the first cycle with rst = '0' is vga_timing's frame_tick;
 --   * wiring of every block, the frame chain
 --       frame_tick -> console_input -> train_physics -> game_fsm -> renderer setup
+--     and frame_tick straight to gpu_video, where it starts the 3D engine's job
+--     (Stage 5b, ruling R73; the 3D picture is one frame behind the HUD)
 --     each stage started by the previous one's done pulse; run_en, pos_clr,
 --     ats_brake and strobe_en flow back and take effect on the next frame;
 --   * AUD_PWM is open drain: '0' or released ('Z'), never driven high (manual §15);
@@ -27,6 +29,14 @@ use work.densha_pkg.all;
 use work.densha_const_pkg.all;
 
 entity densha_top is
+  generic (
+    -- the 3D picture (true) or the flat fallback of ruling R37 (false):
+    -- vivado ... -source scripts/build.tcl -tclargs flat builds the fallback
+    G_3D   : boolean := true;
+    -- simulation only: the engine's memories as one array each (fast in nvc);
+    -- ships false, which scripts/build.tcl checks (ruling R73)
+    G_FLAT : boolean := false
+  );
   port (
     CLK100MHZ  : in  std_logic;
     CPU_RESETN : in  std_logic;
@@ -151,20 +161,26 @@ architecture rtl of densha_top is
     );
   end component;
 
-  component densha_render
+  component gpu_video
+    generic (
+      G_3D   : boolean := true;
+      G_FLAT : boolean := false
+    );
     port (
-      clk, rst  : in  std_logic;
-      col       : in  unsigned(10 downto 0);
-      row       : in  unsigned(9 downto 0);
-      active    : in  std_logic;
-      hsync_in  : in  std_logic;
-      vsync_in  : in  std_logic;
-      line_tick : in  std_logic;
-      setup     : in  std_logic;
-      vw        : in  view_t;
-      rgb       : out unsigned(11 downto 0);
-      hsync     : out std_logic;
-      vsync     : out std_logic
+      clk        : in  std_logic;
+      rst        : in  std_logic;
+      col        : in  unsigned(10 downto 0);
+      row        : in  unsigned(9 downto 0);
+      active     : in  std_logic;
+      hsync_in   : in  std_logic;
+      vsync_in   : in  std_logic;
+      line_tick  : in  std_logic;
+      frame_tick : in  std_logic;
+      setup      : in  std_logic;
+      vw         : in  view_t;
+      rgb        : out unsigned(11 downto 0);
+      hsync      : out std_logic;
+      vsync      : out std_logic
     );
   end component;
 
@@ -269,12 +285,16 @@ begin
               strobe_en => strobe_en, vw => vw, snd => snd, done => game_done);
 
   -- ------------------------------------------------------------ the picture
-  -- STAGE 5b: this instance becomes gpu_video with G_3D => true (architecture §7b,
-  -- "The engine in VHDL"); with G_3D => false gpu_video is this flat renderer.
-  u_render : densha_render
+  -- gpu_video (architecture §7b, "The engine in VHDL"; ruling R73): densha_render's
+  -- ports plus frame_tick, which starts each engine job and swaps the buffers when the
+  -- last job has finished. G_3D false is densha_render alone (the fallback). The
+  -- label stays u_render so the build summary's hierarchy filters still hold.
+  u_render : gpu_video
+    generic map (G_3D => G_3D, G_FLAT => G_FLAT)
     port map (clk => clk_pix, rst => rst, col => col, row => row, active => active,
               hsync_in => hsync_raw, vsync_in => vsync_raw, line_tick => line_tick,
-              setup => game_done, vw => vw, rgb => rgb, hsync => VGA_HS, vsync => VGA_VS);
+              frame_tick => frame_tick, setup => game_done, vw => vw, rgb => rgb,
+              hsync => VGA_HS, vsync => VGA_VS);
 
   VGA_R <= std_logic_vector(rgb(11 downto 8));
   VGA_G <= std_logic_vector(rgb(7 downto 4));

@@ -139,8 +139,9 @@ def entity_ports(path):
     """Board port names of an entity, buses expanded, from its VHDL source."""
     with open(path) as f:
         src = f.read()
-    m = re.search(r"entity\s+densha_top\s+is\s+port\s*\((.*?)\)\s*;\s*end\s+entity", src,
-                  re.S | re.I)
+    # Stage 5b: a generic clause (G_3D, G_FLAT) may stand before the ports
+    m = re.search(r"entity\s+densha_top\s+is\s+(?:generic\s*\(.*?\)\s*;\s*)?port\s*\((.*?)\)\s*;"
+                  r"\s*end\s+entity", re.sub(r"--[^\n]*", "", src), re.S | re.I)
     assert m, "no densha_top entity"
     names = []
     for decl in m.group(1).split(";"):

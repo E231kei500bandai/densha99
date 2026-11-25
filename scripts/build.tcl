@@ -29,18 +29,43 @@ set root [file dirname [file dirname [file normalize [info script]]]]
 set out  [file join $root vivado_out]
 file mkdir $out
 
-# Sources in dependency order (packages first, the top last). The 3D engine files
-# (src/gpu_*.vhd) are not read until Stage 5b.
+# Sources in dependency order (packages first, the top last). Stage 5b: the 3D engine
+# (src/gpu_*.vhd, in its layer-letter order) is read in both builds, because densha_top
+# holds gpu_video, which is densha_render alone when G_3D is false.
 set sources {
     src/densha_pkg.vhd
     src/densha_const_pkg.vhd
     src/audio_pkg.vhd
+    src/gpu_a_const_pkg.vhd
+    src/gpu_b_pkg.vhd
+    src/gpu_c_rom_pkg.vhd
+    src/gpu_d_mems.vhd
     src/vga_timing.vhd
     src/bin2bcd.vhd
     src/console_input.vhd
     src/train_physics.vhd
     src/game_fsm.vhd
     src/densha_render.vhd
+    src/gpu_e_div.vhd
+    src/gpu_e_div_rz.vhd
+    src/gpu_e_frameseq.vhd
+    src/gpu_e_mul.vhd
+    src/gpu_e_trig.vhd
+    src/gpu_f_clip.vhd
+    src/gpu_f_fb.vhd
+    src/gpu_f_pixel.vhd
+    src/gpu_f_setup.vhd
+    src/gpu_f_trifetch.vhd
+    src/gpu_f_vertex.vhd
+    src/gpu_g_raster.vhd
+    src/gpu_g_scene.vhd
+    src/gpu_h_draw.vhd
+    src/gpu_i_engine.vhd
+    src/gpu_j_core.vhd
+    src/gpu_k_face.vhd
+    src/gpu_k_sky.vhd
+    src/gpu_l_scanout.vhd
+    src/gpu_m_video.vhd
     src/seven_seg_mux.vhd
     src/audio_pwm.vhd
     src/xilinx/clk_wiz_0_clk_wiz.vhd

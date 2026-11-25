@@ -1,10 +1,17 @@
-"""Write the build hand-off zip for Master's PC: dist/densha99_build_<date>.zip (ruling R63).
+"""Write the build hand-off zip for Master's PC: dist/densha99_3d_build_<date>.zip
+(rulings R63, R73).
 
-Drafted with generative AI (Claude Opus, Stage 5 coder session).
+Drafted with generative AI (Claude Opus, Stage 5 coder session; Stage 5b by Coder99).
 
-Contents: src/ (with src/xilinx/, without src/gpu_*.vhd until Stage 5b), constraints/,
-scripts/ (build, program, probe; without Stage 1b's scripts/synth_gpu*.tcl until 5b), docs/BUILD.md, all under one folder densha99/ so it
-unzips into a single directory. Usage: python3 tools/s5_handoff.py [--date YYYY-MM-DD]
+Contents: src/ (with src/xilinx/ and the 3D engine src/gpu_*.vhd), constraints/,
+scripts/ (build, program, probe, and Stage 1b's synth_gpu.tcl and synth_gpu_expect.tcl),
+docs/BUILD.md, all under one folder densha99/ so it unzips into a single directory.
+One zip builds both pictures: the 3D build, or the flat fallback with -tclargs flat.
+
+The flat-only zip Master was handed for his first build (Stage 5a) is never written,
+overwritten or deleted here: dist/densha99_build_2026-11-25.zip and its copy
+dist/densha99_stage5a_flat_first_build.zip, reproducible from the tag
+densha99-stage5a-handoff (ruling R73 b). Usage: python3 tools/s5_handoff.py [--date YYYY-MM-DD]
 """
 import argparse
 import datetime
@@ -14,6 +21,9 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOP = "densha99"
+NAME = "densha99_3d_build_{}.zip"
+# the Stage 5a hand-off (flat only), pinned by the tag densha99-stage5a-handoff
+PROTECTED = ("densha99_build_2026-11-25.zip", "densha99_stage5a_flat_first_build.zip")
 
 
 def members():
@@ -24,10 +34,6 @@ def members():
             dirs[:] = sorted(x for x in dirs if not x.startswith((".", "__")))
             for f in sorted(files):
                 rel = os.path.relpath(os.path.join(base, f), ROOT)
-                if d == "src" and os.path.dirname(rel) == "src" and f.startswith("gpu_"):
-                    continue
-                if d == "scripts" and os.path.dirname(rel) == "scripts" and f.startswith("synth_gpu"):
-                    continue
                 if f.endswith((".pyc", "~")) or f.startswith("."):
                     continue
                 out.append(rel)
@@ -39,7 +45,9 @@ def write(date=None, dist=None):
     date = date or datetime.date.today().isoformat()
     dist = dist or os.path.join(ROOT, "dist")
     os.makedirs(dist, exist_ok=True)
-    path = os.path.join(dist, "densha99_build_{}.zip".format(date))
+    path = os.path.join(dist, NAME.format(date))
+    if os.path.basename(path) in PROTECTED or os.path.basename(path).startswith("densha99_build_"):
+        raise ValueError("refusing to write the Stage 5a hand-off name " + path)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for src, arc in members():
             z.write(os.path.join(ROOT, src), arc)

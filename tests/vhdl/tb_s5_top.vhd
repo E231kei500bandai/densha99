@@ -45,7 +45,11 @@ entity tb_s5_top is
   generic (
     STIM        : string;
     OUTF        : string;
-    DUMP_PREFIX : string
+    DUMP_PREFIX : string;
+    -- Stage 5b: the flat build unless a test asks for the 3D picture; the engine's
+    -- memories in their one-array simulation form
+    G_3D        : boolean := false;
+    G_FLAT      : boolean := true
   );
 end entity;
 
@@ -90,6 +94,7 @@ begin
   aud_pwm <= 'H';                     -- the board's pull-up on the filter input
 
   dut : entity work.densha_top
+    generic map (G_3D => G_3D, G_FLAT => G_FLAT)
     port map (CLK100MHZ => clk100, CPU_RESETN => cpu_resetn, SW => sw, BTNC => btnc,
               BTNU => btnu, LED => led, LED16_R => led16_r, LED17_R => led17_r,
               VGA_R => vga_r, VGA_G => vga_g, VGA_B => vga_b, VGA_HS => vga_hs,

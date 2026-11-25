@@ -21,11 +21,15 @@ This build has the whole game with the flat picture. The 3D picture comes later 
 
 ## 2. Get the files
 
-The zip is named `densha99_build_<date>.zip`. It sits in `dist/` in the project folder on the server and is made there by `python3 tools/s5_handoff.py`. Copy it to your PC.
+The zip is named `densha99_3d_build_<date>.zip`. It sits in `dist/` in the project folder on the server and is made there by `python3 tools/s5_handoff.py`. Copy it to your PC. It builds the 3D picture, and the flat picture as a fallback (section 3).
+
+Which zip is which:
+- `densha99_3d_build_<date>.zip`: the current design. The game with the 3D picture; the same files build the flat fallback.
+- `densha99_build_2026-11-25.zip` (also kept as `densha99_stage5a_flat_first_build.zip`): the flat-only design you were given for the first build. Nothing replaces or changes it; it can be made again from the tag `densha99-stage5a-handoff`. Use it only to repeat that first build.
 
 Everything in the zip is inside one folder, `densha99`. Extract it **to `C:\`** so that you get `C:\densha99`:
-- **Windows:** right-click the zip, choose **Extract All...**, change the destination box to `C:\` and press Extract. Windows suggests a folder named after the zip; if you keep that, you get `C:\densha99_build_<date>\densha99` instead, which also works as long as you `cd` into the inner `densha99`.
-- **Linux:** `unzip densha99_build_<date>.zip -d ~` gives `~/densha99`.
+- **Windows:** right-click the zip, choose **Extract All...**, change the destination box to `C:\` and press Extract. Windows suggests a folder named after the zip; if you keep that, you get `C:\densha99_3d_build_<date>\densha99` instead, which also works as long as you `cd` into the inner `densha99`. If `C:\densha99` already holds the first (flat) zip, delete that folder first, so no old file is left behind.
+- **Linux:** `unzip densha99_3d_build_<date>.zip -d ~` gives `~/densha99`.
 
 Open `C:\densha99` (or `~/densha99`). Inside you should see exactly four folders: `src`, `constraints`, `scripts` and `docs`. This is the folder every command below is run from. Keep the path free of spaces, because Vivado dislikes them.
 

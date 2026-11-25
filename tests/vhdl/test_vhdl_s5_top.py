@@ -37,9 +37,15 @@ from densha.view import View
 
 SRC = nvc_util.SRC
 FILES = ([os.path.join(SRC, n) for n in (
-    "densha_pkg.vhd", "densha_const_pkg.vhd", "audio_pkg.vhd", "vga_timing.vhd", "bin2bcd.vhd",
+    "densha_pkg.vhd", "densha_const_pkg.vhd", "audio_pkg.vhd", "gpu_a_const_pkg.vhd",
+    "gpu_b_pkg.vhd", "gpu_c_rom_pkg.vhd", "gpu_d_mems.vhd", "vga_timing.vhd", "bin2bcd.vhd",
     "console_input.vhd", "train_physics.vhd", "game_fsm.vhd", "densha_render.vhd",
-    "seven_seg_mux.vhd", "audio_pwm.vhd", "densha_top.vhd")]
+    "gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_frameseq.vhd", "gpu_e_mul.vhd",
+    "gpu_e_trig.vhd", "gpu_f_clip.vhd", "gpu_f_fb.vhd", "gpu_f_pixel.vhd", "gpu_f_setup.vhd",
+    "gpu_f_trifetch.vhd", "gpu_f_vertex.vhd", "gpu_g_raster.vhd", "gpu_g_scene.vhd",
+    "gpu_h_draw.vhd", "gpu_i_engine.vhd", "gpu_j_core.vhd", "gpu_k_face.vhd", "gpu_k_sky.vhd",
+    "gpu_l_scanout.vhd", "gpu_m_video.vhd", "seven_seg_mux.vhd", "audio_pwm.vhd",
+    "densha_top.vhd")]
     + [os.path.join(nvc_util.HERE, n) for n in ("sim_clk_wiz_0.vhd", "tb_s5_top.vhd")])
 TICK = 1024
 QUARTER = T.F >> 2
