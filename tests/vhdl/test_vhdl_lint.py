@@ -64,7 +64,18 @@ def test_src_lint(path):
 
 @pytest.mark.nvc
 def test_src_analyses_clean():
-    # densha_pkg first; everything else depends on it
-    files = sorted(src_files(), key=lambda p: (not p.endswith("densha_pkg.vhd"), p))
+    # densha_pkg, then the generated constants (build dir until R33 lets it be
+    # committed), then everything else
+    from densha import gen_vhdl as G
+    d = nvc_util.build_dir("lint")
+    pkg = os.path.join(d, "densha_const_pkg.vhd")
+    with open(pkg, "w") as f:
+        f.write(G.generate())
+    rest = [p for p in src_files() if not p.endswith(("densha_pkg.vhd", "densha_const_pkg.vhd"))]
+    files = [os.path.join(nvc_util.SRC, "densha_pkg.vhd"), pkg] + rest
     _, out = nvc_util.analyse(files, "lint")
-    assert "Warning" not in out and "Error" not in out, out[-2000:]
+    # The contract names a port `view` (architecture §6), reserved from VHDL-2019
+    # but legal in 2008; that warning, and only that one, is accepted.
+    warns = [l for l in out.splitlines() if "Warning" in l or "Error" in l]
+    other = [l for l in warns if "VIEW is a reserved word in VHDL-2019" not in l]
+    assert not other, out[-2000:]
