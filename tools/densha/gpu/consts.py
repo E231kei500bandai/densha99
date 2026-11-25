@@ -110,6 +110,10 @@ COST = Cost(
 # ------------------------------------------------------------------ resources (§7b)
 RAMB36_BITS = 36_864
 BUFFER_RAMB36 = 90              # two colour buffers and one depth buffer, 30 each
+# one 12-bit buffer as RAMB36 lanes (width, depth): 9 bits in 4K x 9 (21 blocks), 2 in
+# 16K x 2 (6), 1 in 32K x 1 (3) = 30; address = y * 400 + x (shift-add)
+BUFFER_LANES = ((9, 4096), (2, 16384), (1, 32768))
+LINE_RAM_RAMB18 = 1            # smooth 'hv' only: one 400 x 12 row held for the next line
 BUFFER_RAMB36_MAX = 90
 ROM_RAMB36_MAX = 32             # textures + meshes + tables
 DSP_MAX = 64
@@ -163,7 +167,7 @@ SLEEPER_GROUP_LOG2 = 14         # one sleeper model = 8 sleepers, 16,384 mm
 SLEEPER_END = 65536             # sleepers as geometry nearer than this
 TOWER_PITCH_LOG2 = 15           # 32,768 mm, as the flat picture's gantries
 TOWER_X = -3000                 # mast centre, left of the track
-TOWER_NEAR = 98304              # full model nearer than this, plain far model beyond
+TOWER_NEAR = 40960              # lattice model nearer than this (it breaks up past ~40 m), solid beyond
 TOWER_END = 344064              # no towers beyond this depth
 WIRE_Y = 5000                   # contact wire height
 MESS_Y = 6300                   # messenger wire height at the masts
