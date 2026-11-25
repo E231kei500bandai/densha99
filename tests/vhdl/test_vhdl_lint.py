@@ -64,8 +64,8 @@ def test_src_lint(path):
 
 @pytest.mark.nvc
 def test_src_analyses_clean():
-    # densha_pkg, then the generated constants (build dir until R33 lets it be
-    # committed), then everything else
+    # densha_pkg, then the generated constants (freshly generated; the committed
+    # copy is held equal to it by test_vhdl_const_pkg), then everything else
     from densha import gen_vhdl as G
     d = nvc_util.build_dir("lint")
     pkg = os.path.join(d, "densha_const_pkg.vhd")
