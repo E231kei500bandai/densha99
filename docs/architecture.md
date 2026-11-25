@@ -333,9 +333,9 @@ Budgets: textures, sprites and tables together use at most **64 RAMB36** (of 135
 
 Frozen 2026-11-25 at the Stage 0b design gate. Resource and timing figures are estimates until the Stage 1b synthesis check on Master's PC; cycle and pixel counts are asserted by the twin.
 
-**Place in the design.** Between `view_t` and the pixel. Each frame: the scene is built from the route tables and `vw.pos_mm`; the engine renders it into the back buffer; buffers swap at `frame_tick`; scan-out reads the front buffer at `((row − 80) >> 1, col >> 1)`, shows the scanline sky where the buffer holds the key, smooths the doubled pixels (odd columns take the mean of their two neighbours, `(a + b + (row & 1)) >> 1` per channel, a key neighbour first replaced by the sky pixel; vertical smoothing by one line RAM if ruled in), and puts the scanline HUD on top. The picture is one frame behind `view_t`. A stopped train renders the same buffer every frame.
+**Place in the design.** Between `view_t` and the pixel. Each frame: the scene is built from the route tables and `vw.pos_mm`; the engine renders it into the back buffer; buffers swap at `frame_tick`; scan-out reads the front buffer at `((row − 80) >> 1, col >> 1)`, shows the scanline sky where the buffer holds the key, smooths the doubled pixels (odd columns take the mean of their two neighbours, `(a + b + (row & 1)) >> 1` per channel, a key neighbour first replaced by the sky pixel; horizontal only, ruling R44), and puts the scanline HUD on top. The picture is one frame behind `view_t`. A stopped train renders the same buffer every frame.
 
-**Camera and route.** The camera pose (position on the centreline and heading) is a function of `pos_mm` alone, read from a route centreline table; `view_t` gains no field. The 3D camera has its own constants (eye height, focal length), separate from the flat renderer's.
+**Camera and route.** The eye is 1,800 mm above the rails (ruling R44). The camera pose (position on the centreline and heading) is a function of `pos_mm` alone, read from a route centreline table; `view_t` gains no field. The 3D camera has its own constants (eye height, focal length), separate from the flat renderer's.
 
 | Stage | Format and rule |
 |---|---|
