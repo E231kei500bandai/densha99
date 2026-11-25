@@ -116,3 +116,32 @@ def landing_drive(target):
             if st.vel == target:
                 return notches
     raise ValueError("no landing drive for {}".format(target))
+
+
+THROTTLE_FULL = 0xFC00          # SW15..10 up: P6
+BRAKE_FULL = 0x03FC             # SW9..2 up: B8
+
+
+def reference_drive(F, N):
+    """The Look drive: P6 from rest until 80 km/h, coast 603 frames (10.0 s),
+    B8 until the train stands, then 30 frames at rest. Built by stepping the twin,
+    so the switch changes land where the speeds say."""
+    words = []
+
+    def speed_after(ws):
+        recs = run(from_frames(ws, F, N))
+        return recs[-1].state.vel if recs else 0
+
+    words = [THROTTLE_FULL]
+    while speed_after(words) < 80 * C.UV_PER_KMH:
+        words += [THROTTLE_FULL] * 50
+    while speed_after(words) >= 80 * C.UV_PER_KMH:
+        words.pop()
+    words.append(THROTTLE_FULL)
+    words += [0] * 603
+    while speed_after(words) > 0:
+        words += [BRAKE_FULL] * 100
+    while speed_after(words[:-1]) == 0:
+        words.pop()
+    words += [BRAKE_FULL] * 30
+    return from_frames(words, F, N)
