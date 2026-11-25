@@ -196,7 +196,7 @@ Reset puts the counters at `row = 600, col = 0`, so the first cycle after reset 
 | `rgb` | out | `unsigned(11 downto 0)` | `R(11:8) G(7:4) B(3:0)`; zero outside `active` |
 | `hsync`, `vsync` | out | `std_logic` | Delayed by `RENDER_LATENCY`, aligned with `rgb` |
 
-A `setup` pulse outside vertical blanking is held and acted on at row 600; a `setup` pulse while frame setup is busy restarts it from the newer `view`. With no `setup` since reset, frame setup runs once on the all-zero view (`M_CALIB`). "Frame setup cycles" means the cycles from the accepted `setup` to the last frame-register write. Line registers are kept in two banks: line setup writes the next row's bank, and one commit at `col = 1055` makes it current (ruling R33).
+A `setup` pulse starts frame setup only inside the start window: vertical blanking with at least `FRAME_SETUP_BUDGET` cycles left before the `line_tick` of row `V_TOTAL − 1`, i.e. at frame position `row·H_TOTAL + col ≤ (V_TOTAL − 1)·H_TOTAL + H_ACTIVE − FRAME_SETUP_BUDGET` (row 611, column 800 at 800x600). A pulse outside the window is latched and starts frame setup at row `V_ACTIVE` of the next vertical blanking, so the frame after it is still drawn from the previous view (ruling R45). A `setup` pulse while frame setup is busy restarts it from the newer `view`. With no `setup` since reset, frame setup runs once on the all-zero view (`M_CALIB`). "Frame setup cycles" means the cycles from the accepted `setup` to the last frame-register write. Line registers are kept in two banks: line setup writes the next row's bank, and one commit at `col = 1055` makes it current (ruling R33).
 
 Three phases, and work may only happen in the phase that can afford it:
 
