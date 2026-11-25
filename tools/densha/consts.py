@@ -51,6 +51,10 @@ POWER_CUTOUT_KMH = (0, 15, 30, 50, 70, 88, 100)
 LIMIT_GREEN_KMH = 95
 LIMIT_YELLOW_KMH = 45
 
+# ------------------------------------------------------- console (ruling R47)
+DEBOUNCE_CYCLES = 400_000       # 10 ms at CLK_PIX_HZ: an input must be stable this long
+RGB_DIM_LOG2 = 2                # LD16/LD17 red lit 1 cycle in 4 during the strobe on-phase
+
 # ------------------------------------------------------------- §8 layout
 VISOR_TOP = 0
 VISOR_BOT = 79

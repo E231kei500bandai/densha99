@@ -2,7 +2,7 @@
 -- Source of truth: tools/densha/consts.py and tools/densha/tables.py.
 -- camera C
 -- renamed (collide with densha_pkg): A_GREEN -> C_A_GREEN, A_RED -> C_A_RED, A_YELLOW -> C_A_YELLOW
--- inputs sha256 38b4427d8047435c5c70856c5642d930c439a0e64eb70f3e2d7deda48446aa64
+-- inputs sha256 7e892f872847f4ea8531d876ddb89eb0f7417c2820a89f933819e6c501101bec
 --
 -- Arrays are ROMs: read them through a register (architecture §7a). Small ones
 -- become LUTs; which one infers what is stated where the renderer reads it.
@@ -48,6 +48,8 @@ package densha_const_pkg is
      0, 15, 30, 50, 70, 88, 100);
   constant LIMIT_GREEN_KMH : integer := 95;
   constant LIMIT_YELLOW_KMH : integer := 45;
+  constant DEBOUNCE_CYCLES : integer := 400000;
+  constant RGB_DIM_LOG2 : integer := 2;
   constant VISOR_TOP : integer := 0;
   constant VISOR_BOT : integer := 79;
   constant VIEW_TOP : integer := 80;
