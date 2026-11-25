@@ -45,9 +45,9 @@ def landing_drives():
     word = {0: 0, 3: SW(15, 14, 13), 6: 0xFC00}
     words = []
     for p in (2, 4, 5):
-        notches = D.landing_drive(P.CUT_UV[p])
-        words += [word[n] for n in notches]
-        words += [((1 << p) - 1) << (16 - p)] * 3 + [0x03FC] * 3000
+        for target in (P.CUT_UV[p], P.TRAC_LIM_UV[p]):      # R49: both sides of the limit
+            words += [word[n] for n in D.landing_drive(target)]
+            words += [((1 << p) - 1) << (16 - p)] * 3 + [0x03FC] * 3000
     return D.from_frames([0] + words, F, N)
 
 
@@ -73,7 +73,7 @@ def test_s2_drive_pass():
         if name == "reference":
             assert (frames[1893][11], frames[1893][12] >> 16) == (24154680, 349036)
         if name == "p6_settle":
-            assert max(r[11] for r in frames) == 30194250
+            assert max(r[11] for r in frames) == 30194500     # R49 (was 30194250)
             assert frames[-1][13] == 0x100
     print("\nS2 DRIVE PASS: {} scripts, {} frames, twin == VHDL".format(len(scripts), total))
 

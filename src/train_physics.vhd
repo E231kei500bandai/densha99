@@ -1,4 +1,4 @@
--- train_physics: one integration step per frame (architecture §3, §6; ruling R47).
+-- train_physics: one integration step per frame (architecture §3, §6; rulings R47, R49).
 --
 -- Drafted with generative AI (Claude Opus, Stage 2 coder session) for the
 -- CPE 487 final project. Starting point: none.
@@ -6,7 +6,8 @@
 -- On `step` (ignored while a step is running) the inputs are latched and:
 --   S_RATE  brake = EB_UV if eb_dump or ats_brake, else BRAKE_UV(b_notch)
 --           trac  = POWER_UV(p_notch) if p_notch > 0, b_notch = 0, no eb/ats and
---                   vel < cut-out(p_notch), else 0
+--                   vel < cut-out(p_notch) + DRAG_UV, else 0 (R49: under power vel
+--                   never falls below the cut-out, so the km/h readout holds steady)
 --           dec   = DRAG_UV + brake (drag every frame; the clamp absorbs it at rest)
 --           power_cut = p_notch > 0 and (b_notch > 0 or eb_dump or ats_brake)
 --   S_VEL   vel = max(0, vel + trac - dec); 0 on pos_clr or run_en = '0'
@@ -17,8 +18,9 @@
 --   S_WAIT  speed_bcd loaded, done pulses
 -- Step to done is 15 cycles (budget 256, architecture §2); twin STEP_CYCLES.
 -- No upper clamp: VEL_MAX, the highest reachable speed, is asserted below 2^26.
--- p_notch 7 and b_notch 9..15 cannot come from console_input; they read as P0
--- and B8 (fail safe). Twin: tools/densha/physics.py step().
+-- p_notch 7 and b_notch 9..15 cannot come from console_input (fail safe if they
+-- did): p 7 applies no traction, but power_cut still follows p /= 0; b 9..15
+-- brake at the B8 rate. Twin: tools/densha/physics.py step() (which rejects them).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -78,11 +80,12 @@ architecture rtl of train_physics is
     return r;
   end function;
 
-  function cut_rom return cut_rom_t is
+  -- traction limit per notch: the cut-out plus DRAG_UV (R49); 0 for P0 and code 7
+  function lim_rom return cut_rom_t is
     variable r : cut_rom_t := (others => (others => '0'));
   begin
-    for i in 0 to 6 loop
-      r(i) := to_unsigned(POWER_CUTOUT_KMH(i) * UV_PER_KMH, VEL_BITS);
+    for i in 1 to 6 loop
+      r(i) := to_unsigned(POWER_CUTOUT_KMH(i) * UV_PER_KMH + DRAG_UV, VEL_BITS);
     end loop;
     return r;
   end function;
@@ -91,7 +94,7 @@ architecture rtl of train_physics is
     variable m, v : natural := 0;
   begin
     for p in 1 to 6 loop
-      v := POWER_CUTOUT_KMH(p) * UV_PER_KMH - 1 + POWER_UV(p) - DRAG_UV;
+      v := POWER_CUTOUT_KMH(p) * UV_PER_KMH + DRAG_UV - 1 + POWER_UV(p) - DRAG_UV;
       if v > m then
         m := v;
       end if;
@@ -101,7 +104,7 @@ architecture rtl of train_physics is
 
   constant POWER_TBL : rate_rom_t(0 to 7)  := power_rom;
   constant BRAKE_TBL : rate_rom_t(0 to 15) := brake_rom;
-  constant CUT_TBL   : cut_rom_t := cut_rom;
+  constant LIM_TBL   : cut_rom_t := lim_rom;
   constant VEL_MAX   : natural := vel_max_f;
   constant DRAG_U    : unsigned(DEC_BITS - 1 downto 0) := to_unsigned(DRAG_UV, DEC_BITS);
   constant EB_U      : unsigned(DEC_BITS - 1 downto 0) := to_unsigned(EB_UV, DEC_BITS);
@@ -184,7 +187,7 @@ begin
             else
               dec_r <= DRAG_U + resize(BRAKE_TBL(to_integer(b_r)), DEC_BITS);
             end if;
-            if p_r /= 0 and b_r = 0 and emg_r = '0' and vel_r < CUT_TBL(to_integer(p_r)) then
+            if p_r /= 0 and b_r = 0 and emg_r = '0' and vel_r < LIM_TBL(to_integer(p_r)) then
               trac_r <= POWER_TBL(to_integer(p_r));
             else
               trac_r <= (others => '0');

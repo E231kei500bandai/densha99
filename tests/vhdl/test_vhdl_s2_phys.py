@@ -38,8 +38,9 @@ def reference_rows():
     rows += [drv(3, 1)] * 5 + [drv(2, 3, eb=1)] * 5 + [drv(4, ats=1)] * 5  # C: power cut, EB, ATS
     rows += [drv(6)] * 40 + [drv(6, run_en=0)] * 3 + [drv(6)] * 5 + [drv(6, run_en=0, pos_clr=1)]
     rows += [drv(0, 8)] * 4 + [drv(0, 0, eb=1)] * 2                 # braking at rest
-    for p in range(1, 7):                                             # D: exact cut-out landings
-        rows += [CLR] + [drv(n) for n in D.landing_drive(P.CUT_UV[p])] + [drv(p)] * 3
+    for p in range(1, 7):                    # D: exact landings on CUT and on CUT + DRAG (R49)
+        for target in (P.CUT_UV[p], P.TRAC_LIM_UV[p]):
+            rows += [CLR] + [drv(n) for n in D.landing_drive(target)] + [drv(p)] * 3
     return rows
 
 
@@ -98,3 +99,26 @@ def test_s2_phys_position_saturates():
     got, _, _ = run_phys(rows, "s2_phys_sat", GAP=0)
     assert_same(twin_phys(rows), strip_cycles(got), "row")
     assert got[total - 2][3] < P.POS_MAX == got[total - 1][3] == got[-1][3]
+
+
+@pytest.mark.nvc
+def test_s2_phys_codes_console_cannot_send():
+    """R49 F2: p_notch 7 and b_notch 9..15 on a real step (the twin rejects them,
+    so the expected values are worked out here by hand). p 7 applies no
+    traction, b 9..15 brake at the B8 rate, power_cut still follows p /= 0."""
+    drag, b3, b8, eb = 250, 7005, 22017, 27521
+    up6 = 13010 - drag
+    rows = [drv(6)] * 100
+    vel, pos = 100 * up6, up6 * 5050                  # P6 from rest, under every cut-out
+    want = []
+    for row, dec, pc in [(drv(7), drag, 0), (drv(7, 3), drag + b3, 1), (drv(0, 9), drag + b8, 0),
+                         (drv(0, 12), drag + b8, 0), (drv(0, 15), drag + b8, 0),
+                         (drv(2, 10), drag + b8, 1), (drv(7, 15), drag + b8, 1),
+                         (drv(7, eb=1), drag + eb, 1), (drv(7), drag, 0)]:
+        rows.append(row)
+        vel -= dec
+        pos += vel
+        want.append((vel, pos, pc))
+    got, _, _ = run_phys(rows, "s2_phys_codes")
+    assert got[99][2:4] == (100 * up6, up6 * 5050)
+    assert [(r[2], r[3], r[5]) for r in got[100:]] == want

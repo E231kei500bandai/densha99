@@ -5,7 +5,8 @@ Drafted with generative AI (Claude Opus, Stage 2 coder session).
 Hardware path: integer only, every register width-checked through hw.*.
 The step, in the order train_physics.vhd does it:
   S1  brake = EB_UV if (eb_dump or ats) else BRAKE_UV(b)
-      trac  = POWER_UV(p) if p > 0, b = 0, no eb/ats and vel < CUT_UV(p), else 0
+      trac  = POWER_UV(p) if p > 0, b = 0, no eb/ats and vel < CUT_UV(p) + DRAG_UV, else 0
+              (R49: under power vel never falls below CUT_UV(p), so the readout holds)
       dec   = DRAG_UV + brake          (drag every frame; the clamp absorbs it at rest)
       power_cut = p > 0 and (b > 0 or eb_dump or ats)
   S2  vel'  = max(0, vel + trac - dec); 0 on pos_clr or run_en = 0
@@ -34,8 +35,10 @@ BCD_DIGITS = 3
 STEP_CYCLES = 5 + KMH_BITS + 1 + 1
 
 CUT_UV = tuple(c * C.UV_PER_KMH for c in C.POWER_CUTOUT_KMH)
-# highest reachable speed: one notch step taken from just under its cut-out
-VEL_MAX = max(CUT_UV[p] - 1 + C.POWER_UV[p] - C.DRAG_UV for p in range(1, 7))
+# traction applies while vel < TRAC_LIM_UV(p) (ruling R49); P0 never applies it
+TRAC_LIM_UV = (0,) + tuple(CUT_UV[p] + C.DRAG_UV for p in range(1, 7))
+# highest reachable speed: one notch step taken from just under its traction limit
+VEL_MAX = max(TRAC_LIM_UV[p] - 1 + C.POWER_UV[p] - C.DRAG_UV for p in range(1, 7))
 POS_MAX = (1 << POS_BITS) - 1
 
 State = namedtuple("State", "vel pos_q power_cut speed_bcd")
@@ -67,11 +70,11 @@ def step(st, p, b, eb_dump=0, ats=0, run_en=1, pos_clr=0):
     b = hw.u(b, B_BITS, "b_notch")
     brake_rom = hw.rom(C.BRAKE_UV, b, "BRAKE_UV")
     power_rom = hw.rom(C.POWER_UV, p, "POWER_UV")
-    cut = hw.rom(CUT_UV, p, "CUT_UV")
+    lim = hw.rom(TRAC_LIM_UV, p, "TRAC_LIM_UV")
     emerg = 1 if (eb_dump or ats) else 0
     # S1
     brake = C.EB_UV if emerg else brake_rom
-    trac = power_rom if (p > 0 and b == 0 and not emerg and vel < cut) else 0
+    trac = power_rom if (p > 0 and b == 0 and not emerg and vel < lim) else 0
     trac = hw.u(trac, RATE_BITS, "trac")
     dec = hw.add(C.DRAG_UV, hw.u(brake, RATE_BITS, "brake"), DEC_BITS, name="dec")
     power_cut = 1 if (p > 0 and (b > 0 or emerg)) else 0

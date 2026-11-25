@@ -5,6 +5,7 @@ Drafted with generative AI (Claude Opus, Stage 2 coder session).
 import pytest
 
 from densha import console as K
+from densha import consts as C
 from densha import drive as D
 from densha import physics as P
 
@@ -59,12 +60,14 @@ def test_blink_is_frame_bit_2():
 
 @pytest.mark.parametrize("p", [1, 2, 3, 4, 5, 6])
 def test_landing_drive_hits_cutout_exactly(p):
-    notches = D.landing_drive(P.CUT_UV[p])
-    st = P.ZERO
-    for n in notches:
-        st = P.step(st, n, 0)
-    assert st.vel == P.CUT_UV[p]
-    assert P.step(st, p, 0).vel == P.CUT_UV[p] - 250
+    # landings on the traction limit CUT + DRAG (R49) and on CUT itself
+    for target, after in ((P.TRAC_LIM_UV[p], P.CUT_UV[p]),
+                          (P.CUT_UV[p], P.CUT_UV[p] + C.POWER_UV[p] - C.DRAG_UV)):
+        st = P.ZERO
+        for n in D.landing_drive(target):
+            st = P.step(st, n, 0)
+        assert st.vel == target
+        assert P.step(st, p, 0).vel == after
 
 
 def test_stimulus_round_trip(tmp_path):

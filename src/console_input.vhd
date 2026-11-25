@@ -61,6 +61,10 @@ architecture rtl of console_input is
 
   signal raw, s1, s2, q : std_logic_vector(NIN - 1 downto 0) := (others => '0');
   signal cnt : cnt_arr_t := (others => 0);
+  -- both synchroniser stages: keep them adjacent and out of logic optimisation (metastability)
+  attribute ASYNC_REG : string;
+  attribute ASYNC_REG of s1 : signal is "TRUE";
+  attribute ASYNC_REG of s2 : signal is "TRUE";
 
   signal sw_s, gap_s : std_logic_vector(15 downto 0) := (others => '0');
   signal btnc_s, btnu_s, armed_s, dump_s, done_r : std_logic := '0';

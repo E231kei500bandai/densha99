@@ -68,12 +68,12 @@ def test_coast_ten_seconds_from_60():
 
 # ------------------------------------------------------------------- the step
 def test_vel_max_bound():
-    assert P.VEL_MAX == 30194259 and P.VEL_MAX < (1 << P.VEL_BITS)
+    assert P.VEL_MAX == 30194509 and P.VEL_MAX < (1 << P.VEL_BITS)   # R49 (was 30194259)
     st, top = P.ZERO, 0
     for _ in range(5000):
         st = P.step(st, 6, 0)
         top = max(top, st.vel)
-    assert top <= P.VEL_MAX and P.kmh(top) == 100
+    assert top == 30194500 and top <= P.VEL_MAX and P.kmh(top) == 100   # R49 (was 30194250)
 
 
 def test_every_notch_settles_at_its_cutout():
@@ -85,11 +85,15 @@ def test_every_notch_settles_at_its_cutout():
 
 
 def test_cutout_is_strict():
-    # at exactly the cut-out the notch gives no traction
+    # R49: traction while vel < CUT + DRAG; at exactly that limit, none
+    lim = P.CUT_UV[3] + C.DRAG_UV
+    assert P.TRAC_LIM_UV[3] == lim
+    st = P.step(at(lim), 3, 0)
+    assert st.vel == P.CUT_UV[3]
+    st = P.step(at(lim - 1), 3, 0)
+    assert st.vel == lim - 1 + C.POWER_UV[3] - C.DRAG_UV
     st = P.step(at(P.CUT_UV[3]), 3, 0)
-    assert st.vel == P.CUT_UV[3] - C.DRAG_UV
-    st = P.step(at(P.CUT_UV[3] - 1), 3, 0)
-    assert st.vel == P.CUT_UV[3] - 1 + C.POWER_UV[3] - C.DRAG_UV
+    assert st.vel == P.CUT_UV[3] + C.POWER_UV[3] - C.DRAG_UV
 
 
 def test_power_and_brake_together():
@@ -191,3 +195,25 @@ def test_bcd_exhaustive():
 def test_speed_bcd_follows_new_velocity():
     st = P.step(at(45 * K - C.POWER_UV[6] + C.DRAG_UV), 6, 0)
     assert st.vel == 45 * K and st.speed_bcd == 0x045
+
+
+# ------------------------------------------------- steady readout under power (R49 F3)
+@pytest.mark.parametrize("p", [1, 2, 3, 4, 5, 6])
+def test_readout_steady_at_cutout(p):
+    """Holding P(p) at its cut-out: once the display first reads the cut-out
+    speed it never changes, and from the first frame at or above CUT(p) the
+    speed never drops below it, for 2 000 frames."""
+    k = C.POWER_CUTOUT_KMH[p]
+    st, n = P.ZERO, 0
+    while P.kmh(st.vel) != k:
+        st = P.step(st, p, 0)
+        n += 1
+        assert n < 10000
+    shown_bad = below = 0
+    reached = False
+    for _ in range(2000 + 50):
+        st = P.step(st, p, 0)
+        shown_bad += P.kmh(st.vel) != k or st.speed_bcd != P.bcd(k, 8, 3)
+        reached = reached or st.vel >= P.CUT_UV[p]
+        below += reached and st.vel < P.CUT_UV[p]
+    assert reached and (shown_bad, below) == (0, 0), (shown_bad, below)
