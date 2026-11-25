@@ -21,8 +21,8 @@ NUMPY_ALLOWED = {"arange", "asarray", "full", "where", "zeros", "int64", "uint16
 # route3d.py
 GPU_PKG = os.path.join(PKG, "gpu")
 GPU_HARDWARE_PATH = ["consts.py", "units.py", "geom.py", "raster.py", "engine.py", "scene.py",
-                     "scanout.py"]
-GPU_OFFLINE = ["tables.py", "textures.py", "meshes.py", "route3d.py"]
+                     "scanout.py", "sky.py", "hud.py"]
+GPU_OFFLINE = ["tables.py", "textures.py", "meshes.py", "route3d.py", "hudart.py"]
 GPU_NUMPY_EXTRA = {"left_shift", "right_shift", "maximum", "minimum", "repeat", "cumsum", "stack",
                    "concatenate", "uint8"}
 # attribute names that compute non-integer results or divide, on any object

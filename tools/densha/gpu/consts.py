@@ -44,7 +44,8 @@ SCREEN_BITS = 21                # sx, sy: signed, 4 subpixel bits; |x| < 2^17 at
                                 # projects to 2^19 subpixels, plus CXB*16: needs 21 (7b said 20)
 CLIP_T_BITS = 16                # near-clip parameter: 16-bit fraction (t = 2^16 is 1)
 UREL_BITS = 16                  # u, v after per-triangle rebasing: signed 12.4 (|u| < 2048 texels)
-TRI_UV_SPAN = 512 << SUB_BITS   # a triangle's u (or v) span, 12.4; meshes are built inside it
+TRI_UV_SPAN = 528 << SUB_BITS   # a triangle's u (or v) span, 12.4; meshes are built inside it
+                                # (512 texels and a ground segment's overlap)
 IW_BITS = 20                    # interpolated 1/w after the per-triangle normalising shift
 UW_SHIFT = 14                   # u/w = (u * iw) >> 14
 UW_BITS = 23                    # signed
@@ -63,6 +64,13 @@ TRIG_BITS = 16
 
 # route centreline (the camera pose is a function of pos_mm alone, R40)
 CL_LOG2 = 13                    # one entry per 8,192 mm of route
+# the curve (M4): one constant-radius left curve per leg, in the houses section. The
+# heading turns CURVE_DH yaw steps per centreline entry, exactly, so a curved segment
+# of any ladder length ends on a whole heading: radius 8192 * 4096 / (2 pi * 8)
+# = 667,544 mm. It starts and ends on 64 m boundaries, so every ground segment is
+# wholly straight or wholly curved.
+CURVE_DH = -8                   # yaw steps per 8,192 mm (negative: left)
+CURVE_SECTIONS = 3              # 192 m of curve: 188 steps, 16.5 degrees
 
 # pixel reciprocal ROM: 2048 x 18, index = 12-bit rounded mantissa - 2048
 REC_PIX_ENTRIES = 2048
@@ -133,7 +141,44 @@ DSP_UNITS = (
     ("setup: edge products and gradients, 66-bit, time-shared", 12),
     ("pixel: u = uw*w, v = vw*w, 41-bit", 4),
     ("scan-out", 0),
+    ("scene build on the curve: pose interpolation 3, lateral offset 2 (time-shared)", 1),
+    ("sky line setup: gradient 3 multiplies on one time-shared DSP", 1),
+    ("sky pixel: cloud blend, three 6 x 4-bit products in LUTs", 0),
+    ("HUD face", 0),
 )
+
+# ------------------------------------------------------------------ cost table (M4, against §7b)
+# Every figure below is computed or asserted by a test (test_gpu_frame, test_gpu_m4,
+# the 16 m route sweep in test_gpu_scene); this block is the summary.
+#
+# Buffers (RAMB36)                                   used   limit
+#   colour x 2, depth x 1 (lanes 4Kx9, 16Kx2, 32Kx1)    90      90
+#   smoothing 'hv' line RAM (not in the default)          0      (one RAMB18 if chosen)
+# ROMs (bits -> RAMB36)                              bits    RAMB36
+#   textures (51 palettes, 4-bit texels, all mips)   447,108   13
+#   meshes (56 models; test fixtures excluded)       190,928    6
+#   pixel reciprocal 2048 x 18                        36,864    1
+#   sine, quarter wave 1,025 x 15                     15,375    1
+#   lineside 1,039 x 79 + index + sections 3 bits     85,676    3
+#   centreline 2,049 x 62                            127,038    4
+#   fog 128 x 4                                          512    1
+#   sky hills 2 x 1,024 x 6 + numerals 10 x 24 x 32 x 2  27,648    1  (two RAMB18 halves)
+#   banner font 55 x 16 x 16 x 2                      28,160    1
+#   total                                                      31 of 32
+# DSP multipliers: DSP_UNITS above, 28 of 64.
+# Dividers: two, as §7b: the reciprocal-depth divider (unrolled, one per cycle) and the
+#   shared divider (setup's area reciprocal and 6 edge quotients per triangle, near-clip t).
+#   The sky and HUD layers divide nothing (the gradient's 1/160 is a multiply by 205 >> 15).
+# Pipeline stages: vertex 24 (rotation 2, divider 21, multiply 1); setup 24 cycles a triangle
+#   (sequential); pixel DRAIN_DEPTH = 16; scan-out smoothing 1; sky layer 4; HUD face 3.
+# Scanline layers (per screen row, in the 256-cycle blanking): flat text engine (unchanged),
+#   sky 19 cycles (gradient 3, cloud lobe rows 15, pan 1), HUD face 4. Line buffers: HUD
+#   numerals 7 codes x 5 bits; banners reuse the flat engine's 25-cell line buffer.
+# Worst frame on the route (16 m sweep, eye 1,800, pos 4,308,992 mm), cycles by phase:
+#   clear 84,000 | scene cull 52 | instances 912 | vertices 2,048 | near clip 56 |
+#   setup 23,856 | spans 76,152 | pixels 252,068 | drain 8,976 | total 448,120 of 600,000
+#   (frame 663,168). Worst on a curve 417,610. Set up at most 1,444 of 1,536;
+#   rasterised at most 857 of 1,024. The swap never repeats a buffer on the route.
 
 # ------------------------------------------------------------------ look choices (R40 condition 4)
 Look = namedtuple("Look", "dither eye_h smooth")
@@ -150,20 +195,32 @@ Texture = namedtuple("Texture", "name levels palette cut")
 # A model: verts (n, 3) signed mm, uvs (n, 2) 12.4 texels, tris (m, 3) indices,
 # tex (m,) texture ids, shade (m, 2) 4-bit shades (plain, mirrored), flags (m,) bit 0
 # two-sided, bit 1 cut-out.
-Model = namedtuple("Model", "name verts uvs tris tex shade flags radius zfar patch")
+Model = namedtuple("Model", "name verts uvs tris tex shade flags radius zfar patch sdx")
 # zfar: the model is not emitted beyond this depth (small things stop at a few pixels).
 # patch (m,): a triangle's patch class, 0 for none; the shade is darkened by
 # PATCH_DARK[instance tone][class] (grass in patches, one 4 x 6 x 2-bit LUT).
+# sdx (n,): -1, 0 or +1 per vertex. A line model (wires) is groups of four vertices
+# a-, a+, b+, b- with FLAG_LINE triangles: after projection each vertex moves
+# LINE_HALF subpixels across the line's minor screen axis (x when the line is
+# steeper than 45 degrees, y otherwise), so a wire is one buffer pixel wide at
+# every depth. Line triangles are never near-clipped; one that crosses the near
+# plane is dropped.
 # An instance: model id, world x / y / z (mm), yaw (YAW_STEPS index), mirror bit, and a
 # 2-bit variant that selects the row of PATCH_DARK.
 Instance = namedtuple("Instance", "model wx wy wz yaw mirror tone", defaults=(0,))
 FLAG_TWO_SIDED = 1
 FLAG_CUT = 2
+FLAG_LINE = 4
+FLAG_EMIT = 8                   # a lamp lens: its palette colour is written exactly (no shade,
+                                # fog or dither): one mux before the write
+LINE_HALF = 8                   # subpixels: half a buffer pixel
 
 # ------------------------------------------------------------------ the world (mm, rail top = 0)
 BED_Y = -200                    # ballast top
 SHOULDER_X = 1700               # ballast top edge
 TOE_X = 2500                    # foot of the ballast slope
+BEVEL_X = 2200                  # the dark shoulder (#444) runs SHOULDER_X .. BEVEL_X
+BEVEL_Y = -520
 GRASS_Y = -600                  # embankment ground level
 RAIL_X = 533                    # rail centre (1067 mm gauge)
 RAIL_HALF = 32                  # rail head half width (near segments)
@@ -175,6 +232,8 @@ SLEEPER_PITCH_LOG2 = 11         # 2,048 mm
 # ground ladder: (segment length log2, first z, end z) relative to the camera. Segment
 # lengths keep every triangle inside TRI_UV_SPAN at that level's texel size.
 LADDER = ((14, -16384, 65536), (16, 65536, 393216))
+GROUND_OVERLAP = (128, 1024)    # mm per ladder level: each ground segment runs on this far
+                                # under the next (an eighth of a pixel or more at its depth)
 GRASS_VARIANTS = 4              # grass shade patterns, picked per ground segment
 PATCH_DARK = ((0, 0, 2, 1, 0, 2), (0, 1, 0, 2, 1, 0), (0, 2, 1, 0, 2, 1), (0, 0, 1, 2, 0, 1))
 # embankment (houses section): a berm to BERM_X, then a slope down to LOW_Y at LOW_X
@@ -194,13 +253,12 @@ MESS_SAG = 900                  # messenger sag at mid-span
 STAGGER = 150                   # contact wire offset from the centreline at the masts, alternating
 WIRE_PIECE_LOG2 = 13            # wires are drawn in 8,192 mm pieces
 WIRE_END = 196608               # wires past 200 m are mostly fog
-WIRE_W_LOG2 = (4, 5, 6, 7, 8, 9)    # width classes: a piece of class a is 2^a mm wide at its
-                                    # near end and 2^(a+1) at its far end; it takes the smallest
-                                    # a with both ends at least one buffer pixel wide
+WIRE_START = 16384              # wires start at the first mast at least this far ahead
 SCENE_Z_FAR = 327680            # nothing is built beyond this depth (solid fog)
 TOWER_END = SCENE_Z_FAR
-CURTAIN_Z = SCENE_Z_FAR         # the horizon curtain: one fogged quad from below the ground up
+CURTAIN_Z = SCENE_Z_FAR         # the horizon curtain: one fogged quad from CURTAIN_LOW up
                                 # to eye height, so every buffer row under the horizon is drawn
+CURTAIN_LOW = -30000            # mm below the eye: to buffer row 126 (camera y is s16)
 SCENE_BEHIND = 16384            # lineside entries are read from this far behind the camera
 
 # route sections (ROUTE3D): one kind per 64 m of route

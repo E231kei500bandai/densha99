@@ -37,14 +37,16 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
         if good.any():
             rz[good] = U.udiv_vec(G.RZ_NUM_LOG2, z[good])
         sx, sy = geom.project(np.where(good, x, 0), np.where(good, y, 0), rz)
+        if m.sdx.any():
+            sx, sy = line_offsets(sx, sy, m.sdx)
         uv = m.uvs
         for t in range(len(m.tris)):
             i0, i1, i2 = (int(k) for k in m.tris[t])
             idx = (i0, i2, i1) if inst.mirror else (i0, i1, i2)
             if not (ok[i0] and ok[i1] and ok[i2]):
                 continue                                   # outside the vertex formats: dropped
-            fr = front[i0] + front[i1] + front[i2]
-            if fr == 0:
+            fr = int(front[i0]) + int(front[i1]) + int(front[i2])
+            if fr == 0 or (fr < 3 and int(m.flags[t]) & G.FLAG_LINE):
                 continue
             if fr == 3:
                 tris = [tuple((int(sx[i]), int(sy[i]), int(rz[i]), int(uv[i, 0]), int(uv[i, 1]))
@@ -81,6 +83,23 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
     return buf, cnt
 
 
+def line_offsets(sx, sy, sdx):
+    """Screen-space lines: in each group of four vertices (a-, a+, b+, b-)
+    move each vertex LINE_HALF subpixels across the minor axis of a -> b."""
+    sx = sx.copy()
+    sy = sy.copy()
+    for g in range(0, sdx.size, 4):
+        dx = sx[g + 2] - sx[g]
+        dy = sy[g + 2] - sy[g]
+        steep = (dx if dx >= 0 else -dx) < (dy if dy >= 0 else -dy)
+        for i in range(g, g + 4):
+            if steep:
+                sx[i] = sx[i] + sdx[i] * G.LINE_HALF
+            else:
+                sy[i] = sy[i] + sdx[i] * G.LINE_HALF
+    return sx, sy
+
+
 def cycles(cnt):
     """The frame's cycles by the cost model in consts.COST (serial worst case:
     nothing is assumed to overlap)."""
@@ -90,6 +109,37 @@ def cycles(cnt):
             c.vertex * cnt["vertices"] + c.vertex_latency + c.clip * cnt["clipped"] +
             c.setup * cnt["setup"] + c.span * cnt["rows"] + c.pixel * cnt["tested"] +
             c.drain * cnt["rast"])
+
+
+def swap_sequence(cycles_per_view, frame_cycles=G.FRAME_CYCLES):
+    """§7b frame sequencing. At each frame_tick the buffers swap only if the
+    engine has finished the back buffer; otherwise the front buffer is shown
+    again and the engine carries on. After a swap the engine starts on the
+    newest view (views that arrived while it was late are never drawn).
+
+    cycles_per_view[k]: the engine's cycles for the view latched at tick k.
+    Returns, for each tick k = 1 .. n, the index of the view on screen in
+    the frame that tick starts (a repeat when it equals the one before)."""
+    shown = []
+    front = -1
+    job = 0
+    left = cycles_per_view[0]
+    for k in range(1, len(cycles_per_view) + 1):
+        left = left - frame_cycles
+        if job >= 0 and left <= 0:
+            front = job                                 # swap
+            if k < len(cycles_per_view):
+                job = k
+                left = cycles_per_view[k]
+            else:
+                job = -1
+        shown.append(front)
+    return shown
+
+
+def repeats(shown):
+    """Ticks at which the front buffer was shown again."""
+    return [k for k in range(1, len(shown)) if shown[k] == shown[k - 1]]
 
 
 def render_view(view, look=G.LOOK_DEFAULT):

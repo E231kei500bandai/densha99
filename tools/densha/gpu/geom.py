@@ -12,17 +12,25 @@ from . import units as U
 
 
 def pose(pos_mm):
-    """(x, z, heading) of the camera: centreline entry pos >> CL_LOG2, then
-    the remainder along that entry's heading (2 multiplies)."""
+    """(x, z, heading) of the centreline at pos_mm: entries k = pos >> CL_LOG2
+    and k + 1 of the centreline table, the position and the heading each
+    interpolated linearly by the remainder (3 multiplies; the heading step
+    between entries is at most |CURVE_DH|, so its product is small)."""
     hw.u(pos_mm, 24, "pos_mm")
     k = pos_mm >> G.CL_LOG2
     d = pos_mm & ((1 << G.CL_LOG2) - 1)
-    x0, z0, h = hw.rom(T.CENTRELINE, k, "CENTRELINE")
-    dx = (d * T.SIN[h]) >> G.TRIG_FRAC
-    dz = (d * T.COS[h]) >> G.TRIG_FRAC
-    x = hw.s(x0 + dx, G.WORLD_BITS, "cam.x")
-    z = hw.s(z0 + dz, G.WORLD_BITS, "cam.z")
+    x0, z0, h0 = hw.rom(T.CENTRELINE, k, "CENTRELINE")
+    x1, z1, h1 = hw.rom(T.CENTRELINE, k + 1, "CENTRELINE")
+    dh = ((h1 - h0 + (G.YAW_STEPS >> 1)) & (G.YAW_STEPS - 1)) - (G.YAW_STEPS >> 1)
+    x = hw.s(x0 + (((x1 - x0) * d) >> G.CL_LOG2), G.WORLD_BITS, "cam.x")
+    z = hw.s(z0 + (((z1 - z0) * d) >> G.CL_LOG2), G.WORLD_BITS, "cam.z")
+    h = (h0 + ((dh * d) >> G.CL_LOG2)) & (G.YAW_STEPS - 1)
     return x, z, h
+
+
+def heading_signed(h):
+    """A yaw index as a signed angle, -YAW_STEPS/2 .. YAW_STEPS/2 - 1."""
+    return ((h + (G.YAW_STEPS >> 1)) & (G.YAW_STEPS - 1)) - (G.YAW_STEPS >> 1)
 
 
 def instance_offset(inst, cam, eye_h):

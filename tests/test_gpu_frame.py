@@ -13,7 +13,7 @@ from densha import consts as C
 from densha import render
 from densha.fixtures import CRUISING, PERFECT_STOP, STATION_STOP, motion_frames
 from densha.gpu import consts as G
-from densha.gpu import engine, meshes, route3d, scanout, scene, tables, textures
+from densha.gpu import engine, hudart, meshes, route3d, scanout, scene, tables, textures
 import densha_sim
 
 SHOT_DIR = os.path.join(ROOT, "docs", "shots")
@@ -84,7 +84,12 @@ def test_roms_fit_32_ramb36():
         "fog": 1,
         "centreline": _ceil(len(tables.CENTRELINE) * (2 * G.WORLD_BITS + G.YAW_LOG2),
                             G.RAMB36_BITS),
+        # M4 scanline layers: hill profiles and the numerals share one RAMB36
+        # (two RAMB18 halves), the banner font another
+        "sky hills + numerals": _ceil(sum(hudart.rom_bits()[:2]), G.RAMB36_BITS),
+        "banner font": _ceil(hudart.rom_bits()[2], G.RAMB36_BITS),
     }
+    assert hudart.rom_bits()[0] <= G.RAMB36_BITS // 2 and hudart.rom_bits()[1] <= G.RAMB36_BITS // 2
     assert sum(blocks.values()) <= G.ROM_RAMB36_MAX, blocks
 
 
@@ -107,15 +112,15 @@ def _sha_frame(frame):
     return hashlib.sha256(densha_sim.rgb12_text(frame).encode("ascii")).hexdigest()
 
 
-SIM3D_VIEWS = {"sim3d_cruising": CRUISING, "sim3d_station_stop": STATION_STOP,
-               "sim3d_perfect_stop": PERFECT_STOP}
+SIM3D_VIEWS = dict(densha_sim.SIM3D)
 
 
 @pytest.fixture(scope="module")
 def sim3d_frames(cruising):
     out = {"sim3d_cruising": cruising[0]}
-    for k in ("sim3d_station_stop", "sim3d_perfect_stop"):
-        out[k] = engine.render_view(SIM3D_VIEWS[k])[0]
+    for k in SIM3D_VIEWS:
+        if k not in out:
+            out[k] = engine.render_view(SIM3D_VIEWS[k])[0]
     return out
 
 
@@ -164,10 +169,16 @@ def test_scene_places_nothing_wholly_behind_the_near_plane():
 
 
 def test_the_flat_renderer_is_not_touched_by_the_3d_frame(cruising):
+    """The visor and the shelf are the flat renderer's rows, except the
+    numeral band the HUD face (gpu/hud.py) draws instead of the 4x line."""
+    from densha.gpu import hud
     flat = render.render(CRUISING)
     f = cruising[0]
     assert (f[:G.VIEW_TOP] == flat[:G.VIEW_TOP]).all()
-    assert (f[G.VIEW_TOP + 2 * G.BH:] == flat[G.VIEW_TOP + 2 * G.BH:]).all()
+    shelf = [y for y in range(G.VIEW_TOP + 2 * G.BH, C.V_ACTIVE)
+             if not hud.NUM_Y0 - 2 <= y < hud.NUM_Y0 + hud.NUM_ROWS + hud.NUM_SHADOW]
+    diff = [y for y in shelf if not (f[y] == flat[y]).all()]
+    assert not diff, diff[:3]
 
 
 # ---------------------------------------------------------------- scan-out smoothing
@@ -203,8 +214,7 @@ def test_horizontal_smoothing_means_odd_columns_and_keeps_even():
 def test_vertical_smoothing_means_odd_lines_only():
     col = np.full((G.BH, G.BW), 0x888, dtype=np.int64)
     col[50] = 0x000 + 0x444
-    fr = render.frame_setup(CRUISING)
-    rows = scanout.scene_rows(col, fr, G.LOOK_DEFAULT._replace(smooth="hv"))
+    rows = scanout.scene_rows(col, 0, G.LOOK_DEFAULT._replace(smooth="hv"))
     y_even = G.VIEW_TOP + 2 * 50
     assert rows[y_even][300] == 0x444
     assert rows[y_even + 1][300] == 0x666           # (4 + 8) >> 1 with any rounding bit

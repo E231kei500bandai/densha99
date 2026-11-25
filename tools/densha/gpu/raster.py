@@ -20,7 +20,7 @@ from . import consts as G
 from . import tables as T
 from . import units as U
 
-Setup = namedtuple("Setup", "verts x0 y0 iw0 uw0 vw0 grad lo hi s lod tex shade cut")
+Setup = namedtuple("Setup", "verts x0 y0 iw0 uw0 vw0 grad lo hi s lod tex shade cut emit")
 
 
 class Buffers(object):
@@ -111,7 +111,7 @@ def setup(tri, tex, shade, flags):
 
     verts = [(x0, y0), (x1, y1), (x2, y2)]
     return Setup(verts, x0, y0, iw[0], uw[0], vw[0], grad, lo, hi, s, lod, tex, shade,
-                 bool(flags & G.FLAG_CUT))
+                 bool(flags & G.FLAG_CUT), bool(flags & G.FLAG_EMIT))
 
 
 # ---------------------------------------------------------------- edges
@@ -269,6 +269,13 @@ def draw(st, buf, look, cnt):
     c, keep = sample(st.tex, st.lod, u, v, st.cut)
     if not keep.all():
         px, py, code, c = px[keep], py[keep], code[keep], c[keep]
+    if st.emit:
+        # a lamp lens (FLAG_EMIT): the palette colour exactly, no shade, fog or dither
+        rgb = U.pack12(c >> 2)
+        buf.colour[py, px] = rgb
+        buf.depth[py, px] = code
+        cnt["written"] += int(px.size)
+        return
     c = (c * (st.shade + 1)) >> G.SHADE_BITS
     f = np.asarray(T.FOG, dtype=np.int64)[code >> G.FOG_INDEX_SHIFT]
     c = U.lerp(c, np.asarray(G.HAZE, dtype=np.int64)[None, :], f[:, None], G.FOG_BITS)

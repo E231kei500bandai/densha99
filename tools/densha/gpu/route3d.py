@@ -6,7 +6,8 @@ gabled houses with a truss overpass, then the denser blocks with the yellow
 approach signal 600 m before a stop line, then the next station.
 
 Two ROMs come out of it:
-  SECTIONS   one section kind per 64 m of route (2 bits)
+  SECTIONS   one section kind per 64 m of route (2 bits) and the curve flag
+             (1 bit), built in tables.py with the centreline they shape
   LINESIDE   every non-periodic instance, sorted by route distance, with
              LS_INDEX[k], the first entry at or past k << SECTION_LOG2, so
              the scene build starts reading where the camera is
@@ -21,6 +22,7 @@ from collections import namedtuple
 
 from .. import consts as C
 from . import consts as G
+from . import tables as T
 from .meshes import MODEL_ID, MODELS
 
 Entry = namedtuple("Entry", "d dx dy model yaw mirror")
@@ -42,38 +44,56 @@ def _h(*k):
     return h
 
 
-def _sections():
-    """The kind of every 64 m of route. Platforms (and 64 m either side) are
-    stations; OUTSKIRTS_LEN after each platform is outskirts, BLOCKS_LEN
-    before the next is blocks, and between them houses. Past the last
-    platform the line runs on through outskirts."""
-    n = ROUTE_END >> G.SECTION_LOG2
-    kind = [G.SEC_OUTSKIRTS] * n
-    pfs = C.ROUTE
-    for a, b in zip(pfs[:-1], pfs[1:]):
-        lo, hi = a.end, b.start
-        for k in range(n):
-            d = k << G.SECTION_LOG2
-            if lo <= d < hi:
-                if d < lo + G.OUTSKIRTS_LEN:
-                    kind[k] = G.SEC_OUTSKIRTS
-                elif d + SEC > hi - G.BLOCKS_LEN:
-                    kind[k] = G.SEC_BLOCKS
-                else:
-                    kind[k] = G.SEC_HOUSES
-    for pf in pfs:
-        k0 = max(pf.start - SEC, 0) >> G.SECTION_LOG2
-        k1 = (pf.end + SEC) >> G.SECTION_LOG2
-        for k in range(k0, min(k1 + 1, n)):
-            kind[k] = G.SEC_STATION
-    return tuple(kind)
-
-
-SECTIONS = _sections()
+SECTIONS = T.SECTIONS
+CURVED = T.CURVED
 
 
 def section_at(d):
     return SECTIONS[d >> G.SECTION_LOG2]
+
+
+def ground_y(d, dx):
+    """The height of the ground surface at route distance d, dx across the
+    track (the ground model's profile): what a tree or a house stands on."""
+    ax = abs(dx)
+    if ax <= G.SHOULDER_X:
+        return G.BED_Y
+    if ax <= G.BEVEL_X:
+        return G.BED_Y + (G.BEVEL_Y - G.BED_Y) * (ax - G.SHOULDER_X) // (G.BEVEL_X - G.SHOULDER_X)
+    if ax <= G.TOE_X:
+        return G.BEVEL_Y + (G.GRASS_Y - G.BEVEL_Y) * (ax - G.BEVEL_X) // (G.TOE_X - G.BEVEL_X)
+    if section_at(d) != G.SEC_HOUSES or ax <= G.BERM_X:
+        return G.GRASS_Y
+    if ax >= G.LOW_X:
+        return G.LOW_Y
+    return G.GRASS_Y + (G.LOW_Y - G.GRASS_Y) * (ax - G.BERM_X) // (G.LOW_X - G.BERM_X)
+
+
+def footprint(name):
+    """Half width (mm) of a model's footprint in any yaw: the radius of its
+    lowest ring of vertices."""
+    m = MODELS[MODEL_ID[name]]
+    lo = m.verts[:, 1].min()
+    low = m.verts[m.verts[:, 1] <= lo + 2500]
+    return int(max((int(v[0]) ** 2 + int(v[2]) ** 2) for v in low) ** 0.5) + 1
+
+
+def _curve_starts():
+    out = []
+    for k in range(len(CURVED)):
+        if CURVED[k] and (k == 0 or not CURVED[k - 1]):
+            out.append(k << G.SECTION_LOG2)
+    return tuple(out)
+
+
+def _gap(d, side):
+    """The view over the drop (M4 look fix 4f): no houses or trees on the
+    left for GAP_LEN from the start of each curve."""
+    return side < 0 and any(a <= d < a + GAP_LEN for a in CURVE_STARTS)
+
+
+GAP_LEN = 114688                # 112 m
+CURVE_STARTS = _curve_starts()
 
 
 def platform_end(pf):
@@ -102,6 +122,18 @@ def _lineside():
         if 0 <= d < LINESIDE_END:
             out.append(Entry(d, dx, dy, MODEL_ID[name], yaw & (G.YAW_STEPS - 1), mirror))
 
+    def stand(d, name, dx, yaw=0):
+        """A tree, house or block on the ground: its foot at the surface there,
+        and the whole footprint on level ground (never on the slope)."""
+        side = 1 if dx > 0 else -1
+        if _gap(d, side):
+            return
+        r = footprint(name)
+        if section_at(d) == G.SEC_HOUSES and abs(dx) - r < G.LOW_X:
+            if abs(dx) + r > G.BERM_X:
+                dx = side * (G.LOW_X + r)
+        put(d, name, dx, ground_y(d, dx), yaw)
+
     n = len(SECTIONS)
     # --- the continuous lineside: walls, fences, in 16 m pieces (not beside a platform)
     for k in range(n):
@@ -125,29 +157,29 @@ def _lineside():
                         continue
                     d = base + j * 21845 + (h >> 8) % 12000
                     x = side * (6000 + (h >> 16) % 14000)
-                    put(d, "tree_a" if h & 4 else "tree_b", x, 0, yaw=h >> 20)
+                    stand(d, "tree_a" if h & 4 else "tree_b", x, yaw=h >> 20)
             h = _h(k, 7)
             if h & 1:
                 side = 1 if h & 2 else -1
-                put(base + (h >> 4) % 50000, "house_r" if h & 4 else "house_b",
-                    side * (26000 + (h >> 12) % 20000), 0, yaw=(h >> 20) & 1 and YAW_QUARTER)
+                stand(base + (h >> 4) % 50000, "house_r" if h & 4 else "house_b",
+                      side * (26000 + (h >> 12) % 20000), yaw=(h >> 20) & 1 and YAW_QUARTER)
         elif kind == G.SEC_HOUSES:
             for side in (-1, 1):
                 d = base + (_h(k, side, 3) % 4000)
                 while d < base + SEC:
                     h = _h(d, side, 4)
-                    x = side * (10500 + (h >> 4) % 9000)
+                    x = side * (12500 + (h >> 4) % 8000)
                     yaw = (YAW_QUARTER if h & 1 else 0) + ((h >> 12) % 81) - 40
                     if (h >> 6) & 3:
-                        put(d, "house_r" if (h >> 2) & 1 else "house_b", x, G.LOW_Y, yaw=yaw)
+                        stand(d, "house_r" if (h >> 2) & 1 else "house_b", x, yaw=yaw)
                     if (h >> 3) & 1:
-                        put(d + 11000, "tree_a" if (h >> 5) & 1 else "tree_b",
-                            side * (8000 + (h >> 20) % 3000), G.LOW_Y, yaw=h >> 8)
+                        stand(d + 11000, "tree_a" if (h >> 5) & 1 else "tree_b",
+                              side * (9000 + (h >> 20) % 2500), yaw=h >> 8)
                     d += 24000 + (h >> 24) % 12000
                 h = _h(k, side, 5)
                 if h & 2:
-                    put(base + (h >> 8) % SEC, "house_r" if h & 1 else "house_b",
-                        side * (26000 + (h >> 16) % 12000), G.LOW_Y, yaw=h >> 4)
+                    stand(base + (h >> 8) % SEC, "house_r" if h & 1 else "house_b",
+                          side * (26000 + (h >> 16) % 12000), yaw=h >> 4)
         elif kind in (G.SEC_BLOCKS, G.SEC_STATION):
             for side in (-1, 1):
                 if kind == G.SEC_STATION and side > 0:
@@ -157,9 +189,9 @@ def _lineside():
                     h = _h(d, side, 8)
                     tall = (h >> 1) & 1
                     x = side * ((15000 if tall else 14000) + (h >> 4) % 10000)
-                    put(d, "block_t" if tall else "block_s", x, 0)
+                    stand(d, "block_t" if tall else "block_s", x)
                     if (h >> 2) & 1 and kind == G.SEC_BLOCKS:
-                        put(d + 11000, "tree_b", side * (6000 + (h >> 20) % 2500), 0, yaw=h >> 8)
+                        stand(d + 11000, "tree_b", side * (6000 + (h >> 20) % 2500), yaw=h >> 8)
                     d += 21000 + (h >> 24) % 12000
     # --- one overpass per houses run, 256 m in, mid-span, angled
     prev = None
@@ -191,7 +223,7 @@ def _lineside():
                 put(pf.start + zb, "bench", 0)
             put(pf.start + 60000, "kiosk", 0)
             put(pf.start + 28000, "nameboard%d" % i, 0)
-            put(pf.stop_line + 30720 if pf.stopping else pf.start + 116000, "nameboard%d" % i, 0)
+            put(pf.stop_line + 20480 if pf.stopping else pf.start + 116000, "nameboard%d" % i, 0)
             put(pf.start + (nsec // 2) * PF_SEC + 6000, "destboard", 0)
         else:
             put(pf.start + 4000, "nameboard%d" % i, 0)
@@ -202,6 +234,7 @@ def _lineside():
 
 
 LINESIDE = _lineside()
+CHORDED = frozenset(MODEL_ID[n] for n in ("fence", "wall"))   # 16 m straight pieces
 
 
 def _index():
@@ -220,7 +253,7 @@ LS_INDEX = _index()
 def rom_bits():
     """The lineside ROM, its index, and the section ROM."""
     ib = max(len(LINESIDE), 1).bit_length()
-    return len(LINESIDE) * G.LINESIDE_BITS + len(LS_INDEX) * ib + len(SECTIONS) * 2
+    return len(LINESIDE) * G.LINESIDE_BITS + len(LS_INDEX) * ib + len(SECTIONS) * 3
 
 
 def passers():

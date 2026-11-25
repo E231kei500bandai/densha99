@@ -60,11 +60,78 @@ def _fog_table():
 FOG = _fog_table()
 
 
+def _sections():
+    """The kind of every 64 m of route (2 bits), and the curve flag (1 bit).
+    Platforms (and 64 m either side) are stations; OUTSKIRTS_LEN after each
+    platform is outskirts, BLOCKS_LEN before the next is blocks, and between
+    them houses. Past the last platform the line runs on through outskirts.
+    Each leg's curve starts one section into its houses run and lasts
+    CURVE_SECTIONS sections (fewer if the run is short)."""
+    from .. import consts as C
+    sec = 1 << G.SECTION_LOG2
+    n = (1 << 24) >> G.SECTION_LOG2
+    kind = [G.SEC_OUTSKIRTS] * n
+    pfs = C.ROUTE
+    for a, b in zip(pfs[:-1], pfs[1:]):
+        for k in range(n):
+            d = k << G.SECTION_LOG2
+            if a.end <= d < b.start:
+                if d < a.end + G.OUTSKIRTS_LEN:
+                    kind[k] = G.SEC_OUTSKIRTS
+                elif d + sec > b.start - G.BLOCKS_LEN:
+                    kind[k] = G.SEC_BLOCKS
+                else:
+                    kind[k] = G.SEC_HOUSES
+    for pf in pfs:
+        k0 = max(pf.start - sec, 0) >> G.SECTION_LOG2
+        k1 = (pf.end + sec) >> G.SECTION_LOG2
+        for k in range(k0, min(k1 + 1, n)):
+            kind[k] = G.SEC_STATION
+    curved = [0] * n
+    k = 0
+    while k < n:
+        if kind[k] == G.SEC_HOUSES:
+            j = k
+            while j < n and kind[j] == G.SEC_HOUSES:
+                j += 1
+            m = min(G.CURVE_SECTIONS, j - k - 1)
+            for i in range(k + 1, k + 1 + m):
+                curved[i] = 1
+            k = j
+        else:
+            k += 1
+    return tuple(kind), tuple(curved)
+
+
+SECTIONS, CURVED = _sections()
+
+
 def _centreline():
-    """(x_mm, z_mm, heading) per 2^CL_LOG2 mm of route. v1 is straight
-    (R40: one curved section is M4 content)."""
+    """(x_mm, z_mm, heading) per 2^CL_LOG2 mm of route: the exact arc
+    integrated in double precision and rounded per entry (no accumulation of
+    rounding), headings whole yaw steps."""
     n = (1 << 24 >> G.CL_LOG2) + 1
-    return tuple((0, k << G.CL_LOG2, 0) for k in range(n))
+    step = 1 << G.CL_LOG2
+    per_sec = 1 << (G.SECTION_LOG2 - G.CL_LOG2)
+    out = []
+    x = z = 0.0
+    h = 0
+    for k in range(n):
+        out.append((int(math.floor(x + 0.5)), int(math.floor(z + 0.5)), h & (G.YAW_STEPS - 1)))
+        sk = k // per_sec
+        dh = G.CURVE_DH if sk < len(CURVED) and CURVED[sk] else 0
+        phi0 = 2 * math.pi * h / G.YAW_STEPS
+        if dh == 0:
+            x += step * math.sin(phi0)
+            z += step * math.cos(phi0)
+        else:
+            kap = 2 * math.pi * dh / G.YAW_STEPS / step
+            phi1 = phi0 + kap * step
+            x += (math.cos(phi0) - math.cos(phi1)) / kap
+            z += (math.sin(phi1) - math.sin(phi0)) / kap
+        h += dh
+    return tuple(out)
 
 
 CENTRELINE = _centreline()
+CURVE_RADIUS = G.YAW_STEPS * (1 << G.CL_LOG2) / (2 * math.pi * -G.CURVE_DH)

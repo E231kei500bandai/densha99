@@ -30,11 +30,27 @@ class Builder(object):
         self.name = name
         self.v, self.uv, self.t, self.tex, self.sh, self.fl = [], [], [], [], [], []
         self.pt = []
+        self.sd = []
+        self.warp = None                # (x, y, z) -> (x, y, z): bends a model onto the curve
 
-    def _vert(self, p, uv):
+    def _vert(self, p, uv, sd=0):
+        if self.warp is not None:
+            p = self.warp(p)
         self.v.append(tuple(int(round(c)) for c in p))
         self.uv.append(tuple(int(round(c * G.SUB)) for c in uv))
+        self.sd.append(sd)
         return len(self.v) - 1
+
+    def line(self, a, b, tex):
+        """A screen-space line from a to b, one buffer pixel wide (FLAG_LINE)."""
+        i = [self._vert(a, (0, 0), -1), self._vert(a, (1, 0), 1),
+             self._vert(b, (1, 1), 1), self._vert(b, (0, 1), -1)]
+        for t in ((i[0], i[1], i[2]), (i[0], i[2], i[3])):
+            self.t.append(t)
+            self.tex.append(TEX_ID[tex])
+            self.sh.append((15, 15))
+            self.fl.append(G.FLAG_LINE | G.FLAG_TWO_SIDED)
+            self.pt.append(0)
 
     def poly(self, pts, uvs, tex, normal, flags=0, shade=None, dshade=0, patch=0):
         """A convex planar polygon (3 or 4 corners) as a triangle fan. shade
@@ -71,45 +87,73 @@ class Builder(object):
         r = int(math.ceil(math.sqrt(float((v * v).sum(axis=1).max()))))
         return G.Model(self.name, v, uv, t, np.asarray(self.tex, dtype=np.int64),
                        np.asarray(self.sh, dtype=np.int64), np.asarray(self.fl, dtype=np.int64), r,
-                       zfar, np.asarray(self.pt, dtype=np.int64))
+                       zfar, np.asarray(self.pt, dtype=np.int64),
+                       np.asarray(self.sd, dtype=np.int64))
 
 
 UP = (0, 1, 0)
 
 
 def _strip(b, x0, x1, y0, y1, length, tex, tmm_u, tmm_v, normal, u0=0.0, flags=0, dshade=0,
-           patch=0):
-    """A surface across x0..x1 (heights y0..y1) running z = 0..length."""
+           patch=0, pieces=1):
+    """A surface across x0..x1 (heights y0..y1) running z = 0..length, in
+    `pieces` quads along z (a bent model needs more than one)."""
     du = math.hypot(x1 - x0, y1 - y0) / tmm_u
-    vl = length / tmm_v
-    b.poly([(x0, y0, 0), (x1, y1, 0), (x1, y1, length), (x0, y0, length)],
-           [(u0, 0), (u0 + du, 0), (u0 + du, vl), (u0, vl)], tex, normal, flags, dshade=dshade,
-           patch=patch)
+    for k in range(pieces):
+        za, zb = length * k // pieces, length * (k + 1) // pieces
+        va, vb = za / tmm_v, zb / tmm_v
+        b.poly([(x0, y0, za), (x1, y1, za), (x1, y1, zb), (x0, y0, zb)],
+               [(u0, va), (u0 + du, va), (u0 + du, vb), (u0, vb)], tex, normal, flags,
+               dshade=dshade, patch=patch)
 
 
 GRASS_EDGES = ((2500, 18500, 34500),
-               (2500, 18500, 34500, 66500, 98500, 130000))
+               (2500, 18500, 34500, 66500, 98500, 126000))   # bent on the curve, the outer
+                                                                # edge stays inside 18 bits
 
 
-def ground(level, emb=False):
+CURVE_KAPPA = 2 * math.pi * G.CURVE_DH / G.YAW_STEPS / (1 << G.CL_LOG2)   # rad per mm
+
+
+def arc_warp(p):
+    """Straight model space -> the curve: z is distance along the centreline,
+    x the offset at right angles to it (the scene build's convention)."""
+    x, y, z = p
+    phi = CURVE_KAPPA * z
+    cx = (1 - math.cos(phi)) / CURVE_KAPPA
+    cz = math.sin(phi) / CURVE_KAPPA
+    return (cx + x * math.cos(phi), y, cz - x * math.sin(phi))
+
+
+ARC_PIECES = (2, 4)             # quads along a curved ground segment: 8 m and 16 m chords
+
+
+def ground(level, emb=False, arc=False):
     """One segment of the track bed and its surroundings: level 0 near (16 m),
     level 1 far (64 m). emb: the ground beyond a berm falls to LOW_Y
     (the houses section). Each grass strip carries a patch class, so the
     instance's variant darkens some strips: grass patchy at the scale of the
     strips. Texel sizes keep every triangle inside the ROM's uv span."""
     lg, _, _ = G.LADDER[level]
-    L = 1 << lg
-    b = Builder(ground_name(level, emb))
+    L = (1 << lg) + G.GROUND_OVERLAP[level]  # runs on under the next segment: no crack where
+                                            # the two placements round a millimetre apart
+    b = Builder(ground_name(level, emb, arc))
+    pc = ARC_PIECES[level] if arc else 1
+    if arc:
+        b.warp = arc_warp
     bal = ("ballast_mid1", "ballast_far")[level]
     bal_mm = (32, 128)[level]
     gr = ("grass", "grass_mid")[level]
     gr_mm = (64, 128)[level]
     _strip(b, -G.SHOULDER_X, G.SHOULDER_X, G.BED_Y, G.BED_Y, L, bal, bal_mm, bal_mm, UP,
-           u0=(2048 - G.SHOULDER_X) / bal_mm)
+           u0=(2048 - G.SHOULDER_X) / bal_mm, pieces=pc)
     for sgn in (-1, 1):
-        x0, x1 = sgn * G.SHOULDER_X, sgn * G.TOE_X
-        n = (sgn * 0.4, 0.8, 0)
-        _strip(b, x0, x1, G.BED_Y, G.GRASS_Y, L, "gravel", 32, (32, 128)[level], n)
+        # the bevelled shoulder in dark gravel, then the short toe in the cess's
+        x0, x1, x2 = sgn * G.SHOULDER_X, sgn * G.BEVEL_X, sgn * G.TOE_X
+        _strip(b, x0, x1, G.BED_Y, G.BEVEL_Y, L, "gravel_dark", 32, (32, 128)[level],
+               (sgn * (G.BED_Y - G.BEVEL_Y), G.BEVEL_X - G.SHOULDER_X, 0), pieces=pc)
+        _strip(b, x1, x2, G.BEVEL_Y, G.GRASS_Y, L, "gravel", 32, (32, 128)[level],
+               (sgn * (G.BEVEL_Y - G.GRASS_Y), G.TOE_X - G.BEVEL_X, 0), pieces=pc)
     edges = GRASS_EDGES[level]
     for side, sgn in enumerate((-1, 1)):
         if emb:
@@ -124,14 +168,14 @@ def ground(level, emb=False):
                 n = UP
             u0 = (x0 % (128 * gr_mm)) / gr_mm
             _strip(b, sgn * x0, sgn * x1, y0, y1, L, gr, gr_mm, gr_mm, n, u0=u0,
-                   patch=1 + (j + 3 * side) % 5)
+                   patch=1 + (j + 3 * side) % 5, pieces=pc)
     rh = (G.RAIL_HALF, 64)[level]
     rv = (64, 128)[level]
     for sgn in (-1, 1):
         c = sgn * G.RAIL_X
-        _strip(b, c - rh, c + rh, 0, 0, L, "railtop", rh * 2 / 8.0, rv, UP)
+        _strip(b, c - rh, c + rh, 0, 0, L, "railtop", rh * 2 / 8.0, rv, UP, pieces=pc)
         x = c - sgn * rh
-        _strip(b, x, x, 0, G.SLEEPER_Y, L, "railside", 22, rv * 2, (-sgn, 0, 0))
+        _strip(b, x, x, 0, G.SLEEPER_Y, L, "railside", 22, rv * 2, (-sgn, 0, 0), pieces=pc)
     return b.model()
 
 
@@ -140,8 +184,12 @@ def ground_cap():
     face of the higher ground, facing the camera, both sides."""
     b = Builder("ground_cap")
     for sgn in (-1, 1):
-        pts = [(sgn * G.BERM_X, G.GRASS_Y, 0), (sgn * G.LOW_X, G.LOW_Y, 0),
-               (sgn * 130000, G.LOW_Y, 0), (sgn * 130000, G.GRASS_Y, 0)]
+        # set half an overlap past the segment boundary: its top edge then lies inside the
+        # level ground's surface (no T-junction with that segment's strips) and in
+        # front of the end of the embankment's overlap (no gap under its slope)
+        zc = G.GROUND_OVERLAP[0] >> 1
+        pts = [(sgn * G.BERM_X, G.GRASS_Y, zc), (sgn * G.LOW_X, G.LOW_Y, zc),
+               (sgn * 126000, G.LOW_Y, zc), (sgn * 126000, G.GRASS_Y, zc)]
         uvs = [(p[0] * sgn / 256.0 - 13, (p[1] - G.LOW_Y) / 256.0) for p in pts]
         b.poly(pts, uvs, "grass_far", (0, 0, -1), dshade=3)
     return b.model()
@@ -153,7 +201,7 @@ def curtain():
     so the top edge is the horizon). Always in solid fog."""
     b = Builder("curtain")
     w = 131000
-    b.poly([(-w, -5000, 0), (w, -5000, 0), (w, 0, 0), (-w, 0, 0)],
+    b.poly([(-w, G.CURTAIN_LOW, 0), (w, G.CURTAIN_LOW, 0), (w, 0, 0), (-w, 0, 0)],
            [(0, 0), (1, 0), (1, 1), (0, 1)], "curtain", (0, 0, -1), shade=15)
     return b.model()
 
@@ -238,17 +286,14 @@ def _mess_y(t):
     return G.MESS_Y - G.MESS_SAG * 4 * t * (1 - t)
 
 
-def wire(kind, wl2, par, k):
+def wire(kind, par, k):
     """Piece k (of 4) of a span starting at a mast of parity par, 8,192 mm
-    long, flat (seen from below), tapered from 2^wl2 mm at its near end to
-    2^(wl2+1) at its far end, so it stays about a pixel wide along its
-    length. The contact wire ('c') runs from +STAGGER to -STAGGER across the
-    span (or back), the messenger ('m') above it with its sag and one
-    dropper at the piece's start."""
+    long, as screen-space lines (one buffer pixel wide at any depth). The
+    contact wire ('c') runs from +STAGGER to -STAGGER across the span (or
+    back), the messenger ('m') above it with its sag and one dropper at the
+    piece's start."""
     L = 1 << G.WIRE_PIECE_LOG2
-    wa = (1 << wl2) >> 1
-    wb = 1 << wl2
-    b = Builder("wire_%s%d%d_%d" % (kind, par, k, wl2))
+    b = Builder("wire_%s%d%d" % (kind, par, k))
     s0 = G.STAGGER if par == 0 else -G.STAGGER
     xa = s0 * (1 - 2 * k / 4.0)
     xb = s0 * (1 - 2 * (k + 1) / 4.0)
@@ -256,12 +301,9 @@ def wire(kind, wl2, par, k):
         ya = yb = G.WIRE_Y
     else:
         ya, yb = _mess_y(k / 4.0), _mess_y((k + 1) / 4.0)
-    b.poly([(xa - wa, ya, 0), (xa + wa, ya, 0), (xb + wb, yb, L), (xb - wb, yb, L)],
-           [(0, 0), (4, 0), (4, 4), (0, 4)], "wire", (0, -1, 0), G.FLAG_TWO_SIDED)
-    if kind == "m" and wl2 <= 6:
-        dw = max(wa >> 1, 8)
-        b.poly([(xa - dw, G.WIRE_Y, 0), (xa + dw, G.WIRE_Y, 0), (xa + dw, ya, 0), (xa - dw, ya, 0)],
-               [(0, 0), (4, 0), (4, 4), (0, 4)], "wire", (0, 0, -1), G.FLAG_TWO_SIDED)
+    b.line((xa, ya, 0), (xb, yb, L), "wire")
+    if kind == "m":
+        b.line((xa, G.WIRE_Y, 0), (xa, ya, 0), "wire")
     return b.model(zfar=G.WIRE_END + L)
 
 
@@ -292,46 +334,33 @@ def fence():
 
 
 def tree(big):
-    """A low-poly tree: a three-sided trunk and a rounded five-sided crown
-    (two rings between a low and a high apex), faceted by the baked sun."""
+    """A tree: a three-sided trunk and a crown of three crossed cut-out quads
+    (60 degrees apart, two-sided) carrying the lumpy lit foliage texture
+    with its dark outline; one fixed shade, so the crown has no facets. The
+    trunk's foot is at y = 0, the surface the instance stands on."""
     b = Builder("tree_a" if big else "tree_b")
-    R, y0 = (2600, 2300) if big else (1900, 1900)
-    H = R * 2.3
-    r = 160
+    R, y0 = TREE_CROWN[big]
+    r = 170
     for i in range(3):
         a0 = 2 * math.pi * i / 3
         a1 = 2 * math.pi * (i + 1) / 3
         p0 = (r * math.sin(a0), r * math.cos(a0))
         p1 = (r * math.sin(a1), r * math.cos(a1))
         n = (math.sin((a0 + a1) / 2), 0, math.cos((a0 + a1) / 2))
-        b.poly([(p0[0], 0, p0[1]), (p1[0], 0, p1[1]), (p1[0], y0 + 500, p1[1]),
-                (p0[0], y0 + 500, p0[1])], [(0, 8), (1, 8), (1, 0), (0, 0)], "bark", n)
+        b.poly([(p0[0], 0, p0[1]), (p1[0], 0, p1[1]), (p1[0], y0 + 600, p1[1]),
+                (p0[0], y0 + 600, p0[1])], [(0, 8), (1, 8), (1, 0), (0, 0)], "bark", n)
     leaves = "leaves" if big else "leaves_b"
-    bot = np.array((0, y0, 0), dtype=float)
-    top = np.array((0, y0 + H, 0), dtype=float)
-
-    def ring(rr, y, off):
-        return [np.array((rr * math.sin(2 * math.pi * (i + off) / 5), y,
-                          rr * math.cos(2 * math.pi * (i + off) / 5))) for i in range(5)]
-    r1 = ring(R, y0 + 0.35 * H, 0.0)
-    r2 = ring(0.8 * R, y0 + 0.72 * H, 0.5)
-
-    def face(pts, uv):
-        p = [np.array(q, dtype=float) for q in pts]
-        n = np.cross(p[1] - p[0], p[2] - p[0])
-        c = sum(p) / len(p)
-        out = c - np.array((0, y0 + 0.5 * H, 0))
-        if float(np.dot(n, out)) < 0:
-            n = -n
-        b.poly([tuple(q) for q in p], uv, leaves, tuple(n))
-    u = R / 100.0
-    for i in range(5):
-        j = (i + 1) % 5
-        face([bot, r1[i], r1[j]], [(u / 2, 0), (0, 25), (u, 25)])
-        face([r1[i], r1[j], r2[i]], [(0, 0), (u, 0), (u / 2, 20)])
-        face([r1[j], r2[j], r2[i]], [(u, 0), (u / 2, 20), (0, 20)])
-        face([r2[i], r2[j], top], [(0, 0), (u, 0), (u / 2, 18)])
+    for i in range(3):
+        a = math.pi * i / 3 + 0.3
+        cx, cz = R * math.cos(a), -R * math.sin(a)
+        n = (math.sin(a), 0, math.cos(a))
+        b.poly([(-cx, y0, -cz), (cx, y0, cz), (cx, y0 + 2 * R, cz), (-cx, y0 + 2 * R, -cz)],
+               [(0, 64), (64, 64), (64, 0), (0, 0)], leaves, n,
+               G.FLAG_TWO_SIDED | G.FLAG_CUT, shade=14 - i)
     return b.model(zfar=196608)
+
+
+TREE_CROWN = {True: (2700, 1700), False: (2000, 1300)}     # crown half width, crown foot
 
 
 def house(red):
@@ -385,18 +414,33 @@ def overpass():
     return b.model()
 
 
+def _disc(b, xc, yc, z, r, tex, flags=0, shade=None):
+    """An octagon facing -z (flat triangles: a fan of six)."""
+    pts = [(xc + r * math.cos(math.pi * (k + 0.5) / 4), yc + r * math.sin(math.pi * (k + 0.5) / 4),
+            z) for k in range(8)]
+    for k in range(1, 7):
+        b.poly([pts[0], pts[k], pts[k + 1]], [(0, 0), (1, 0), (1, 1)], tex, (0, 0, -1), flags,
+               shade=shade)
+
+
+SIGNAL_LENS_R = 330               # mm: 2 buffer pixels across at 150 m
+
+
 def signal(aspect):
-    """A three-aspect colour-light signal, left of the track: post, head,
-    three lamps (top red, middle yellow, bottom green), one lit."""
+    """A three-aspect colour-light signal, left of the track: a dark steel
+    post and housing (#112), three large lenses (top red, middle yellow,
+    bottom green). The lit lens is FLAG_EMIT: its colour reaches the buffer
+    exactly, unfogged, so it reads as a light from 150 m."""
     b = Builder("signal_" + aspect)
-    _box(b, -100, 100, G.GRASS_Y, 4300, -100, 100, "signal_body", faces="flr")
-    _box(b, -300, 300, 4300, 5700, -200, 200, "signal_body", faces="flrt")
-    for k, (col, y) in enumerate((("r", 5300), ("y", 4950), ("g", 4600))):
+    # the lenses first and 140 mm proud of the housing: at 150 m a depth code is
+    # about 0.6 m deep, and on a tie the triangle drawn first wins
+    for col, y in (("r", 6280), ("y", 5500), ("g", 4720)):
         lit = (col == aspect)
-        tex = {"y": "lamp_yellow", "g": "lamp_green", "r": "lamp_off"}[col] if lit else "lamp_off"
-        b.poly([(-140, y - 140, -210), (140, y - 140, -210), (140, y + 140, -210),
-                (-140, y + 140, -210)], [(0, 1), (1, 1), (1, 0), (0, 0)], tex, (0, 0, -1),
-               shade=15 if lit else None)
+        tex = {"y": "lamp_yellow", "g": "lamp_green"}.get(col, "lamp_off") if lit else "lamp_off"
+        _disc(b, 0, y, -400, SIGNAL_LENS_R, tex, G.FLAG_EMIT if lit else 0,
+              shade=None if lit else 15)
+    _box(b, -110, 110, G.GRASS_Y, 4300, -110, 110, "signal_body", faces="flr", shade=15)
+    _box(b, -480, 480, 4300, 6700, -260, 260, "signal_body", faces="flrt", shade=15)
     return b.model(zfar=262144)
 
 
@@ -419,7 +463,7 @@ def platform():
     _strip(b, G.PF_EDGE, G.PF_EDGE, G.PF_LIP, top, L, "pf_face", 62.5, 62.5, (-1, 0, 0))
     _strip(b, G.PF_RECESS, G.PF_RECESS, G.PF_LIP - 160, G.PF_LIP, L, "shadow", 300, 300,
            (-1, 0, 0))
-    _strip(b, G.PF_RECESS, G.PF_RECESS, G.BED_Y, G.PF_LIP - 160, L, "pf_face", 62.5, 62.5,
+    _strip(b, G.PF_RECESS, G.PF_RECESS, G.GRASS_Y, G.PF_LIP - 160, L, "pf_face", 62.5, 62.5,
            (-1, 0, 0), dshade=2)
     _strip(b, G.PF_EDGE, G.PF_YELLOW, top, top, L, "pf_yellow", 300, 300, UP)
     _strip(b, G.PF_YELLOW, G.PF_TACT0, top, top, L, "pavers", 37.5, 37.5, UP)
@@ -430,8 +474,8 @@ def platform():
 
 def platform_end():
     b = Builder("platform_end")
-    b.poly([(G.PF_EDGE, G.BED_Y, 0), (G.PF_BACK, G.BED_Y, 0), (G.PF_BACK, G.PF_TOP, 0),
-            (G.PF_EDGE, G.PF_TOP, 0)], [(0, 19), (96, 19), (96, 0), (0, 0)], "pf_face",
+    b.poly([(G.PF_EDGE, G.GRASS_Y, 0), (G.PF_BACK, G.GRASS_Y, 0), (G.PF_BACK, G.PF_TOP, 0),
+            (G.PF_EDGE, G.PF_TOP, 0)], [(0, 26), (96, 26), (96, 0), (0, 0)], "pf_face",
            (0, 0, -1))
     return b.model()
 
@@ -471,11 +515,12 @@ def kiosk():
 def name_board(k):
     """A station name board on two posts, facing the cab."""
     b = Builder("nameboard%d" % k)
-    y0, y1, x0, x1 = G.PF_TOP + 1700, G.PF_TOP + 2300, 3800, 6600
-    for xp in (x0 + 200, x1 - 200):
-        _box(b, xp - 40, xp + 40, G.PF_TOP, y0, -40, 40, "column", tmm=100.0, faces="f")
+    y0, y1, x0, x1 = G.PF_TOP + 500, G.PF_TOP + 1700, 3300, 8100     # under the stop marker's
+                                                                        # chevron, seen from the stop
+    for xp in (x0 + 250, x1 - 250):
+        _box(b, xp - 50, xp + 50, G.PF_TOP, y0, -40, 40, "column", tmm=100.0, faces="f")
     b.poly([(x0, y0, -60), (x1, y0, -60), (x1, y1, -60), (x0, y1, -60)],
-           [(0, 16), (128, 16), (128, 0), (0, 0)], "name%d" % k, (0, 0, -1), shade=14)
+           [(0, 32), (128, 32), (128, 0), (0, 0)], "name%d" % k, (0, 0, -1), shade=15)
     return b.model(zfar=196608)
 
 
@@ -530,8 +575,8 @@ def test_floor():
 GROUND_KINDS = ("f", "e")
 
 
-def ground_name(level, emb):
-    return "ground%d%s" % (level, GROUND_KINDS[1 if emb else 0])
+def ground_name(level, emb, arc=False):
+    return "ground%d%s%s" % (level, GROUND_KINDS[1 if emb else 0], "a" if arc else "")
 
 
 def build():
@@ -540,15 +585,15 @@ def build():
     for level in range(len(G.LADDER)):
         for emb in (False, True):
             ms.append(ground(level, emb))
+        ms.append(ground(level, True, True))          # the curve is in the houses section
     ms += [ground_cap(), curtain(), sleepers()]
     for near in (True, False):
         for st in (1, -1):
             ms.append(tower(near, st))
-    for wl2 in G.WIRE_W_LOG2:
-        for par in (0, 1):
-            for k in range(4):
-                ms.append(wire("c", wl2, par, k))
-                ms.append(wire("m", wl2, par, k))
+    for par in (0, 1):
+        for k in range(4):
+            ms.append(wire("c", par, k))
+            ms.append(wire("m", par, k))
     ms += [retaining_wall(), fence(), tree(True), tree(False), house(True), house(False),
            block(False), block(True), overpass(), signal("y"), signal("g"), whistle_sign(),
            platform(), platform_end(), canopy(), bench(), kiosk(), dest_board(), stop_marker(),

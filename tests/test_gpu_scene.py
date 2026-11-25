@@ -211,10 +211,11 @@ def test_cantilever_arms_show_on_two_of_the_three_nearest_masts_at_1800():
         assert shown >= 2, (pos, zs)
 
 
-def test_cantilever_is_drawn_in_the_cruising_frame(cruising):
+def test_cantilever_is_drawn_on_the_straight():
     """The second mast's tube is in the buffer at its projected row, across
-    the columns between the mast and the track."""
-    pos = CRUISING.pos_mm
+    the columns between the mast and the track (a straight stretch)."""
+    pos = 300000
+    cruising = _buf(pos)
     pitch = 1 << G.TOWER_PITCH_LOG2
     z = ((((pos >> G.TOWER_PITCH_LOG2) + 2) << G.TOWER_PITCH_LOG2)) - pos
     rz = U.rz_of(z)
@@ -236,12 +237,12 @@ def test_drop_policy_drops_the_farthest_and_never_the_ground():
     cam = geom.pose(500000)
     g = meshes.MODEL_ID["ground0f"]
     h = meshes.MODEL_ID["house_r"]
-    out = [(G.Instance(g, 0, 0, 500000 + 16384 * k, 0, 0), 16384 * k, True) for k in range(60)]
+    out = [(G.Instance(g, 0, 0, 500000 + 16384 * k, 0, 0), 16384 * k, True) for k in range(40)]
     out += [(G.Instance(h, 9000, 0, 500000 + 2000 * k, 0, 0), 2000 * k, False) for k in range(80)]
     kept = scene.drop_to_limit(out)
     tot = sum(len(meshes.MODELS[i.model].tris) for i, _, _ in kept)
     assert tot <= G.MAX_SETUP_TRIS - scene.SETUP_MARGIN
-    assert sum(1 for i, _, p in kept if p) == 60                   # every ground segment kept
+    assert sum(1 for i, _, p in kept if p) == 40                   # every ground segment kept
     kz = [z for i, z, p in kept if not p]
     dz = [z for i, z, p in out if not p and (i, z, p) not in kept]
     assert dz and kz and max(kz) < min(dz)                        # whole instances, farthest first
@@ -261,19 +262,34 @@ def test_scene_build_stays_inside_the_setup_limit(pos):
     assert _tris(insts) <= G.MAX_SETUP_TRIS - scene.SETUP_MARGIN
 
 
+SWEEP_STEP = 16384
+
+
+def _sweep_one(pos):
+    _, buf, cnt, cyc = _buf(pos)
+    keys = int((buf.colour[G.HZB:] == G.KEY).sum())
+    return pos, cnt["setup"], cnt["rast"], cyc, cnt["written"] <= cnt["tested"], keys
+
+
 @pytest.mark.slow
 def test_every_frame_along_the_run_is_inside_every_limit():
-    """Every 96 m from the origin to past the last platform, at 1,800 mm:
-    1,536 set up, 1,024 rasterised, 600,000 cycles, one write per tested
-    pixel; the ground covers every buffer row below the horizon."""
-    worst = 0
-    for pos in range(0, C.ROUTE[-1].end + 98304, 98304):
-        _, buf, cnt, cyc = _buf(pos)
-        assert cnt["setup"] <= G.MAX_SETUP_TRIS and cnt["rast"] <= G.MAX_RAST_TRIS, pos
-        assert cyc <= G.FRAME_CYCLE_BUDGET and cnt["written"] <= cnt["tested"], pos
-        assert not (buf.colour[G.HZB:] == G.KEY).any(), pos
-        worst = max(worst, cyc)
-    assert worst > 200000                              # the sweep did draw full scenes
+    """Every 16 m from the origin to past the last platform, through every
+    curve, at 1,800 mm: 1,536 set up, 1,024 rasterised, 600,000 cycles, one
+    write per tested pixel, the ground under every buffer row below the
+    horizon (the guard band holds: no register overflows, or the render
+    raises); and the frame sequencing (§7b) never shows a buffer twice."""
+    import multiprocessing
+    ps = list(range(0, C.ROUTE[-1].end + 98304, SWEEP_STEP))
+    with multiprocessing.get_context("fork").Pool(4) as pool:
+        res = pool.map(_sweep_one, ps, chunksize=4)
+    bad = [r for r in res if r[1] > G.MAX_SETUP_TRIS or r[2] > G.MAX_RAST_TRIS or
+           r[3] > G.FRAME_CYCLE_BUDGET or not r[4] or r[5]]
+    assert not bad, (len(bad), bad[0])
+    curved = [r for r in res if route3d.CURVED[r[0] >> G.SECTION_LOG2]]
+    assert len(curved) >= 30                           # the curves were swept
+    shown = engine.swap_sequence([r[3] for r in res])
+    assert engine.repeats(shown) == []
+    assert max(r[3] for r in res) > 200000              # the sweep did draw full scenes
 
 
 # ---------------------------------------------------------------- horizon and fog
@@ -342,18 +358,16 @@ def test_lattice_mips_go_solid_in_the_far_masts_colour():
 
 # ---------------------------------------------------------------- wires (review fix 3)
 def test_contact_wire_is_staggered_and_the_messenger_is_above_it():
-    for wl2 in G.WIRE_W_LOG2:
-        for par in (0, 1):
-            s0 = G.STAGGER if par == 0 else -G.STAGGER
-            xs = []
-            for k in range(4):
-                c = meshes.MODELS[meshes.MODEL_ID["wire_c{}{}_{}".format(par, k, wl2)]]
-                m = meshes.MODELS[meshes.MODEL_ID["wire_m{}{}_{}".format(par, k, wl2)]]
-                cx = (c.verts[0, 0] + c.verts[1, 0]) / 2.0
-                mx = (m.verts[0, 0] + m.verts[1, 0]) / 2.0
-                assert abs(cx - mx) <= 1 and m.verts[0, 1] > c.verts[0, 1]
-                xs.append(cx)
-            assert abs(xs[0] - s0) <= 1 and abs(xs[2]) <= 1        # +S at the mast, 0 mid-span
+    for par in (0, 1):
+        s0 = G.STAGGER if par == 0 else -G.STAGGER
+        xs = []
+        for k in range(4):
+            c = meshes.MODELS[meshes.MODEL_ID["wire_c{}{}".format(par, k)]]
+            m = meshes.MODELS[meshes.MODEL_ID["wire_m{}{}".format(par, k)]]
+            cx = c.verts[0, 0]
+            assert abs(cx - m.verts[0, 0]) <= 1 and m.verts[0, 1] > c.verts[0, 1]
+            xs.append(cx)
+        assert abs(xs[0] - s0) <= 1 and abs(xs[2]) <= 1        # +S at the mast, 0 mid-span
     for st, sgn in (("p", 1), ("m", -1)):
         t = meshes.MODELS[meshes.MODEL_ID["tower_near_" + st]]
         low = t.verts[t.verts[:, 1] == G.WIRE_Y]
@@ -361,18 +375,14 @@ def test_contact_wire_is_staggered_and_the_messenger_is_above_it():
         assert abs(arm - sgn * G.STAGGER) <= 1
 
 
-def test_wire_pieces_are_at_least_a_pixel_wide_at_both_ends():
-    _, insts = scene.build(CRUISING.pos_mm)
-    n = 0
-    for inst, z in insts:
-        name = meshes.MODELS[inst.model].name
-        if name.startswith("wire_"):
-            wl2 = int(name.rsplit("_", 1)[1])
-            far = z + (1 << G.WIRE_PIECE_LOG2)
-            if wl2 < G.WIRE_W_LOG2[-1]:
-                assert (1 << wl2) << G.FOCAL_LOG2 >= z and (2 << wl2) << G.FOCAL_LOG2 >= far
-            n += 1
-    assert n > 0
+def test_wire_pieces_are_screen_space_lines():
+    """Every wire triangle is a FLAG_LINE triangle over a 4-vertex group
+    whose offsets are -1, +1, +1, -1."""
+    for m in meshes.MODELS:
+        if m.name.startswith("wire_"):
+            assert ((m.flags & G.FLAG_LINE) != 0).all()
+            sd = m.sdx.reshape(-1, 4)
+            assert (sd == np.asarray([-1, 1, 1, -1])).all()
 
 
 # ---------------------------------------------------------------- grass (review fix 2)

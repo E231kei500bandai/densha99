@@ -50,7 +50,9 @@ def test_mirror_reflects_model_x_before_yaw():
 
 
 def test_straight_route_pose_is_the_identity_along_z():
-    for pos in (0, 12345, 500000, (1 << 24) - 1):
+    """Up to the first curve the line runs straight along z."""
+    first = min(k for k, c in enumerate(T.CURVED) if c) << G.SECTION_LOG2
+    for pos in (0, 12345, 300000, first):
         assert geom.pose(pos) == (0, pos, 0)
 
 

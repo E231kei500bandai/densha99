@@ -13,7 +13,9 @@
                                            engine's counts and worst-frame cycles
     python3 tools/densha_sim.py --3d       write the polygon engine's frames (§7b):
                                            sim3d_cruising, sim3d_station_stop, sim3d_perfect_stop
-                                           (.png + .rgb12), sim3d_motion.png, sim3d_mast_switch.png
+                                           sim3d_curve (.png + .rgb12), sim3d_motion.png,
+                                           sim3d_mast_switch.png, sim3d_curve_strip.png, and
+                                           the crops sim3d_crop_wire.png, sim3d_crop_board.png
     python3 tools/densha_sim.py --look3d   also write look3d_choices.png (the R44 sheet)
 
 Frames are 12-bit; a 4-bit channel c is written to PNG as c * 17. The .rgb12
@@ -99,8 +101,10 @@ def camera_sheet(gutter=8):
     return path
 
 
+CURVE_MID = 557056               # leg 1's curve runs 458,752 .. 655,360 mm
+CURVE_STRIP = (344064, 393216, 442368, 491520)   # into it, past the green signal at 409,600
 SIM3D = {"sim3d_cruising": CRUISING, "sim3d_station_stop": STATION_STOP,
-         "sim3d_perfect_stop": PERFECT_STOP}
+         "sim3d_perfect_stop": PERFECT_STOP, "sim3d_curve": CRUISING.replace(pos_mm=CURVE_MID)}
 # the Early Run sheet (R40 condition 4, R41): rows of choices, each beside the default
 LOOK3D_ROWS = (
     ("dither", [GC.LOOK_DEFAULT._replace(dither=d) for d in GC.DITHERS]),
@@ -144,7 +148,7 @@ def look3d_sheet(view=CRUISING, gutter=8):
     return path
 
 
-def mast_switch_positions(d0=557056):
+def mast_switch_positions(d0=294912):
     """Camera positions putting the mast at d0 at four depths across the
     switch from the lattice model to the far model (TOWER_NEAR)."""
     return [(z, d0 - z) for z in (GC.TOWER_NEAR - 2048, GC.TOWER_NEAR - 1, GC.TOWER_NEAR,
@@ -174,13 +178,23 @@ def mast_switch_sheet(scale=3, gutter=6):
     return path
 
 
+def crop_png(frame, box, scale, name):
+    """A magnified crop of a frame (x0, y0, x1, y1), nearest neighbour."""
+    x0, y0, x1, y1 = box
+    c = frame[y0:y1, x0:x1]
+    c = np.repeat(np.repeat(c, scale, axis=0), scale, axis=1)
+    return save_png(c, name)
+
+
 def sim3d_stats():
     """Per 3D frame: triangles set up and rasterised, pixels tested and
     written, cycles; and the worst over the motion frames and eye heights."""
     lines = []
     worst = (0, "")
     frames = sorted(SIM3D.items()) + [("sim3d_motion" + str(i), v)
-                                      for i, v in enumerate(motion_frames(step=8))]
+                                      for i, v in enumerate(motion_frames(step=8))] + \
+        [("sim3d_curve_strip" + str(i), CRUISING.replace(pos_mm=p))
+         for i, p in enumerate(CURVE_STRIP)]
     for name, v in frames:
         for eye in GC.EYE_H_CHOICES:
             lk = GC.LOOK_DEFAULT._replace(eye_h=eye)
@@ -231,6 +245,12 @@ def main(argv=None):
         paths.append(save_png(contact_sheet([engine.render_view(v)[0]
                                              for v in motion_frames(step=8)]), "sim3d_motion.png"))
         paths.append(mast_switch_sheet())
+        paths.append(save_png(contact_sheet([engine.render_view(CRUISING.replace(pos_mm=p))[0]
+                                             for p in CURVE_STRIP]), "sim3d_curve_strip.png"))
+        paths.append(crop_png(engine.render_view(CRUISING)[0], (240, 80, 560, 280), 2,
+                              "sim3d_crop_wire.png"))
+        paths.append(crop_png(engine.render_view(PERFECT_STOP)[0], (520, 160, 800, 280), 3,
+                              "sim3d_crop_board.png"))
     if a.look3d:
         paths.append(look3d_sheet())
     for p in paths:

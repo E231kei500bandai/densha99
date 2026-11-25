@@ -12,7 +12,9 @@ outwards, one category at a time, and emits instances:
   wires      8 m pieces of contact wire and messenger, staggered
   lineside   the LINESIDE ROM (route3d), read from LS_INDEX at the camera
 Each instance is placed on the centreline by the same table lookup as the
-camera pose, so a curve (M4) needs no new logic here. Candidates whose
+camera pose, its offset across the track turned to the heading there (2
+multiplies); straight pieces (sleepers, wires, fences, walls) are turned to
+their chord, and ground segments on the curve use the bent models (M4). Candidates whose
 bounding sphere is behind the near plane, beyond the model's far depth or
 SCENE_Z_FAR, or outside the side planes are not emitted. If the kept
 triangles would pass the setup limit, the farthest instances that are not
@@ -36,10 +38,19 @@ SETUP_MARGIN = 64            # set-up triangles kept free for near-plane clippin
 PROTECTED = ("ground", "curtain", "sleepers")
 
 
-def _place(d, model, eye_h, cam, dx=0, dy=0, yaw=0, mirror=0, tone=0):
-    """An instance at route distance d (mm), offset dx across the track."""
+def _place(d, model, eye_h, cam, dx=0, dy=0, yaw=0, mirror=0, tone=0, chord=0):
+    """An instance at route distance d (mm), offset dx across the track (at
+    right angles to the centreline there: 2 multiplies). chord: a straight
+    piece of that length (log2) is turned to the chord of the curve, the
+    heading half-way along it."""
     x, z, h = geom.pose(hw.u(d, 24, "route.d"))
-    inst = G.Instance(model, x + dx, dy, z, (h + yaw) & (G.YAW_STEPS - 1), mirror, tone)
+    if dx:
+        x = x + ((dx * T.COS[h]) >> G.TRIG_FRAC)
+        z = z - ((dx * T.SIN[h]) >> G.TRIG_FRAC)
+    if chord:
+        hm = geom.pose(hw.u(min(d + (1 << (chord - 1)), (1 << 24) - 1), 24, "route.dm"))[2]
+        yaw = yaw + geom.heading_signed(hm - h)
+    inst = G.Instance(model, x, dy, z, (h + yaw) & (G.YAW_STEPS - 1), mirror, tone)
     return inst, geom.instance_offset(inst, cam, eye_h)
 
 
@@ -50,15 +61,6 @@ def _visible(off, radius, zfar=G.SCENE_Z_FAR):
     ax = tx if tx >= 0 else -tx
     # |x| - r beyond the side plane |x| = z * CXB / F, with r of slack
     return ((ax - radius) << G.FOCAL_LOG2) <= (tz + radius) * G.CXB
-
-
-def _width_class(z_near, z_far):
-    """The smallest tapered wire class whose near end (2^a mm) covers a
-    buffer pixel at z_near and whose far end (2^(a+1)) covers one at z_far."""
-    for wl2 in G.WIRE_W_LOG2:
-        if (1 << wl2) << G.FOCAL_LOG2 >= z_near and (2 << wl2) << G.FOCAL_LOG2 >= z_far:
-            return wl2
-    return G.WIRE_W_LOG2[-1]
 
 
 def grass_var(d, lg):
@@ -119,11 +121,11 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
     out = []
     culled = [0]
 
-    def emit(d, name, dx=0, dy=0, yaw=0, mirror=0, tone=0):
+    def emit(d, name, dx=0, dy=0, yaw=0, mirror=0, tone=0, chord=0):
         if d < 0 or d >= (1 << 24):
             return
         m = MODEL_ID[name]
-        inst, off = _place(d, m, eye_h, cam, dx, dy, yaw, mirror, tone)
+        inst, off = _place(d, m, eye_h, cam, dx, dy, yaw, mirror, tone, chord)
         if _visible(off, MODELS[m].radius, MODELS[m].zfar):
             out.append((inst, off[2], name.startswith(PROTECTED)))
         else:
@@ -140,7 +142,9 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
             if d >= 0:
                 kind = R3.SECTIONS[d >> G.SECTION_LOG2]
                 emb = kind == G.SEC_HOUSES
-                emit(d, "ground{}{}".format(lvl, "e" if emb else "f"), tone=grass_var(d, lg))
+                arc = "a" if R3.CURVED[d >> G.SECTION_LOG2] else ""
+                emit(d, "ground{}{}{}".format(lvl, "e" if emb else "f", arc),
+                     tone=grass_var(d, lg))
                 if not emb and d >= (1 << G.SECTION_LOG2) and \
                         R3.SECTIONS[(d - 1) >> G.SECTION_LOG2] == G.SEC_HOUSES:
                     emit(d, "ground_cap")
@@ -164,7 +168,7 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
     # sleepers, in groups of eight
     d = ((pos - (1 << G.SLEEPER_GROUP_LOG2)) >> G.SLEEPER_GROUP_LOG2) << G.SLEEPER_GROUP_LOG2
     while d < pos + G.SLEEPER_END:
-        emit(d, "sleepers")
+        emit(d, "sleepers", chord=G.SLEEPER_GROUP_LOG2)
         d += 1 << G.SLEEPER_GROUP_LOG2
 
     # catenary towers, the cantilever at the stagger of the wire at that mast
@@ -174,14 +178,14 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
         emit(d, ("tower_near_" if d - pos < G.TOWER_NEAR else "tower_far_") + st, G.TOWER_X)
         d += 1 << G.TOWER_PITCH_LOG2
 
-    # wires: 8 m pieces, each in the width class its far end needs
-    d = (pos >> G.WIRE_PIECE_LOG2) << G.WIRE_PIECE_LOG2
+    # wires: 8 m pieces of screen-space line from the first mast WIRE_START ahead
+    d = ((pos + G.WIRE_START + (1 << G.TOWER_PITCH_LOG2) - 1) >> G.TOWER_PITCH_LOG2) << \
+        G.TOWER_PITCH_LOG2
     while d < pos + G.WIRE_END:
-        wl2 = _width_class(d - pos, d + (1 << G.WIRE_PIECE_LOG2) - pos)
         k = (d >> G.WIRE_PIECE_LOG2) & 3
         par = (d >> G.TOWER_PITCH_LOG2) & 1
-        emit(d, "wire_c{}{}_{}".format(par, k, wl2))
-        emit(d, "wire_m{}{}_{}".format(par, k, wl2))
+        emit(d, "wire_c{}{}".format(par, k), chord=G.WIRE_PIECE_LOG2)
+        emit(d, "wire_m{}{}".format(par, k), chord=G.WIRE_PIECE_LOG2)
         d += 1 << G.WIRE_PIECE_LOG2
 
     # lineside ROM from the camera's 64 m bucket
@@ -189,7 +193,8 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
     j = R3.LS_INDEX[min(b, len(R3.LS_INDEX) - 1)]
     while j < len(R3.LINESIDE) and R3.LINESIDE[j].d < pos + G.SCENE_Z_FAR:
         e = R3.LINESIDE[j]
-        emit(e.d, MODELS[e.model].name, e.dx, e.dy, e.yaw, e.mirror)
+        emit(e.d, MODELS[e.model].name, e.dx, e.dy, e.yaw, e.mirror,
+             chord=G.PF_LEN_LOG2 if e.model in R3.CHORDED else 0)
         j += 1
 
     out = drop_to_limit(out)

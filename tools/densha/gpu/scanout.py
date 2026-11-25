@@ -31,7 +31,10 @@ from .. import hw
 from .. import render
 from .. import tables
 from . import consts as G
+from . import geom
+from . import hud
 from . import scene
+from . import sky
 
 SIGHT_GOLD = C.COL_SIGHT
 SIGHT_EDGE = 0x210
@@ -43,16 +46,6 @@ BX0 = SX >> 1
 BX1 = np.where(BX0 + 1 < G.BW, BX0 + 1, BX0)
 ODD_X = (SX & 1) == 1
 LAST = BX0 + 1 >= G.BW
-
-
-def _sky_row(lr, p):
-    """The scanline background at this screen row: sky band with hills above
-    the horizon, the horizon haze band below it (only a pixel or two near the
-    horizon is ever uncovered there)."""
-    if lr.band == render.BAND_SKY:
-        hill = np.asarray(p.hill, dtype=np.int64)[render.HILL_IDX]
-        return np.where(lr.hup < hill, C.COL_HILL, lr.sky)
-    return np.full(C.H_ACTIVE, C.SKY_BANDS[-1][1], dtype=np.int64)
 
 
 def _mean(a, b, rnd):
@@ -113,41 +106,55 @@ def sight_masks(eye_h):
     return out
 
 
-def scene_rows(colour, fr, look, p=tables.DEFAULT):
-    """The 3D view's screen rows: dict screen row -> 800 pixels."""
+def scene_rows(colour, heading, look):
+    """The 3D view's screen rows: dict screen row -> 800 pixels, the key
+    resolved to the sky layer (gpu/sky.py) at this heading."""
     out = {}
     for by in range(G.BH):
         for half in (0, 1):
             y = G.VIEW_TOP + 2 * by + half
-            lr = render.line_setup(y, fr, p)
-            sky = _sky_row(lr, p)
-            line = _hpass(colour[by], sky, look.smooth, y)
+            sky_ = sky.row(y, heading)
+            line = _hpass(colour[by], sky_, look.smooth, y)
             if look.smooth == "hv" and half == 1:
                 nxt = colour[by + 1] if by + 1 < G.BH else np.full(G.BW, G.KEY, dtype=np.int64)
-                line = _mean(line, _hpass(nxt, sky, "h", y), y & 1)
+                line = _mean(line, _hpass(nxt, sky_, "h", y), y & 1)
             out[y] = line
     return out
 
 
+def frame_setup3d(view, p=tables.DEFAULT):
+    """The flat renderer's frame registers for the 3D build: its text
+    screen without the 4x numeral line and without the banner line (the
+    HUD face, gpu/hud.py, draws both)."""
+    fr = render.frame_setup(view, p)
+    kw = dict(fr.__dict__)
+    kw["screen"] = hud.screen_without_face(fr.screen)
+    kw["banner"] = None
+    return render.Regs(**kw)
+
+
 def compose(colour, view, look, p=tables.DEFAULT):
     """The 800 x 600 frame: scanline rows, with the 3D view in place of the
-    scene in the view band."""
-    fr = render.frame_setup(view, p)
-    rows = scene_rows(colour, fr, look, p)
+    scene in the view band, and the HUD face over everything."""
+    fr = frame_setup3d(view, p)
+    heading = geom.pose(view.pos_mm)[2]
+    rows = scene_rows(colour, heading, look)
     marks = sight_masks(look.eye_h) if fr.sight else {}
     frame = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.uint16)
     for y in range(C.V_ACTIVE):
         lr = render.line_setup(y, fr, p)
         scene_band = lr.band in (render.BAND_SKY, render.BAND_GROUND)
         if y not in rows or lr.shut != render.SHUT_OPEN or not scene_band:
-            frame[y] = render.pixel_row(lr, fr, p)
-            continue
-        out = rows[y]
-        if y in marks:
-            g, e = marks[y]
-            out = np.where(g, SIGHT_GOLD, np.where(e, SIGHT_EDGE, out))
-        if lr.text_on:
-            out = render._text(lr, out)
+            out = render.pixel_row(lr, fr, p)
+        else:
+            out = rows[y]
+            if y in marks:
+                g, e = marks[y]
+                out = np.where(g, SIGHT_GOLD, np.where(e, SIGHT_EDGE, out))
+            if lr.text_on:
+                out = render._text(lr, out)
+        if lr.shut == render.SHUT_OPEN and lr.band != render.BAND_CALIB:
+            out = hud.overlay(y, fr, out)
         if fr.flash:
             out = out | C.FLASH_MASK
         frame[y] = hw.check_array(out, 12, name="rgb")
