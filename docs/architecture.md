@@ -87,7 +87,7 @@ Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
 | B8 | 4.4 | 22 017 | | | | | |
 | EB / ATS | 5.5 | 27 521 | | | | | |
 
-Brake rates are from `docs/rules/arcade-physics.md`. Power rates were not specified anywhere; these are the orchestrator's (open-decisions §5). A power notch applies its rate while `vel` is below its cut-out and nothing above it, so the train settles at the cut-out speed. Sanity check that the numbers make a game: 45 km/h to a stand at B4 takes 141 m, inside the 150 m brake zone.
+Brake rates are from `docs/rules/arcade-physics.md`. Power rates were not specified anywhere; these are the orchestrator's (open-decisions §5). A power notch applies its rate while `vel` is below its cut-out and nothing above it, so the train settles at the cut-out speed. Sanity check that the numbers make a game: 45 km/h to a stand at B4 takes 137 m with drag (141 m without), inside the 150 m brake zone.
 
 ---
 
