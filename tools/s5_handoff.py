@@ -3,7 +3,7 @@
 Drafted with generative AI (Claude Opus, Stage 5 coder session).
 
 Contents: src/ (with src/xilinx/, without src/gpu_*.vhd until Stage 5b), constraints/,
-scripts/ (build, program, probe), docs/BUILD.md, all under one folder densha99/ so it
+scripts/ (build, program, probe; without Stage 1b's scripts/synth_gpu*.tcl until 5b), docs/BUILD.md, all under one folder densha99/ so it
 unzips into a single directory. Usage: python3 tools/s5_handoff.py [--date YYYY-MM-DD]
 """
 import argparse
@@ -25,6 +25,8 @@ def members():
             for f in sorted(files):
                 rel = os.path.relpath(os.path.join(base, f), ROOT)
                 if d == "src" and os.path.dirname(rel) == "src" and f.startswith("gpu_"):
+                    continue
+                if d == "scripts" and os.path.dirname(rel) == "scripts" and f.startswith("synth_gpu"):
                     continue
                 if f.endswith((".pyc", "~")) or f.startswith("."):
                     continue

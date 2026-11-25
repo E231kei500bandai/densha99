@@ -14,7 +14,7 @@
 set root [file dirname [file dirname [file normalize [info script]]]]
 set bit  [file join $root vivado_out densha_top.bit]
 
-proc stop_at {what hint err} {
+proc d99_stop_at {what hint err} {
     puts ""
     puts "PROGRAM FAILED AT: $what"
     puts "  $hint"
@@ -23,25 +23,25 @@ proc stop_at {what hint err} {
 }
 
 if {![file exists $bit]} {
-    stop_at "finding the bitstream" "Run the build first: vivado -mode batch -source scripts/build.tcl" "no file $bit"
+    d99_stop_at "finding the bitstream" "Run the build first: vivado -mode batch -source scripts/build.tcl" "no file $bit"
 }
 
-if {[catch {open_hw_manager} err]} { stop_at "opening the hardware manager" "Is this the full Vivado (not Vitis only)?" $err }
-if {[catch {connect_hw_server} err]} { stop_at "starting the hardware server" "Close any other Vivado window using the board and retry." $err }
+if {[catch {open_hw_manager} err]} { d99_stop_at "opening the hardware manager" "Is this the full Vivado (not Vitis only)?" $err }
+if {[catch {connect_hw_server} err]} { d99_stop_at "starting the hardware server" "Close any other Vivado window using the board and retry." $err }
 if {[catch {open_hw_target} err]} {
-    stop_at "finding the board" "Board switched on? USB cable in the PROG/UART port? On Linux, the Digilent cable drivers must be installed (once, from the Vivado install folder)." $err
+    d99_stop_at "finding the board" "Board switched on? USB cable in the PROG/UART port? On Linux, the Digilent cable drivers must be installed (once, from the Vivado install folder)." $err
 }
 set dev [lindex [get_hw_devices -quiet xc7a100t*] 0]
 if {$dev eq ""} {
-    stop_at "finding the FPGA" "A board was found but not an XC7A100T: is it the Nexys A7-100T? Found: [get_hw_devices -quiet]" "no xc7a100t device"
+    d99_stop_at "finding the FPGA" "A board was found but not an XC7A100T: is it the Nexys A7-100T? Found: [get_hw_devices -quiet]" "no xc7a100t device"
 }
 if {[catch {
     current_hw_device $dev
     refresh_hw_device -update_hw_probes false $dev
     set_property PROGRAM.FILE $bit $dev
-} err]} { stop_at "selecting the FPGA" "Switch the board off and on and retry." $err }
+} err]} { d99_stop_at "selecting the FPGA" "Switch the board off and on and retry." $err }
 puts "=== programming $dev with $bit ==="
-if {[catch {program_hw_devices $dev} err]} { stop_at "programming" "Unplug and replug the USB cable, switch the board off and on, and retry." $err }
+if {[catch {program_hw_devices $dev} err]} { d99_stop_at "programming" "Unplug and replug the USB cable, switch the board off and on, and retry." $err }
 catch {refresh_hw_device $dev}
 puts "PROGRAM_OK: Densha 99 is on the board (the green DONE LED is lit)."
 exit 0

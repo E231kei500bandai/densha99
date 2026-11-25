@@ -182,7 +182,7 @@ def compare(plan, rec, dumps):
     # the tb drops its picture tracking when it moves a reset or lock pin, which the
     # design sees RESET_EDGES cycles later: colour checks stop there
     bz = [z for z in rec["Z"] if any(a <= z[0] <= b - T.RESET_EDGES for a, b in spans)]
-    put("vga_blank", len(bz), 1, bz[:1] or None)
+    put("vga_blank", len(bz), sum(b - T.RESET_EDGES - a + 1 for a, b in spans), bz[:1] or None)
     # pixels
     views, firstp = {}, {}
     for a, k, si, frame in plan.dumps:
@@ -209,9 +209,26 @@ def report(name, plan, res, secs):
         print("  {:10s} {} of {} differ{}".format(k, bad, total, "" if not bad else "; first: %s" % (first,)))
 
 
+CHECKS = ("audio", "leds", "pixels", "reset", "rgb_leds", "sevenseg", "vga_blank", "vga_sync")
+
+
 def assert_clean(res):
+    """Every check ran and compared something (R66 item 9), and none differed."""
+    assert sorted(res) == sorted(CHECKS), sorted(res)
+    empty = [k for k, v in res.items() if v[1] <= 0]
+    assert not empty, "compared nothing: {}".format(empty)
     bad = dict((k, v) for k, v in res.items() if v[0])
     assert not bad, "differences: {}".format(bad)
+
+
+def test_assert_clean_rejects_a_check_that_compared_nothing():
+    full = dict((k, (0, 5, None)) for k in CHECKS)
+    assert_clean(full)
+    for k in CHECKS:
+        with pytest.raises(AssertionError):
+            assert_clean(dict(full, **{k: (0, 0, None)}))
+    with pytest.raises(AssertionError):
+        assert_clean(dict((k, v) for k, v in full.items() if k != "rgb_leds"))
 
 
 @pytest.mark.nvc
@@ -239,6 +256,7 @@ def test_s5_lock_never():
     rec, _, secs = run_top(plan, "s5_lock_never")
     print("\nS5 lock_never: nvc %.1f s" % secs)
     assert rec["X"] == [] and rec["V"] == [] and rec["P"] == []
+    assert rec["Z"] == [] and rec["HW"] == [] and rec["VW"] == [] and rec["HP"] == []
     assert [l[1] for l in rec["L"]] == [0]
     assert [l[1:] for l in rec["S"]] == [S7.DARK]
     assert [l[1] for l in rec["A"]] == [1]

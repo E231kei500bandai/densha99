@@ -21,9 +21,13 @@ This build has the whole game with the flat picture. The 3D picture comes later 
 
 ## 2. Get the files
 
-You will get a zip named `densha99_build_<date>.zip`. Unzip it into a short path with **no spaces**, for example `C:\densha99` on Windows or `~/densha99` on Linux, because Vivado dislikes spaces in paths. Inside you should see the folders `src`, `constraints`, `scripts` and `docs`.
+The zip is named `densha99_build_<date>.zip`. It sits in `dist/` in the project folder on the server and is made there by `python3 tools/s5_handoff.py`. Copy it to your PC.
 
-(Ene makes the zip with `python3 tools/s5_handoff.py`; it lands in `dist/`.)
+Everything in the zip is inside one folder, `densha99`. Extract it **to `C:\`** so that you get `C:\densha99`:
+- **Windows:** right-click the zip, choose **Extract All...**, change the destination box to `C:\` and press Extract. Windows suggests a folder named after the zip; if you keep that, you get `C:\densha99_build_<date>\densha99` instead, which also works as long as you `cd` into the inner `densha99`.
+- **Linux:** `unzip densha99_build_<date>.zip -d ~` gives `~/densha99`.
+
+Open `C:\densha99` (or `~/densha99`). Inside you should see exactly four folders: `src`, `constraints`, `scripts` and `docs`. This is the folder every command below is run from. Keep the path free of spaces, because Vivado dislikes them.
 
 ## 3. Build the bitstream
 
@@ -42,6 +46,8 @@ vivado -mode batch -source scripts/build.tcl
 ```
 
 **How long:** about 10 to 15 minutes on an ordinary PC. Synthesis takes 3 to 6 minutes, placing and routing 4 to 8, and the bitstream 1 to 2. Vivado prints a lot while it works; the lines starting `===` show which step it is on. These times are estimates, because this design has never been through Vivado.
+
+If the summary says fewer than 14 VGA outputs were packed into the I/O flip-flops, that is a warning, not a fault: the picture still works, only its pixel edges may be a fraction of a nanosecond less even. Send the line back.
 
 **What success looks like:** the run ends with a summary like this (your numbers will differ):
 
@@ -76,7 +82,7 @@ What the lines mean:
 - **Latches** must be 0.
 - **ASYNC_REG** counts the flip-flops that tame the switches and buttons.
 - **AUD_PWM driver** must be OBUFT: the audio pin may only pull low, never push high.
-- A line saying "could not check" is not a failure of the design. It means the script asked Vivado something in words this Vivado version does not know. Send it back anyway.
+- A line saying "could not check" is not a failure of the design. It means the script asked Vivado something in words this Vivado version does not know. The bitstream is written before any of these checks, so it is there anyway; RESULT then says INCOMPLETE instead of PASS. Send it back.
 
 Everything the build writes is in the `vivado_out` folder: the bitstream `densha_top.bit`, `summary.txt`, and the reports named below.
 
@@ -135,13 +141,13 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 | You see | Likely cause | What to do / send |
 |---|---|---|
 | `vivado` is "not recognised" / "command not found" | Vivado is not on the PATH | Windows: use the full path, e.g. `C:\Xilinx\Vivado\2023.2\bin\vivado.bat -mode batch -source scripts/build.tcl` (change the version to yours). Linux: first `source /tools/Xilinx/Vivado/2023.2/settings64.sh` (or where yours is installed). |
-| `FAILED AT: reading sources` ... `missing file` | the terminal is not in the unzipped folder | `cd` into the folder that holds `src` and `scripts` and run again |
+| `couldn't read file "scripts/build.tcl": no such file or directory` | the terminal is not in the unzipped `densha99` folder | `cd C:\densha99` (the folder holding `src` and `scripts`) and run again |
 | `FAILED AT: synthesis` | Vivado does not accept some VHDL | send `vivado_out` zipped and `vivado.log` |
 | `Setup timing ... FAIL` | the design is too slow somewhere at 40 MHz | the bitstream was still written and will probably work; still send `vivado_out` zipped |
 | `FAILED AT: bitstream` | a pin or I/O rule (DRC) | send `vivado_out/drc.rpt` and `vivado.log` |
 | `PROGRAM FAILED AT: finding the board` | board off, cable in the wrong port, or (Linux) cable drivers missing | check power and the PROG/UART port; on Linux install the cable drivers once from the Vivado install folder |
 | `PROGRAM FAILED AT: finding the bitstream` | the build has not been run, or failed | run the build first |
-| Monitor says "no signal" / "out of range" | the monitor does not lock to 800x600 at 60 Hz | press CPU RESET once; try another monitor; send a photo |
+| Monitor says "no signal" / "out of range" | either the design is not running, or the monitor does not take the picture | First, with SW1 down, flip SW0 up and down: **does LED0 follow SW0?** If not, the design is held in reset: the clock did not lock or CPU RESET is stuck; say so. If it does, the clock and reset are fine and the fault is the VGA cable or the monitor: check the cable, press CPU RESET once, try another monitor. A monitor that refuses the picture may want the other sync polarity, which is one constant in the design (`SYNC_ACTIVE`): report it, do not edit it. Send a photo. |
 
 **What to send back after any run**, pass or fail:
 1. The `vivado -version` line.
@@ -152,6 +158,7 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 
 ## 8. Bench checklist (first time on the board)
 
+- [ ] **Alive:** with SW1 down, LED0 follows SW0 up and down. (If not, the design is held in reset; stop here and report it.)
 - [ ] **Picture:** the whole picture is on the monitor and centred, with no part cut off and no black band on one side. If not, use the monitor's auto-adjust button and note what it did.
 - [ ] **Colours:** the sky is blue and the brake markers on screen are red (not swapped with blue).
 - [ ] **Seven-segment display:** digits are sharp, with no faint ghost of a neighbouring digit, and `rEdy PASS` in the park position reads the right way round.
