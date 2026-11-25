@@ -181,6 +181,17 @@ package gpu_pkg is
   procedure rec_index(iw : in iw_t; idx : out unsigned(10 downto 0); e : out natural);
   -- the buffer word of (x, y): y * 400 + x by shift-adds
   function faddr(x : natural; y : natural) return faddr_t;
+  -- the vertex cache and the fetch queue are stored as vectors (Vivado infers RAM
+  -- from arrays of std_logic_vector, not reliably from arrays of records)
+  constant VTX_BITS : natural := 2 * G_SCREEN_BITS + G_RZ_BITS + G_CAM_X_BITS + G_CAM_Y_BITS +
+                                 G_CAM_Z_BITS + 2 * G_UV_BITS + 2;
+  subtype vtxw_t is std_logic_vector(VTX_BITS - 1 downto 0);
+  function vtx_pack(v : vtx_t) return vtxw_t;
+  function vtx_unpack(w : vtxw_t) return vtx_t;
+  constant TRI_BITS : natural := 27 + 6 + 4 + 4 + 2;
+  subtype triw_t is std_logic_vector(TRI_BITS - 1 downto 0);
+  function tri_pack(t : tri_t) return triw_t;
+  function tri_unpack(w : triw_t) return tri_t;
 
 end package;
 
@@ -252,6 +263,48 @@ package body gpu_pkg is
     variable yy : faddr_t := to_unsigned(y, 17);
   begin
     return shift_left(yy, 8) + shift_left(yy, 7) + shift_left(yy, 4) + to_unsigned(x, 17);
+  end function;
+
+  function vtx_pack(v : vtx_t) return vtxw_t is
+  begin
+    return std_logic_vector(v.sx) & std_logic_vector(v.sy) & std_logic_vector(v.rz) &
+           std_logic_vector(v.x) & std_logic_vector(v.y) & std_logic_vector(v.z) &
+           std_logic_vector(v.u) & std_logic_vector(v.v) & v.ok & v.front;
+  end function;
+
+  function vtx_unpack(w : vtxw_t) return vtx_t is
+    variable v : vtx_t;
+    variable p : natural := VTX_BITS;
+  begin
+    v.sx := signed(w(p - 1 downto p - G_SCREEN_BITS)); p := p - G_SCREEN_BITS;
+    v.sy := signed(w(p - 1 downto p - G_SCREEN_BITS)); p := p - G_SCREEN_BITS;
+    v.rz := unsigned(w(p - 1 downto p - G_RZ_BITS)); p := p - G_RZ_BITS;
+    v.x := signed(w(p - 1 downto p - G_CAM_X_BITS)); p := p - G_CAM_X_BITS;
+    v.y := signed(w(p - 1 downto p - G_CAM_Y_BITS)); p := p - G_CAM_Y_BITS;
+    v.z := signed(w(p - 1 downto p - G_CAM_Z_BITS)); p := p - G_CAM_Z_BITS;
+    v.u := unsigned(w(p - 1 downto p - G_UV_BITS)); p := p - G_UV_BITS;
+    v.v := unsigned(w(p - 1 downto p - G_UV_BITS)); p := p - G_UV_BITS;
+    v.ok := w(1);
+    v.front := w(0);
+    return v;
+  end function;
+
+  function tri_pack(t : tri_t) return triw_t is
+  begin
+    return std_logic_vector(t.idx) & std_logic_vector(t.tex) & std_logic_vector(t.shade) &
+           std_logic_vector(t.flags) & t.skip & t.clip;
+  end function;
+
+  function tri_unpack(w : triw_t) return tri_t is
+    variable t : tri_t;
+  begin
+    t.idx := unsigned(w(42 downto 16));
+    t.tex := unsigned(w(15 downto 10));
+    t.shade := unsigned(w(9 downto 6));
+    t.flags := unsigned(w(5 downto 2));
+    t.skip := w(1);
+    t.clip := w(0);
+    return t;
   end function;
 
 end package body;

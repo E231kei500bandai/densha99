@@ -6,7 +6,9 @@
 -- through head / adv (one per 60 cycles, as instances are drawn). Writes DUMP: a line
 -- "P <heading> <scene cycles> <drop cycles>" and one line per entry (model tx ty tz
 -- rel mirror tone prot bound). Prints "TB_GPU_SCENE PASS n=<positions>" (FAIL if done
--- never came or came in a cycle that was not the phases' last).
+-- never came or came in a cycle that was not the phases' last, or if at a done in the
+-- scene phase `empty` differs from `fin` one cycle later: the list is empty exactly
+-- when the scene says so). EMPTY: the test-only generic, every candidate invisible.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -20,7 +22,8 @@ entity tb_gpu_scene is
     VEC   : string;
     DUMP  : string;
     LIMIT : natural := 1536;
-    FLAT  : boolean := true
+    FLAT  : boolean := true;
+    EMPTY : boolean := false
   );
 end entity;
 
@@ -29,16 +32,16 @@ architecture sim of tb_gpu_scene is
   signal stop : boolean := false;
   signal prep, start, adv : std_logic := '0';
   signal pos : unsigned(23 downto 0) := (others => '0');
-  signal ph_scene, ph_drop, done, head_v, fin : std_logic;
+  signal ph_scene, ph_drop, done, head_v, fin, sc_empty : std_logic;
   signal heading : yaw_t;
   signal head : lent_t;
 begin
   clk <= not clk after 12.5 ns when not stop;
 
-  u_s : entity work.gpu_scene generic map (G_FLAT => FLAT, G_LIMIT => LIMIT)
+  u_s : entity work.gpu_scene generic map (G_FLAT => FLAT, G_LIMIT => LIMIT, G_EMPTY => EMPTY)
     port map (clk => clk, prep => prep, pos => pos, start => start, ph_scene => ph_scene,
               ph_drop => ph_drop, done => done, heading => heading, head => head,
-              head_v => head_v, fin => fin, adv => adv);
+              head_v => head_v, fin => fin, empty => sc_empty, adv => adv);
 
   drive : process
     file f : text open read_mode is VEC;
@@ -48,6 +51,7 @@ begin
     variable n, ns, nd, w : natural := 0;
     variable bad : boolean := false;
     variable b : integer;
+    variable emp, at_scene : std_logic := '0';
   begin
     wait until rising_edge(clk);
     while not endfile(f) loop
@@ -68,12 +72,17 @@ begin
         if done = '1' then
           -- done must be in a phase cycle, and the next cycle in none
           if ph_scene = '0' and ph_drop = '0' then bad := true; end if;
+          emp := sc_empty; at_scene := ph_scene;
           exit;
         end if;
         if ns + nd > 200000 then bad := true; exit; end if;
       end loop;
       wait until rising_edge(clk);
       if ph_scene = '1' or ph_drop = '1' then bad := true; end if;
+      if at_scene = '1' and emp /= fin then
+        report "tb_gpu_scene: empty at the scene's done is not fin a cycle later" severity error;
+        bad := true;
+      end if;
       write(ol, string'("P ") & integer'image(to_integer(heading)) & " " & integer'image(ns) &
             " " & integer'image(nd));
       writeline(o, ol);

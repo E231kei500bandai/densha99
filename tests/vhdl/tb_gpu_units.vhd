@@ -296,11 +296,12 @@ begin
     subtype w90_t is std_logic_vector(89 downto 0);
     type out_t is array (0 to NROM - 1) of w90_t;
     signal re : std_logic := '0';
-    signal a  : unsigned(15 downto 0) := (others => '0');
+    signal a, a1 : unsigned(15 downto 0) := (others => '0');
     signal fo0, fo1, bo0, bo1 : out_t := (others => (others => '0'));
     signal sel : natural range 0 to NROM - 1 := 0;
   begin
-    -- each ROM in both forms; two-port ROMs read port 1 at the same address
+    -- each ROM in both forms; two-port ROMs read port 1 at its own address (a1: the
+    -- vector's second address), so a port wired to the other port's address fails
     g_inst : for f in 0 to 1 generate
       constant FLAT : boolean := f = 1;
       signal d0, d1 : out_t := (others => (others => '0'));
@@ -309,17 +310,17 @@ begin
       g_r : for k in 0 to NROM - 1 generate
         r(k) <= re when sel = k else '0';
       end generate;
-      m0  : entity work.gpu_mem_texe generic map (FLAT) port map (clk, r(0), a(ubits(DEP(0) - 1) - 1 downto 0), d0(0)(WID(0) - 1 downto 0), r(0), a(ubits(DEP(0) - 1) - 1 downto 0), d1(0)(WID(0) - 1 downto 0));
-      m1  : entity work.gpu_mem_texo generic map (FLAT) port map (clk, r(1), a(ubits(DEP(1) - 1) - 1 downto 0), d0(1)(WID(1) - 1 downto 0), r(1), a(ubits(DEP(1) - 1) - 1 downto 0), d1(1)(WID(1) - 1 downto 0));
-      m2  : entity work.gpu_mem_pal  generic map (FLAT) port map (clk, r(2), a(ubits(DEP(2) - 1) - 1 downto 0), d0(2)(WID(2) - 1 downto 0), r(2), a(ubits(DEP(2) - 1) - 1 downto 0), d1(2)(WID(2) - 1 downto 0));
+      m0  : entity work.gpu_mem_texe generic map (FLAT) port map (clk, r(0), a(ubits(DEP(0) - 1) - 1 downto 0), d0(0)(WID(0) - 1 downto 0), r(0), a1(ubits(DEP(0) - 1) - 1 downto 0), d1(0)(WID(0) - 1 downto 0));
+      m1  : entity work.gpu_mem_texo generic map (FLAT) port map (clk, r(1), a(ubits(DEP(1) - 1) - 1 downto 0), d0(1)(WID(1) - 1 downto 0), r(1), a1(ubits(DEP(1) - 1) - 1 downto 0), d1(1)(WID(1) - 1 downto 0));
+      m2  : entity work.gpu_mem_pal  generic map (FLAT) port map (clk, r(2), a(ubits(DEP(2) - 1) - 1 downto 0), d0(2)(WID(2) - 1 downto 0), r(2), a1(ubits(DEP(2) - 1) - 1 downto 0), d1(2)(WID(2) - 1 downto 0));
       m3  : entity work.gpu_mem_mvert generic map (FLAT) port map (clk, r(3), a(ubits(DEP(3) - 1) - 1 downto 0), d0(3)(WID(3) - 1 downto 0));
       m4  : entity work.gpu_mem_mtri generic map (FLAT) port map (clk, r(4), a(ubits(DEP(4) - 1) - 1 downto 0), d0(4)(WID(4) - 1 downto 0));
       m5  : entity work.gpu_mem_ls   generic map (FLAT) port map (clk, r(5), a(ubits(DEP(5) - 1) - 1 downto 0), d0(5)(WID(5) - 1 downto 0));
       m6  : entity work.gpu_mem_cl   generic map (FLAT) port map (clk, r(6), a(ubits(DEP(6) - 1) - 1 downto 0), d0(6)(WID(6) - 1 downto 0));
-      m7  : entity work.gpu_mem_sine generic map (FLAT) port map (clk, r(7), a(ubits(DEP(7) - 1) - 1 downto 0), d0(7)(WID(7) - 1 downto 0), r(7), a(ubits(DEP(7) - 1) - 1 downto 0), d1(7)(WID(7) - 1 downto 0));
+      m7  : entity work.gpu_mem_sine generic map (FLAT) port map (clk, r(7), a(ubits(DEP(7) - 1) - 1 downto 0), d0(7)(WID(7) - 1 downto 0), r(7), a1(ubits(DEP(7) - 1) - 1 downto 0), d1(7)(WID(7) - 1 downto 0));
       m8  : entity work.gpu_mem_rec  generic map (FLAT) port map (clk, r(8), a(ubits(DEP(8) - 1) - 1 downto 0), d0(8)(WID(8) - 1 downto 0));
       m9  : entity work.gpu_mem_hill generic map (FLAT) port map (clk, r(9), a(ubits(DEP(9) - 1) - 1 downto 0), d0(9)(WID(9) - 1 downto 0));
-      m10 : entity work.gpu_mem_num  generic map (FLAT) port map (clk, r(10), a(ubits(DEP(10) - 1) - 1 downto 0), d0(10)(WID(10) - 1 downto 0), r(10), a(ubits(DEP(10) - 1) - 1 downto 0), d1(10)(WID(10) - 1 downto 0));
+      m10 : entity work.gpu_mem_num  generic map (FLAT) port map (clk, r(10), a(ubits(DEP(10) - 1) - 1 downto 0), d0(10)(WID(10) - 1 downto 0), r(10), a1(ubits(DEP(10) - 1) - 1 downto 0), d1(10)(WID(10) - 1 downto 0));
       m11 : entity work.gpu_mem_bfont generic map (FLAT) port map (clk, r(11), a(ubits(DEP(11) - 1) - 1 downto 0), d0(11)(WID(11) - 1 downto 0));
       g_f : if FLAT generate
         fo0 <= d0; fo1 <= d1;
@@ -332,14 +333,14 @@ begin
     drive : process
       file f : text open read_mode is VEC;
       variable l, first : line;
-      variable k, ad, c0, c1, c2 : integer;
-      type rec_t is record k : natural; w : w90_t; end record;
+      variable k, ad, c0, c1, c2, ad1, e0, e1, e2 : integer;
+      type rec_t is record k : natural; w, w1 : w90_t; end record;
       type q_t is array (0 to 7) of rec_t;
       variable q : q_t;
       variable wi, ri, bad : natural := 0;
       variable vld : std_logic_vector(0 to 2) := "000";
       variable eof : boolean := false;
-      variable w : w90_t;
+      variable w, w1 : w90_t;
       variable twoport : boolean;
       variable cur : natural := 0;
     begin
@@ -348,6 +349,7 @@ begin
         re <= '0';
         if not endfile(f) then
           readline(f, l); read(l, k); read(l, ad); read(l, c0); read(l, c1); read(l, c2);
+          read(l, ad1); read(l, e0); read(l, e1); read(l, e2);
           if k /= cur then
             -- drain the pipeline before switching ROMs
             re <= '0';
@@ -363,8 +365,9 @@ begin
             cur := k;
           end if;
           w := std_logic_vector(to_unsigned(c2, 30) & to_unsigned(c1, 30) & to_unsigned(c0, 30));
-          sel <= k; a <= to_unsigned(ad, 16); re <= '1';
-          q((wi + 1) mod 8) := (k, w); wi := wi + 1;
+          w1 := std_logic_vector(to_unsigned(e2, 30) & to_unsigned(e1, 30) & to_unsigned(e0, 30));
+          sel <= k; a <= to_unsigned(ad, 16); a1 <= to_unsigned(ad1, 16); re <= '1';
+          q((wi + 1) mod 8) := (k, w, w1); wi := wi + 1;
         else
           eof := true;
         end if;
@@ -372,10 +375,11 @@ begin
         if vld(2) = '1' then
           ri := ri + 1;
           w := q(ri mod 8).w;
+          w1 := q(ri mod 8).w1;
           twoport := q(ri mod 8).k = 0 or q(ri mod 8).k = 1 or q(ri mod 8).k = 2 or
                      q(ri mod 8).k = 7 or q(ri mod 8).k = 10;
           if fo0(q(ri mod 8).k) /= w or bo0(q(ri mod 8).k) /= w or
-             (twoport and (fo1(q(ri mod 8).k) /= w or bo1(q(ri mod 8).k) /= w)) then
+             (twoport and (fo1(q(ri mod 8).k) /= w1 or bo1(q(ri mod 8).k) /= w1)) then
             if bad = 0 then
               write(first, string'("first=(rom ") & integer'image(q(ri mod 8).k) & " word " &
                     integer'image(ri) & ")");

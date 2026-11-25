@@ -172,56 +172,150 @@ def test_gpu_vhdl_headers():
 
 
 STUBS = r"""
-foreach c {read_vhdl synth_design create_clock report_utilization close_design
-           report_timing_summary} { proc $c {args} {} }
+foreach c {read_vhdl read_xdc report_utilization close_design report_timing_summary} {
+    proc $c {args} {}
+}
+set ::CUR {}
+# synthesis appends LOGTEXT to the Vivado log, as each real run adds its messages
+proc synth_design {args} {
+    set ::CUR [lindex $args [expr {[lsearch $args -top] + 1}]]
+    set fh [open $::env(SYNTH_GPU_LOG) a]
+    puts -nonewline $fh $::LOGTEXT
+    close $fh
+}
+set ::LOGTEXT {%(log)s}
+proc get_files {args} { return {a.vhd} }
 proc get_ports {args} { return clk }
-proc get_cells {args} { return {} }
-proc get_timing_paths {args} { return p }
-proc get_property {args} { return 0.5 }
-set argv {mems}
-cd {%s}
+# FAKE: "<top>|<filter>" or "*|<filter>" -> the cells that filter finds
+proc get_cells {args} {
+    set f [lindex $args end]
+    if {[dict exists $::FAKE "$::CUR|$f"]} { return [dict get $::FAKE "$::CUR|$f"] }
+    if {[dict exists $::FAKE "*|$f"]} { return [dict get $::FAKE "*|$f"] }
+    return {}
+}
+proc get_timing_paths {args} { return $::PATHS }
+proc get_property {name obj} { return [dict get $::PROPS $obj $name] }
+set ::FAKE [dict create %(fake)s]
+set ::PATHS {%(paths)s}
+set ::PROPS [dict create %(props)s]
+set argv {%(mode)s}
+cd {%(root)s}
 source scripts/synth_gpu.tcl
 """
 
 
-def test_synth_script_runs_on_stubbed_vivado_commands(tmp_path):
-    """scripts/synth_gpu.tcl parses and walks every memory of the expected table
-    (Vivado's commands replaced by stubs that find no cells: every line CHECK)."""
+def _cells(n, tag="c"):
+    return "{" + " ".join("{}{}".format(tag, k) for k in range(n)) + "}"
+
+
+def _run_synth(tmp_path, mode, fake, paths=(), props=None, root=ROOT, log=""):
+    """scripts/synth_gpu.tcl under tclsh with Vivado's commands stubbed; returns the
+    summary's PASS / CHECK lines."""
     import shutil
     import subprocess
     tclsh = shutil.which("tclsh")
     if tclsh is None:
         pytest.skip("no tclsh")
+    fk = " ".join('"{}" {}'.format(k, v) for k, v in fake.items())
+    pr = " ".join("{} {{SLACK {} STARTPOINT_PIN a/C ENDPOINT_PIN b/D}}".format(p, sl)
+                  for p, sl in (props or {}).items())
     stub = tmp_path / "stub.tcl"
-    stub.write_text(STUBS % ROOT)
-    env = dict(os.environ, SYNTH_GPU_OUT=str(tmp_path / "out"))
+    stub.write_text(STUBS % dict(fake=fk, paths=" ".join(paths), props=pr, mode=mode, root=root,
+                                 log=log))
+    vlog = tmp_path / "vivado.log"
+    vlog.write_text("WARNING: [Synth 8-5858] before the run: not this run's\n")
+    env = dict(os.environ, SYNTH_GPU_OUT=str(tmp_path / "out"), SYNTH_GPU_LOG=str(vlog))
     r = subprocess.run([tclsh, str(stub)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                        universal_newlines=True, timeout=60, env=env)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
-    assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
-    assert len(lines) == len(_gen().memories()), lines
+    assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-2000:]
+    return [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
 
 
-def test_synth_script_top_checks_the_shipped_test_generics(tmp_path):
-    """In top mode the script finds gpu_video, asserts the test-only generics (the
-    lowered triangle limit, the stall) ship at their defaults, and walks the top's
-    checks (stubbed: DSP against 64 and against the twin's table, latches, BRAM,
-    LUTRAM, slack lines)."""
+def _expect():
+    text = open(os.path.join(ROOT, "scripts", "synth_gpu_expect.tcl")).read()
+    mems = {k: int(v) for k, v in re.findall(r"dict set GPU_MEM_EXPECT (\w+) (\d+)", text)}
+    units = {k: int(v) for k, v in re.findall(r"dict set GPU_DSP_UNIT (\w+) (\d+)", text)}
+    dsp = int(re.search(r"set GPU_DSP_EXPECT (\d+)", text).group(1))
+    lutram = int(re.search(r"set GPU_LUTRAM_EXPECT (\d+)", text).group(1))
+    return mems, units, dsp, lutram
+
+
+def _good_top():
+    _, units, dsp, lutram = _expect()
+    fake = {"gpu_video|REF_NAME =~ DSP48E1": _cells(dsp),
+            "gpu_video|REF_NAME =~ RAMB36E1": _cells(120),
+            "gpu_video|REF_NAME =~ LUT*": _cells(20000), "gpu_video|REF_NAME =~ FD*": _cells(30000),
+            "gpu_video|REF_NAME =~ RAM*M": _cells(lutram)}
+    for ent, n in units.items():
+        fake["*|REF_NAME =~ {}*".format(ent)] = "{u_" + ent + "}"
+        fake["*|NAME =~ u_{}/* && REF_NAME =~ DSP48E1".format(ent)] = _cells(n)
+    paths = ["p{}".format(k) for k in range(5)]
+    return fake, paths, {p: 0.4 for p in paths}
+
+
+def test_synth_script_all_pass_when_synthesis_matches_the_table(tmp_path):
+    """Stubbed Vivado reporting exactly the table: every memory line, every top line
+    (totals against the part, DSP total and per unit, latches, BRAM, LUT-RAM, the 5
+    worst paths, the log search) and every shipped generic is PASS."""
+    mems, units, _, _ = _expect()
+    fake, paths, props = _good_top()
+    for name, halves in mems.items():
+        fake["{}|REF_NAME =~ RAMB36E1".format(name)] = _cells(halves // 2)
+        fake["{}|REF_NAME =~ RAMB18E1".format(name)] = _cells(halves % 2)
+    lines = _run_synth(tmp_path, "all", fake, paths, props, log="INFO: [Synth 8-7075] fine\n")
+    assert lines and all(l.startswith("PASS") for l in lines), [l for l in lines if l.startswith("CHECK")]
+    assert sum(1 for l in lines if " ships " in l and "every" not in l) == 11
+    assert any("every G_FLAT" in l for l in lines)
+    assert sum(1 for l in lines if "setup path" in l) == 5
+    assert sum(1 for l in lines if "DSP48E1" in l and "table" in l) == 1 + len(units)
+    assert sum(1 for l in lines if "no memory-in-registers" in l) == len(mems) + 1
+
+
+def test_synth_script_no_injected_error_prints_pass(tmp_path):
+    """Every CHECK condition reached: each memory with the wrong block count, LUT-RAM,
+    a latch and too many flip-flops; the top over 80 % of the part, DSP over the
+    table and the limit, a unit over its entry, a latch, too much BRAM, LUT-RAM far
+    from the table, negative slack, and every message kind in the log; and a copy of
+    the sources shipping a test generic and G_FLAT off their defaults. Only the
+    untouched shipped-generic lines may say PASS."""
     import shutil
-    import subprocess
-    tclsh = shutil.which("tclsh")
-    if tclsh is None:
-        pytest.skip("no tclsh")
-    stub = tmp_path / "stub.tcl"
-    stub.write_text((STUBS % ROOT).replace("set argv {mems}", "set argv {top}"))
-    env = dict(os.environ, SYNTH_GPU_OUT=str(tmp_path / "out"))
-    r = subprocess.run([tclsh, str(stub)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       universal_newlines=True, timeout=60, env=env)
-    lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
-    assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
-    ships = [l for l in lines if " ships " in l or "does not ship" in l]
-    assert len(ships) == 9 and all(l.startswith("PASS") for l in ships), ships
-    assert sum(1 for l in lines if "gpu_video" in l) == 6, lines
+    mems, units, dsp, lutram = _expect()
+    root = tmp_path / "proj"
+    shutil.copytree(os.path.join(ROOT, "scripts"), str(root / "scripts"))
+    shutil.copytree(SRC, str(root / "src"))
+    eng = root / "src" / "gpu_i_engine.vhd"
+    eng.write_text(eng.read_text().replace("G_STALL : natural := 0;", "G_STALL : natural := 9;"))
+    vid = root / "src" / "gpu_m_video.vhd"
+    vid.write_text(re.sub(r"G_FLAT(\s*):(\s*)boolean(\s*):=(\s*)false", r"G_FLAT\1:\2boolean\3:=\4true",
+                          vid.read_text(), count=1))
+    fake = {"*|REF_NAME =~ DSP48E1": _cells(241), "*|REF_NAME =~ RAMB36E1": _cells(136),
+            "*|REF_NAME =~ LUT*": _cells(60000), "*|REF_NAME =~ FD*": _cells(110000),
+            "*|REF_NAME =~ RAM*M": _cells(lutram * 6), "*|REF_NAME =~ LD*": _cells(1)}
+    for name, halves in mems.items():
+        fake["{}|REF_NAME =~ RAMB36E1".format(name)] = _cells(halves // 2 + 1)
+        fake["{}|REF_NAME =~ FD*".format(name)] = _cells(2001)
+    for ent, n in units.items():
+        fake["*|REF_NAME =~ {}*".format(ent)] = "{u_" + ent + "}"
+        fake["*|NAME =~ u_{}/* && REF_NAME =~ DSP48E1".format(ent)] = _cells(n + 1)
+    log = "".join("WARNING: [{}] something\n".format(i) for i in
+                  ("Synth 8-5858", "Synth 8-4767", "Synth 8-327", "Synth 8-3332", "Synth 8-6014"))
+    lines = _run_synth(tmp_path, "all", fake, ["p0"], {"p0": -0.1}, root=str(root), log=log)
+    passes = [l for l in lines if l.startswith("PASS")]
+    assert all(" ships " in l for l in passes), [l for l in passes if " ships " not in l]
+    assert any("does not ship G_STALL" in l and "gpu_i_engine" in l for l in lines)
+    assert any(l.startswith("CHECK") and "G_FLAT not false" in l for l in lines)
+    for kind in ("LUT ", "FF ", "DSP48E1 ", "latches", "RAMB36 ", "LUT-RAM primitives",
+                 "setup path 1", "Synth 8-5858", "Synth 8-4767", "Synth 8-327]",
+                 "Synth 8-3332", "Synth 8-6014"):
+        assert any(kind in l for l in lines), kind
+    for ent in units:
+        assert any(l.startswith("CHECK") and " {} DSP48E1".format(ent) in l for l in lines), ent
+    # LUT-RAM below the band, and no timing path at all, are CHECK too
+    fake2, _, _ = _good_top()
+    fake2["gpu_video|REF_NAME =~ RAM*M"] = _cells(lutram // 2)
+    lines2 = _run_synth(tmp_path, "top", fake2, [], {})
+    assert any(l.startswith("CHECK") and "LUT-RAM primitives" in l for l in lines2)
+    assert any(l.startswith("CHECK") and "no timing path" in l for l in lines2)
 
 
 def _mul_instances():
@@ -269,3 +363,15 @@ def test_dsp_table_counts_what_the_vhdl_instantiates():
         got[f] = got.get(f, 0) + n * RES.dsp_of(aw, bw)
     assert got == dict(RES.DSP_BY_FILE), (got, RES.DSP_BY_FILE)
     assert sum(got.values()) == sum(n for _, n in G.DSP_UNITS) <= G.DSP_MAX
+
+
+def test_dsp_of_at_the_split_boundary():
+    """Ruling R71 (2): a split operand on the 18-bit port carries 17 + 18 = 35 bits in
+    two slices; 36 needs a third. On the 25-bit port, 25 in one, 42 in two."""
+    from densha.gpu import resources as RES
+    assert RES.dsp_of(25, 18) == 1
+    assert RES.dsp_of(35, 25) == 2 and RES.dsp_of(36, 25) == 3
+    assert RES.dsp_of(25, 35) == 2 and RES.dsp_of(25, 36) == 3
+    assert RES.dsp_of(36, 36) == 6
+    assert RES.dsp_of(32, 25) == 2 and RES.dsp_of(32, 29) == 4
+    assert RES.dsp_of(42, 18) == 2 and RES.dsp_of(43, 19) == 3

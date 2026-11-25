@@ -104,13 +104,17 @@ def test_late_setup_waits_for_the_next_vblank():
 @pytest.mark.nvc
 @pytest.mark.slow
 def test_reset_in_mid_frame_starts_over():
-    """Off-path case F7: gpu_video reset at row 300 of frame 1: the next frame shows
-    no picture (no swap, the front buffer invalid), the one after it the picture."""
-    v = V.sim3d()["sim3d_curve"]
-    frames, secs = V.replay_video("gv_reset", v, frames=4, SCENARIO="reset", RESET_FRAME=1)
+    """Off-path case F7: gpu_video reset at row 300 of frame 1, in the middle of the
+    curve's job; from frame 2 the view is cruising (ruling R71: two views, so a buffer
+    mixing the old job's writes with the new would show). Frame 2 shows no picture
+    (no swap, the front buffer invalid) under cruising's HUD; frame 3 the cruising
+    shot: after a reset the next tick starts over, as the twin's first tick does."""
+    a, b = V.sim3d()["sim3d_curve"], V.sim3d()["sim3d_cruising"]
+    frames, secs = V.replay_video("gv_reset", a, frames=4, view_b=b, SCENARIO="reset",
+                                  RESET_FRAME=1)
     print("reset: nvc {:.1f} s".format(secs))
-    same("frame 2 (after the reset: no picture)", empty(v), frames[2])
-    same("frame 3 (the picture)", V.shot("sim3d_curve"), frames[3])
+    same("frame 2 (after the reset: no picture)", empty(b), frames[2])
+    same("frame 3 (the new view's picture)", V.shot("sim3d_cruising"), frames[3])
 
 
 @pytest.mark.nvc

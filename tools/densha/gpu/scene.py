@@ -216,6 +216,8 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
         cnt["list"] = len(out) + stats["dropped"]
         cnt["drops"] = cnt.get("drops", 0) + stats["dropped"]
         cnt["drop_scan"] = cnt.get("drop_scan", 0) + stats["scanned"]
+        if stats["dropped"]:
+            cnt["gaps"] = stats["gaps"]        # engine.draw_instances: the head search's wait
     return cam, [(i, z) for i, z, _, _ in out]
 
 
@@ -255,7 +257,9 @@ def drop_to_limit(out, limit=G.MAX_SETUP_TRIS, stats=None):
     total bound is over the limit: one pass over the whole list, one entry a
     cycle, keeping the first entry whose z is strictly greater than the best
     so far among those not protected and not yet dropped; drop it.
-    stats, if given, receives the drops and the entries scanned."""
+    stats, if given, receives the drops, the entries scanned, and gaps: per
+    kept entry, the dropped entries after it before the next kept one (the
+    last: before the list's end), which the head search walks one a cycle."""
     total = sum(e[3] for e in out)
     keep = [True] * len(out)
     dropped = scanned = 0
@@ -274,4 +278,11 @@ def drop_to_limit(out, limit=G.MAX_SETUP_TRIS, stats=None):
     if stats is not None:
         stats["dropped"] = dropped
         stats["scanned"] = scanned
+        gaps = []
+        for k in range(len(out)):
+            if keep[k]:
+                gaps.append(0)
+            elif gaps:
+                gaps[-1] += 1
+        stats["gaps"] = gaps
     return [o for k, o in enumerate(out) if keep[k]]

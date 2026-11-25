@@ -503,11 +503,11 @@ def off_path_entries():
 LIST_FIELDS = ("model", "tx", "ty", "tz", "rel", "mirror", "tone", "prot", "bound")
 
 
-def record_scene(pos, eye_h=None, limit=None):
+def record_scene(pos, eye_h=None, limit=None, empty=False):
     """scene.build at pos_mm (and the drop rule at `limit`, default the twin's).
     Returns (entries, cnt, heading): the list entries the engine draws, in order,
     as LIST_FIELDS tuples; cnt with candidates, list, drops, drop_scan; and the
-    camera heading."""
+    camera heading. `empty`: every candidate found invisible (scene._visible false)."""
     from densha.gpu import consts as G
     from densha.gpu import geom
     from densha.gpu import scene
@@ -520,11 +520,15 @@ def record_scene(pos, eye_h=None, limit=None):
         kept.extend(res)
         return res
     scene.drop_to_limit = drop
+    vis = scene._visible
+    if empty:
+        scene._visible = lambda *a, **k: False
     try:
         cnt = {}
         cam, insts = scene.build(pos, eye_h, cnt)
     finally:
         scene.drop_to_limit = orig
+        scene._visible = vis
     entries = []
     for inst, tz, prot, bound in kept:
         tx, ty, tz2, rel = geom.list_entry(geom.instance_offset(inst, cam, eye_h))
@@ -574,7 +578,7 @@ def read_list_dump(path):
 SCENE_SRC = src(*GPU_PKGS) + src("gpu_e_mul.vhd", "gpu_e_trig.vhd", "gpu_g_scene.vhd")
 
 
-def replay_scene(name, positions, limit=None, flat=True):
+def replay_scene(name, positions, limit=None, flat=True, empty=False):
     """Positions through tb_gpu_scene. Returns (result line, per-position dicts, s)."""
     from densha.gpu import consts as G
     d = nvc_util.build_dir(name)
@@ -583,7 +587,8 @@ def replay_scene(name, positions, limit=None, flat=True):
     out, secs, _ = simulate(SCENE_SRC + [tb("tb_gpu_scene.vhd")], "tb_gpu_scene", name,
                             {"VEC": vec, "DUMP": dump,
                              "LIMIT": G.MAX_SETUP_TRIS if limit is None else limit,
-                             "FLAT": "true" if flat else "false"})
+                             "FLAT": "true" if flat else "false",
+                             "EMPTY": "true" if empty else "false"})
     line = result_line(out, "TB_GPU_SCENE")
     assert line is not None, out[-3000:]
     return line, read_list_dump(dump), secs
@@ -598,10 +603,12 @@ ENGINE_SRC = src(*GPU_PKGS) + src("gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_mu
                                   "gpu_h_draw.vhd", "gpu_i_engine.vhd")
 
 
-def record_job(pos, look=None, limit=None, empty=False):
+def record_job(pos, look=None, limit=None, empty=False, slow=0):
     """FramePair.draw's job at pos_mm: (Buffers, counters, heading), with the drop
     rule at `limit`; `empty`: every candidate found invisible (scene._visible
-    false: placed and charged, never listed), the empty list of off-path case F3."""
+    false: placed and charged, never listed), the empty list of off-path case F3;
+    `slow`: the test-only G_HEAD_SLOW, each dropped entry the head search walks
+    takes 1 + slow cycles (engine.head_wait's gaps scaled)."""
     from densha.gpu import consts as G
     from densha.gpu import engine as E
     from densha.gpu import raster as R
@@ -621,11 +628,14 @@ def record_job(pos, look=None, limit=None, empty=False):
     finally:
         scene.drop_to_limit = orig
         scene._visible = vis
+    if "gaps" in cnt:
+        cnt["gaps"] = [g * (1 + slow) for g in cnt["gaps"]]
     buf, cnt = E.draw_instances([i for i, _ in insts], cam, look, cnt=cnt)
     return buf, cnt, cam[2]
 
 
-def replay_job(name, pos, look, limit=None, flat=True, empty=False):
+def replay_job(name, pos, look, limit=None, flat=True, empty=False, slow=0, rst_at=-1,
+               pos_b=0):
     """One job through tb_gpu_engine: (result line, colour, depth, seconds)."""
     from densha.gpu import consts as G
     d = nvc_util.build_dir(name)
@@ -634,19 +644,21 @@ def replay_job(name, pos, look, limit=None, flat=True, empty=False):
                             {"POS": pos, "DUMP": dump, "DITHER": G.DITHERS.index(look.dither),
                              "LIMIT": G.MAX_SETUP_TRIS if limit is None else limit,
                              "FLAT": "true" if flat else "false",
-                             "EMPTY": "true" if empty else "false"})
+                             "EMPTY": "true" if empty else "false", "SLOW": slow,
+                             "RST_AT": rst_at, "POS_B": pos_b})
     line = result_line(out, "TB_GPU_ENGINE")
     assert line is not None, out[-3000:]
     col, dep = read_buffer_dump(dump)
     return line, col, dep, secs
 
 
-def replay_frameseq(name, cycles, frame):
+def replay_frameseq(name, cycles, frame, rst_at=-1):
     """tb_gpu_frameseq: (result line, shown list)."""
     d = nvc_util.build_dir(name)
     vec = write_vectors(os.path.join(d, "cyc.txt"), [[c] for c in cycles])
     out, secs, _ = simulate(src("gpu_e_frameseq.vhd") + [tb("tb_gpu_frameseq.vhd")],
-                            "tb_gpu_frameseq", name, {"VEC": vec, "FRAME": frame})
+                            "tb_gpu_frameseq", name, {"VEC": vec, "FRAME": frame,
+                                                       "RST_AT": rst_at})
     line = result_line(out, "TB_GPU_FRAMESEQ")
     assert line is not None, out[-3000:]
     shown = [int(v) for v in line.split("shown=")[1].split()[0].split(",")]

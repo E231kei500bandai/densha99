@@ -15,14 +15,14 @@ import gpu1b_vec as V
 from densha.gpu import consts as G
 
 
-def check(name, positions, limit=None, flat=True):
-    line, got, secs = V.replay_scene(name, positions, limit, flat)
+def check(name, positions, limit=None, flat=True, empty=False):
+    line, got, secs = V.replay_scene(name, positions, limit, flat, empty)
     assert " PASS" in line, line
     assert len(got) == len(positions)
     bad = []
     drops = 0
     for p, g in zip(positions, got):
-        entries, cnt, heading = V.record_scene(p, limit=limit)
+        entries, cnt, heading = V.record_scene(p, limit=limit, empty=empty)
         drops += cnt["drops"]
         want_scene = G.COST.candidate * cnt["candidates"] + G.COST.scene_latency
         want_drop = G.COST.drop * cnt["drop_scan"]
@@ -56,3 +56,11 @@ def test_drop_rule_at_a_lowered_limit_equals_the_twin():
 @pytest.mark.nvc
 def test_block_memories_give_the_same_lists():
     check("gs_blocks", V.scene_positions(6), flat=False)
+
+
+@pytest.mark.nvc
+def test_empty_lists_end_the_scene_with_fin():
+    """Every candidate invisible (test-only G_EMPTY): no entries, the twin's scene
+    cycles, and at the scene's done `empty` is fin one cycle later (the testbench
+    checks that at every position, empty or not)."""
+    check("gs_empty", V.scene_positions(4), empty=True)

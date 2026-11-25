@@ -15,10 +15,17 @@ import gpu1b_vec as V
 from densha.gpu import consts as G
 from densha.gpu import engine as E
 
+WAIT_SLOW = 40          # G_HEAD_SLOW of the wait test
 
-def check(name, pos, look=G.LOOK_DEFAULT, limit=None, empty=False):
-    buf, cnt, heading = V.record_job(pos, look, limit, empty)
-    line, col, dep, secs = V.replay_job(name, pos, look, limit, empty=empty)
+
+def check(name, pos, look=G.LOOK_DEFAULT, limit=None, empty=False, slow=0, reset=None):
+    """reset: (cycle, pos A): job A is reset in that cycle and the job for pos follows."""
+    buf, cnt, heading = V.record_job(pos, look, limit, empty, slow)
+    if reset is None:
+        line, col, dep, secs = V.replay_job(name, pos, look, limit, empty=empty, slow=slow)
+    else:
+        line, col, dep, secs = V.replay_job(name, reset[1], look, limit, empty=empty, slow=slow,
+                                            rst_at=reset[0], pos_b=pos)
     nc, nd, first = V.compare_buffers(col, dep, buf)
     ph = E.phases(cnt)
     got = {k: V.field(line, k) for k in V.ENGINE_PHASES}
@@ -59,3 +66,28 @@ def test_empty_job_is_the_clear_and_the_scene():
     ph = E.phases(cnt)
     assert cnt["candidates"] > 100 and cnt["list"] == 0
     assert E.cycles(cnt) == ph["clear"] + ph["scene"]
+
+
+@pytest.mark.slow
+@pytest.mark.nvc
+def test_job_waits_for_a_head_search_longer_than_an_instance():
+    """Ruling R71 (4): after the drop rule, the head search walks the dropped
+    entries one a cycle; a run longer than an instance left the engine idle with
+    no job_done. With the test-only G_HEAD_SLOW the walk outlasts instances here:
+    the engine waits for the head (and for fin after the last), the job ends,
+    the wait is charged to the drop phase (engine.head_wait), and the phase sum
+    equals the elapsed cycles."""
+    cnt = check("ge_wait", V.sim3d()["sim3d_curve"].pos_mm, limit=700, slow=WAIT_SLOW)
+    assert cnt["head_wait"] > 0
+
+
+@pytest.mark.slow
+@pytest.mark.nvc
+@pytest.mark.parametrize("at", [40000, 84300, 200000, 250000, 300000])
+def test_reset_mid_job_then_a_new_job_equals_the_twin(at):
+    """Ruling R71 (5): the curve's job reset in its clear, its scene, or its draw
+    (cycle `at`); the cruising job started in the next cycle equals the twin's alone:
+    its buffer (no write of the old job survives), every phase, elapsed."""
+    v = V.sim3d()
+    check("ge_rst{}".format(at), v["sim3d_cruising"].pos_mm,
+          reset=(at, v["sim3d_curve"].pos_mm))

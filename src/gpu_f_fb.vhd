@@ -91,6 +91,7 @@ begin
         end if;
       end if;
       if rst = '1' then
+        clearing <= '0';                         -- ruling R71: the clear stops too
         fr <= '0';
         fv <= '0';
       elsif swap = '1' then

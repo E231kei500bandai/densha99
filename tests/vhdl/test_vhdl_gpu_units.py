@@ -133,7 +133,10 @@ def test_every_rom_word_in_both_forms_is_the_twins():
                                     "rec", "hill", "num", "bfont"]   # the TB's instance order
     for k, (name, depth, width, ports, kind, words, mp, _) in enumerate(roms):
         for a, w in enumerate(words):
-            rows.append((k, a, w & m30, (w >> 30) & m30, w >> 60))
+            a1 = len(words) - 1 - a                  # port 1's own address stream
+            w1 = words[a1]
+            rows.append((k, a, w & m30, (w >> 30) & m30, w >> 60,
+                         a1, w1 & m30, (w1 >> 30) & m30, w1 >> 60))
     # the TB walks every ROM's addresses itself; this file is the expected stream
     p = V.write_vectors(os.path.join(d, "roms.txt"), rows)
     line = _run("roms", p, "gu_mem_rom", timeout=1800)

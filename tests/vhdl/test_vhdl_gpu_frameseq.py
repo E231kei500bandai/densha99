@@ -28,3 +28,13 @@ def test_swaps_equal_swap_sequence():
     assert " PASS" in line, line
     assert shown == want, next((k, a, b) for k, (a, b) in enumerate(zip(shown, want)) if a != b)
     assert len(E.repeats(want)) > 20
+
+
+@pytest.mark.nvc
+def test_no_job_starts_while_the_engine_is_busy():
+    """Ruling R71: the sequencer alone reset in mid-job (cycle 120; job 1 runs
+    100 .. 169): the tick at 150 finds the engine busy and starts nothing; the
+    tick at 200 starts the next job. The testbench fails on a start while busy."""
+    line, shown = V.replay_frameseq("gfs_busy", [70] * 6, FRAME, rst_at=120)
+    print(line)
+    assert " PASS" in line, line

@@ -46,10 +46,12 @@ entity gpu_scene is
     G_FLAT  : boolean := false;
     G_LIMIT : natural := G_MAX_SETUP_TRIS;             -- test only: a lowered limit
     G_EMPTY : boolean := false;                         -- test only: every candidate invisible
+    G_HEAD_SLOW : natural := 0;                         -- test only: a dropped entry walked in 1 + this
     G_EYE_H : integer := G_EYE_H_DEFAULT
   );
   port (
     clk      : in  std_logic;
+    rst      : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     prep     : in  std_logic;
     pos      : in  unsigned(23 downto 0);
     start    : in  std_logic;
@@ -167,6 +169,7 @@ architecture rtl of gpu_scene is
   signal l_ra : unsigned(8 downto 0) := (others => '0');
   signal l_rd : std_logic_vector(G_LIST_BITS - 1 downto 0);
   signal n : natural range 0 to 512 := 0;              -- entries written
+  signal n_now : natural range 0 to 513;               -- with the one written this cycle
   signal total : natural range 0 to 2 ** 20 - 1 := 0;  -- their triangle bound
   signal keep : std_logic_vector(0 to 511) := (others => '1');
   -- the drop scan
@@ -192,6 +195,7 @@ architecture rtl of gpu_scene is
   signal cur : natural range 0 to 512 := 0;
   signal srch : std_logic := '0';
   signal sidx : natural range 0 to 512 := 0;
+  signal sdel : natural range 0 to G_HEAD_SLOW := 0;   -- G_HEAD_SLOW's extra cycles on an entry
   signal fwait : natural range 0 to 7 := 0;
 
   function hs(a : yaw_t) return integer is             -- geom.heading_signed
@@ -317,8 +321,11 @@ begin
   head <= h_r;
   head_v <= h_v;
   fin <= h_fin;
+  -- the entries after this cycle's write: one term for the list (nn below) and for
+  -- empty, so the tested non-empty lists exercise the term empty depends on
+  n_now <= n + 1 when pp(21).v = '1' and pp(21).emit = '1' else n;
   -- no entry written and none being written in the scene's last cycle
-  empty <= '1' when sc_last = '1' and n = 0 and not (pp(21).v = '1' and pp(21).emit = '1') else '0';
+  empty <= '1' when sc_last = '1' and n_now = 0 else '0';
 
   process (clk)
     variable c, o : cand_t;
@@ -338,7 +345,7 @@ begin
     variable sv : natural range 0 to 2;
     variable i1v, i2v : natural range 0 to 511;
     variable tot : integer;
-    variable nn : natural range 0 to 512;
+    variable nn : natural range 0 to 513;
     variable k : natural range 0 to 511;
   begin
     if rising_edge(clk) then
@@ -677,7 +684,7 @@ begin
 
       -- ------------------------------------------------------------ age 21: the list
       tot := total;
-      nn := n;
+      nn := n_now;
       if pp(21).v = '1' and pp(21).emit = '1' then
         o := pp(21);
         e.inst.model := to_unsigned(o.m, 6);
@@ -695,7 +702,6 @@ begin
         assert n < G_LIST_ENTRIES report "gpu_scene: the instance list is full" severity failure;
         l_we <= '1'; l_wa <= to_unsigned(n, 9); l_wd <= pack(e);
         if n = 0 then h_r <= e; end if;
-        nn := n + 1;
         tot := total + o.bound;
         n <= nn;
         total <= tot;
@@ -773,7 +779,10 @@ begin
           l_re <= '1'; l_ra <= to_unsigned(sidx, 9);
           cur <= sidx;
           fwait <= 4;
+        elsif sdel < G_HEAD_SLOW then
+          sdel <= sdel + 1;
         else
+          sdel <= 0;
           sidx <= sidx + 1;
         end if;
       end if;
@@ -782,6 +791,16 @@ begin
         if fwait = 1 then
           h_r <= unpack(l_rd); h_v <= '1';
         end if;
+      end if;
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        pc <= 31; gen_on <= '0'; ls_wait <= 0;
+        sc_on <= '0'; iss_on <= '0'; ending <= '0'; dr_on <= '0'; scan_rd <= '0';
+        srch <= '0'; sdel <= 0; fwait <= 0;
+        h_v <= '0'; h_fin <= '1';
+        l_we <= '0'; l_re <= '0';
+        pp <= (others => CAND_ZERO);
       end if;
     end if;
   end process;

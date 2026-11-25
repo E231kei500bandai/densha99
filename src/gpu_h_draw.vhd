@@ -30,6 +30,7 @@ entity gpu_draw is
   generic (G_FLAT : boolean := false);
   port (
     clk        : in  std_logic;
+    rst        : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     inst_start : in  std_logic;
     inst       : in  inst_t;
     inst_done  : out std_logic;
@@ -55,10 +56,13 @@ architecture rtl of gpu_draw is
   type st_t is (S_IDLE, S_VTX, S_SKIP, S_CLIP, S_SETUP, S_RAST);
   signal st : st_t := S_IDLE;
   -- vertex cache and flags
-  type cache_t is array (0 to G_VCACHE_ENTRIES - 1) of vtx_t;
-  signal cache : cache_t := (others => VTX_ZERO);
+  type cache_t is array (0 to G_VCACHE_ENTRIES - 1) of vtxw_t;
+  signal cache : cache_t := (others => (others => '0'));
   type flags_t is array (0 to G_VCACHE_ENTRIES - 1) of std_logic_vector(1 downto 0);
   signal fla : flags_t := (others => "00");
+  attribute ram_style : string;
+  attribute ram_style of cache : signal is "distributed";
+  attribute ram_style of fla : signal is "distributed";
   signal c_we, f_we, f_ok, f_front : std_logic;
   signal c_wa, f_wa : unsigned(8 downto 0);
   signal c_wd : vtx_t;
@@ -94,18 +98,18 @@ begin
   process (clk)
   begin
     if rising_edge(clk) then
-      if c_we = '1' then cache(to_integer(c_wa)) <= c_wd; end if;
+      if c_we = '1' then cache(to_integer(c_wa)) <= vtx_pack(c_wd); end if;
       if f_we = '1' then fla(to_integer(f_wa)) <= f_ok & f_front; end if;
     end if;
   end process;
   fd0 <= fla(to_integer(fa0)); fd1 <= fla(to_integer(fa1)); fd2 <= fla(to_integer(fa2));
-  cv(0) <= cache(to_integer(cur.idx(26 downto 18)));
-  cv(1) <= cache(to_integer(cur.idx(17 downto 9)));
-  cv(2) <= cache(to_integer(cur.idx(8 downto 0)));
+  cv(0) <= vtx_unpack(cache(to_integer(cur.idx(26 downto 18))));
+  cv(1) <= vtx_unpack(cache(to_integer(cur.idx(17 downto 9))));
+  cv(2) <= vtx_unpack(cache(to_integer(cur.idx(8 downto 0))));
 
   -- ---------------------------------------------------------------- units
   u_v : entity work.gpu_vertex generic map (G_FLAT => G_FLAT)
-    port map (clk => clk, start => v_start, inst => inst, inst_busy => v_ib, vert_busy => v_vb,
+    port map (clk => clk, rst => rst, start => v_start, inst => inst, inst_busy => v_ib, vert_busy => v_vb,
               done => v_done, fetch_go => fetch_go, c_we => c_we, c_wa => c_wa, c_wd => c_wd,
               f_we => f_we, f_wa => f_wa, f_ok => f_ok, f_front => f_front);
   u_f : entity work.gpu_trifetch generic map (G_FLAT => G_FLAT)
@@ -119,11 +123,11 @@ begin
               flags => cur.flags, done => s_done, rjct => s_rjct, norows => s_norows,
               rec => s_rec, pc => s_pc, p_load => s_load);
   u_r : entity work.gpu_raster
-    port map (clk => clk, start => r_start, rec => s_rec, done => r_done, ph_row => r_row,
+    port map (clk => clk, rst => rst, start => r_start, rec => s_rec, done => r_done, ph_row => r_row,
               ph_pix => r_pix, ph_drain => r_drain, px_v => px_v, px_x => px_x, px_y => px_y,
               px_acc => px_acc);
   u_p : entity work.gpu_pixel generic map (G_FLAT => G_FLAT)
-    port map (clk => clk, load => s_load, pc_in => s_pc, ready => p_ready, dither => dither,
+    port map (clk => clk, rst => rst, load => s_load, pc_in => s_pc, ready => p_ready, dither => dither,
               px_v => px_v, px_x => px_x, px_y => px_y, px_acc => px_acc,
               dr_en => dr_en, dr_addr => dr_addr, dr_data => dr_data,
               fw_en => fw_en, fw_addr => fw_addr, fw_colour => fw_colour, fw_depth => fw_depth);
@@ -212,6 +216,13 @@ begin
           from_clip <= '0'; second <= '0';
           st <= S_IDLE;
         end if;
+      end if;
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        st <= S_IDLE;
+        from_clip <= '0'; second <= '0'; remn <= 0;
+        c_start <= '0'; s_start <= '0'; r_start <= '0';
       end if;
     end if;
   end process;

@@ -812,6 +812,14 @@ def emit_expect(mems, h):
     o.append("# DSP48E1 of the synthesis top gpu_video: consts.DSP_UNITS (by file,")
     o.append("# resources.DSP_BY_FILE) plus densha_render's resources.RENDER_DSP")
     o.append("set GPU_DSP_EXPECT {}".format(sum(n for _, n in G.DSP_UNITS) + RES.RENDER_DSP))
+    o.append("# DSP48E1 per unit (the entity each file holds), at most")
+    o.append("set GPU_DSP_UNIT [dict create]")
+    for f, n in RES.DSP_BY_FILE + (("densha_render.vhd", RES.RENDER_DSP),):
+        ent = "gpu_" + f[6:-4] if f.startswith("gpu_") else f[:-4]
+        o.append("dict set GPU_DSP_UNIT {} {}".format(ent, n))
+    o.append("# LUT-RAM primitives: the vertex cache and its flags, one RAM64M per bit per")
+    o.append("# 64 entries (one write, three reads), resources.VCACHE_BITS + 2 flag bits")
+    o.append("set GPU_LUTRAM_EXPECT {}".format(RES.LUTRAM_PRIMS))
     return "\n".join(o) + "\n"
 
 

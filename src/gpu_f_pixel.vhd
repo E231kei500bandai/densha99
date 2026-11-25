@@ -39,6 +39,7 @@ entity gpu_pixel is
   generic (G_FLAT : boolean := false);
   port (
     clk    : in  std_logic;
+    rst    : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     -- per triangle
     load   : in  std_logic;
     pc_in  : in  pconst_t;
@@ -121,6 +122,15 @@ architecture rtl of gpu_pixel is
   signal keep : k_a := (others => '1');
   signal emit_rgb : c12_t := (others => '0');
   signal rgb16 : c12_t := (others => '0');
+  -- the small products (texel lerp 6 x 4 bits, shade 6 x 5, fog lerp) are LUT
+  -- multiplies, kept out of the DSP48E1s (ruling R71; resources.DSP_BY_FILE counts
+  -- only u_mu and u_mv here)
+  attribute use_dsp : string;
+  attribute use_dsp of top : signal is "no";
+  attribute use_dsp of bot : signal is "no";
+  attribute use_dsp of col : signal is "no";
+  attribute use_dsp of csh : signal is "no";
+  attribute use_dsp of rgb16 : signal is "no";
 
   function lerp(a, b : integer; f : natural; bits : natural) return integer is
   begin
@@ -380,6 +390,11 @@ begin
         rgb16 <= to_unsigned(G_FOG_RGB12, 12);
       else
         rgb16 <= pack12(q(0), q(1), q(2));
+      end if;
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        v <= (others => '0');
       end if;
     end if;
   end process;

@@ -95,6 +95,8 @@ architecture rtl of gpu_setup is
   signal aabs_e, ab_len : natural range 0 to 63 := 0;
   signal m20 : unsigned(19 downto 0) := (others => '0');
   -- multipliers
+  constant MA_W : natural := 32;                                  -- see g_m below
+  constant GB_W : natural := 29;
   type ma_t is array (1 to 3) of signed(35 downto 0);
   type mb_t is array (1 to 3) of signed(24 downto 0);
   type mp_t is array (1 to 3) of signed(60 downto 0);
@@ -220,13 +222,50 @@ begin
   ra_n <= shift_left(to_unsigned(1, G_AREA_REC_NUM_LOG2 + 1), G_AREA_REC_NUM_LOG2);
   u_ra : entity work.gpu_div generic map (NB => G_AREA_REC_NUM_LOG2 + 1, DB => 20, QB => G_AREA_REC_BITS)
     port map (clk => clk, start => ra_st, n => ra_n, d => m20, done => ra_done, q => ra_q, r => ra_r);
+  -- the multipliers at the operands' widths (ruling R71; resources.dsp_of: 36 bits
+  -- would take a third slice). The registers stay 36 wide; each operand is narrowed
+  -- at the port, and the range it must hold is asserted every cycle:
+  --   mA (MA_W = 32): a gradient gr, |gr| <= GRAD_SAT = 2^30 (raster.setup saturates);
+  --     ax - 8 (22 bits); uw / vw differences (UW_BITS + 1 = 24); yoff (25)
+  --   gA (32): a gradient;  gB (GB_W = 29): xoff = xe * 16 + 8 - x0 with xe an eq_t
+  --     (24 bits) and x0 a screen coordinate (21): |xoff| < 2^27 + 2^20 + 8; or x8 (22)
+  -- The products are the same numbers (sign-extended back to the registers' widths).
+  assert G_GRAD_SAT <= 2 ** (MA_W - 2) and G_UW_BITS + 1 <= MA_W and G_SCREEN_BITS + 8 <= GB_W
+    report "gpu_setup: the multiplier widths no longer cover the operands" severity failure;
   g_m : for k in 1 to 3 generate
-    u_m : entity work.gpu_mul generic map (AW => 36, BW => 25, LAT => 2)
-      port map (clk => clk, en => '1', a => mA(k), b => mB(k), p => mP(k));
+    signal a : signed(MA_W - 1 downto 0);
+    signal p : signed(MA_W + 25 - 1 downto 0);
+  begin
+    a <= resize(mA(k), MA_W);
+    u_m : entity work.gpu_mul generic map (AW => MA_W, BW => 25, LAT => 2)
+      port map (clk => clk, en => '1', a => a, b => mB(k), p => p);
+    mP(k) <= resize(p, mP(k)'length);
+    process (clk)
+    begin
+      if rising_edge(clk) then
+        assert resize(a, mA(k)'length) = mA(k)
+          report "gpu_setup: a multiplier's A operand outside " & integer'image(MA_W) & " bits"
+          severity failure;
+      end if;
+    end process;
   end generate;
   g_g : for k in 1 to 2 generate
-    u_g : entity work.gpu_mul generic map (AW => 36, BW => 36, LAT => 3)
-      port map (clk => clk, en => '1', a => gA(k), b => gB(k), p => gP(k));
+    signal a : signed(MA_W - 1 downto 0);
+    signal b : signed(GB_W - 1 downto 0);
+    signal p : signed(MA_W + GB_W - 1 downto 0);
+  begin
+    a <= resize(gA(k), MA_W);
+    b <= resize(gB(k), GB_W);
+    u_g : entity work.gpu_mul generic map (AW => MA_W, BW => GB_W, LAT => 3)
+      port map (clk => clk, en => '1', a => a, b => b, p => p);
+    gP(k) <= resize(p, gP(k)'length);
+    process (clk)
+    begin
+      if rising_edge(clk) then
+        assert resize(a, gA(k)'length) = gA(k) and resize(b, gB(k)'length) = gB(k)
+          report "gpu_setup: a gradient product's operand outside its width" severity failure;
+      end if;
+    end process;
   end generate;
 
   done <= '1' when (c = 6 and rej = '1') or c = 51 else '0';

@@ -50,10 +50,10 @@ architecture rtl of gpu_core is
   signal jd_d : std_logic := '0';
 begin
   u_seq : entity work.gpu_frameseq
-    port map (clk => clk, rst => rst, tick => tick, job_done => job_done,
+    port map (clk => clk, rst => rst, tick => tick, job_done => job_done, busy => busy,
               job_start => job_start, swap => swap);
   u_eng : entity work.gpu_engine generic map (G_FLAT => G_FLAT, G_LIMIT => G_LIMIT, G_STALL => G_STALL)
-    port map (clk => clk, job_start => job_start, pos => pos, dither => dither,
+    port map (clk => clk, rst => rst, job_start => job_start, pos => pos, dither => dither,
               job_done => job_done, busy => busy, heading => e_heading, counts => e_counts,
               clear_start => clear_start, clear_done => clear_done,
               dr_en => dr_en, dr_addr => dr_addr, dr_data => dr_data,

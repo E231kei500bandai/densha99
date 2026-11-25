@@ -31,7 +31,10 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
     instance into buf. Returns (buf, counters)."""
     buf = buf or raster.Buffers()
     cnt = cnt or raster.new_counters()
-    for inst in instances:
+    gaps = cnt.pop("gaps", None)
+    for k, inst in enumerate(instances):
+        if gaps is not None:
+            before = _draw_cycles(cnt)
         m = MODELS[inst.model]
         cnt["instances"] += 1
         off = geom.list_entry(geom.instance_offset(inst, cam, look.eye_h))
@@ -91,9 +94,34 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
                     cnt["culled"] += 1
                     continue
                 raster.draw(st, buf, look, cnt)
+        if gaps is not None:
+            cnt["head_wait"] = cnt.get("head_wait", 0) + head_wait(
+                gaps[k], _draw_cycles(cnt) - before, k == len(instances) - 1)
     if cnt["rast"] > G.MAX_RAST_TRIS:
         raise LimitError("more than {} triangles rasterised".format(G.MAX_RAST_TRIS))
     return buf, cnt
+
+
+# Stage 1b R71: after the drop rule, the scene's head search walks the list one entry a
+# cycle from the entry being drawn; the next kept entry is at the head 6 + m cycles after
+# the instance starts (m dropped entries between), the list's end (fin) 2 + m cycles after.
+# An instance of P cycles ends in its cycle P - 1; the engine waits there for the head.
+HEAD_NEXT = 7
+HEAD_FIN = 3
+DRAW_PHASES = ("instances", "vertices", "skip", "clip", "setup", "spans", "pixels", "drain")
+
+
+def _draw_cycles(cnt):
+    ph = phases(cnt)
+    return sum(ph[k] for k in DRAW_PHASES)
+
+
+def head_wait(gap, p, last):
+    """The cycles the engine waits after an instance of p cycles for the next
+    head (or, after the last kept entry, for fin) with `gap` dropped entries
+    between: charged to the drop phase, since only the drop rule leaves gaps."""
+    w = gap + (HEAD_FIN if last else HEAD_NEXT) - p
+    return w if w > 0 else 0
 
 
 def line_offsets(sx, sy, sdx):
@@ -129,7 +157,7 @@ def phases(cnt):
     return dict(
         clear=c.clear * G.BUF_PIXELS,
         scene=c.candidate * n["candidates"] + c.scene_latency,
-        drop=c.drop * n["drop_scan"],
+        drop=c.drop * n["drop_scan"] + n.get("head_wait", 0),
         instances=c.instance * n["instances"],
         vertices=c.vertex * n["vertices"] + c.vertex_latency * n["instances"],
         skip=c.tri_skip * n["skipped"],

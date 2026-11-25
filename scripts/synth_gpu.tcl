@@ -20,11 +20,16 @@
 #      flip-flops (a memory built in registers shows as thousands of them).
 #   2. If src/ holds the top (gpu_video: densha_render in its 3D build, the
 #      engine, frame sequencing, both buffers, scan-out with the sky, the HUD
-#      face; from milestone M5), it is synthesised with its memories: DSP48E1
-#      count (limit 64, and equal to the twin's table), latches (0), BRAM
-#      total, distributed RAM (the vertex cache and flags, about 3,000 LUTs),
-#      and the worst setup slack at 25 ns; the test-only generics are checked
-#      to ship at their defaults.
+#      face), it is synthesised with its memories. Reported against the part:
+#      LUT, FF, LUT-RAM, RAMB36/RAMB18, DSP48E1; DSP48E1 per unit against the
+#      twin's table (a unit over its entry, or the total over the table or 64,
+#      is CHECK); latches (0); LUT-RAM primitives near the table's (the vertex
+#      cache and flags); the 5 worst setup paths at 25 ns with their start and
+#      end points. The test-only generics are checked to ship at their defaults
+#      (G_FLAT false everywhere).
+#   3. Each run's messages in the Vivado log are searched for memory built in
+#      registers (Synth 8-5858, 8-4767), latches (Synth 8-327) and logic removed
+#      (Synth 8-3332, 8-6014); the first lines of each kind print as CHECK.
 #
 # WHAT TO SEND BACK
 #   The console block between "==== SYNTH_GPU SUMMARY" and "==== END" (every
@@ -65,20 +70,70 @@ proc load_sources {} {
     # read_vhdl -vhdl2008 is documented in UG835; one call with every file
     read_vhdl -vhdl2008 $srcs
 }
+# The sources are read once. In the non-project flow they stay in memory across
+# close_design (UG894); they are read again only if none are left (UNSURE), since
+# reading them twice only adds "already added" warnings.
+proc ensure_sources {} {
+    if {[llength [get_files -quiet *.vhd]] == 0} { load_sources }
+}
 
+# the clock, created before synthesis from a one-line constraints file (UG903)
+set xdc [file join $out clk.xdc]
+set fh [open $xdc w]
+puts $fh "create_clock -period 25.000 -name clk \[get_ports clk\]"
+close $fh
 proc constrain {} {
-    # an out-of-context run has no XDC: the clock is created in memory (UG903)
-    create_clock -period 25.000 -name clk [get_ports clk]
+    global xdc
+    read_xdc -mode out_of_context $xdc
+}
+
+# The messages of synthesis are in the Vivado log (vivado.log in the folder Vivado was
+# started from, unless -log names another; UNSURE). Each run reads what was added
+# to it since the run began and prints the first lines of each kind as CHECK.
+set vlog [file join $root vivado.log]
+if {[info exists ::env(SYNTH_GPU_LOG)]} { set vlog $::env(SYNTH_GPU_LOG) }
+proc log_mark {} {
+    global vlog
+    if {[file exists $vlog]} { return [file size $vlog] }
+    return 0
+}
+proc log_check {what from} {
+    global vlog
+    if {![file exists $vlog]} {
+        note CHECK "$what: no Vivado log at $vlog (set SYNTH_GPU_LOG)"
+        return
+    }
+    set fh [open $vlog r]
+    seek $fh $from
+    set text [read $fh]
+    close $fh
+    set found 0
+    foreach {id kind} {
+        {Synth 8-5858} {memory in registers}
+        {Synth 8-4767} {memory in registers}
+        {Synth 8-327}  {latch}
+        {Synth 8-3332} {logic removed}
+        {Synth 8-6014} {logic removed}
+    } {
+        set hits [lsearch -all -inline [split $text "\n"] "*\\\[$id\\\]*"]
+        if {[llength $hits] > 0} {
+            incr found
+            note CHECK "$what: [llength $hits] x \[$id\] ($kind), first:"
+            foreach l [lrange $hits 0 2] { note CHECK "    [string range $l 0 200]" }
+        }
+    }
+    if {$found == 0} { note PASS "$what: no memory-in-registers, latch or logic-removed message" }
 }
 
 # ------------------------------------------------------------------ memories
 proc check_memory {name halves} {
     global part out
     set log [file join $out "$name.util.rpt"]
-    load_sources
-    # UNSURE: -generic on synth_design takes NAME=VALUE; a boolean as false
-    synth_design -top $name -part $part -mode out_of_context -generic G_FLAT=false
+    ensure_sources
     constrain
+    set from [log_mark]
+    # G_FLAT ships false (checked below): the block form
+    synth_design -top $name -part $part -mode out_of_context
     report_utilization -file $log
     set r36 [count_ref RAMB36E1]
     set r18 [count_ref RAMB18E1]
@@ -92,6 +147,7 @@ proc check_memory {name halves} {
     if {$got != $halves || $lutram != 0 || $latches != 0 || $ffs > 2000} { set flag CHECK }
     note $flag [format "%-15s halves %3d (expected %3d) RAMB36 %2d RAMB18 %2d LUTRAM %d latches %d FF %d  %s" \
                     $name $got $halves $r36 $r18 $lutram $latches $ffs [file tail $log]]
+    log_check $name $from
     close_design
 }
 
@@ -110,6 +166,8 @@ proc check_shipped_generics {} {
         gpu_g_scene.vhd  G_EMPTY {boolean := false}
         gpu_m_video.vhd  G_LIMIT {natural := G_MAX_SETUP_TRIS}
         gpu_m_video.vhd  G_STALL {natural := 0}
+        gpu_i_engine.vhd G_HEAD_SLOW {natural := 0}
+        gpu_g_scene.vhd  G_HEAD_SLOW {natural := 0}
     } {
         set fh [open [file join $root src $file] r]
         set text [read $fh]
@@ -121,15 +179,46 @@ proc check_shipped_generics {} {
             note CHECK "$file does not ship $name : $val"
         }
     }
+    # every G_FLAT (the simulation memory form) defaults to false
+    set n 0
+    set bad {}
+    foreach f [lsort [glob -nocomplain [file join $root src gpu_*.vhd]]] {
+        set fh [open $f r]
+        set text [read $fh]
+        close $fh
+        foreach {m v} [regexp -all -inline {\mG_FLAT\s*:\s*boolean\s*:=\s*(\w+)} $text] {
+            incr n
+            if {$v ne "false"} { lappend bad [file tail $f] }
+        }
+    }
+    if {$n > 0 && [llength $bad] == 0} {
+        note PASS "every G_FLAT in src/gpu_*.vhd ships false ($n declarations)"
+    } else {
+        note CHECK "G_FLAT not false in: $bad ($n declarations)"
+    }
+}
+
+# the cells of a REF_NAME pattern under hierarchical instance inst
+proc count_in {inst pattern} {
+    return [llength [get_cells -hierarchical -quiet -filter "NAME =~ $inst/* && REF_NAME =~ $pattern"]]
+}
+
+# XC7A100T totals (DS180): LUT 63,400, FF 126,800, LUT-RAM (SLICEM LUTs) 19,000,
+# RAMB36 135, DSP48E1 240; a CHECK at more than 80 % of the LUT, FF or LUT-RAM total
+# (routing), or more than the part's block RAM or DSPs (their own lines hold the table)
+proc vs_part {what got total {limit 80.0}} {
+    set pc [expr {100.0 * $got / $total}]
+    note [expr {$pc <= $limit ? "PASS" : "CHECK"}] [format "gpu_video %-8s %6d of %6d (%.1f %%)" $what $got $total $pc]
 }
 
 proc check_top {} {
     global part out
-    global GPU_DSP_EXPECT
+    global GPU_DSP_EXPECT GPU_DSP_UNIT GPU_LUTRAM_EXPECT
     set top gpu_video
-    load_sources
-    synth_design -top $top -part $part -mode out_of_context
+    ensure_sources
     constrain
+    set from [log_mark]
+    synth_design -top $top -part $part -mode out_of_context
     report_utilization -hierarchical -file [file join $out $top.util_hier.rpt]
     report_utilization -file [file join $out $top.util.rpt]
     report_timing_summary -max_paths 20 -file [file join $out $top.timing.rpt]
@@ -137,17 +226,40 @@ proc check_top {} {
     set r36 [count_ref RAMB36E1]
     set r18 [count_ref RAMB18E1]
     set latches [count_ref LD*]
+    set luts [count_ref LUT*]
+    set ffs [count_ref FD*]
     set lutram [expr {[count_ref RAM*X*] + [count_ref RAM*M]}]
-    # UNSURE: get_timing_paths returns the worst path; its SLACK property is ns
-    set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
-    note [expr {$dsp <= 64 ? "PASS" : "CHECK"}] "$top DSP48E1 $dsp (limit 64)"
-    note [expr {$dsp == $GPU_DSP_EXPECT ? "PASS" : "CHECK"}] \
-        "$top DSP48E1 $dsp against the twin's table $GPU_DSP_EXPECT (resources.DSP_BY_FILE)"
+    vs_part LUT $luts 63400
+    vs_part FF $ffs 126800
+    vs_part LUT-RAM [expr {4 * $lutram}] 19000
+    vs_part RAMB36eq [expr {$r36 + ($r18 + 1) / 2}] 135 100.0
+    vs_part DSP48E1 $dsp 240 100.0
+    note [expr {$dsp <= 64 && $dsp <= $GPU_DSP_EXPECT ? "PASS" : "CHECK"}] \
+        "$top DSP48E1 $dsp (limit 64; the twin's table $GPU_DSP_EXPECT, resources.DSP_BY_FILE)"
+    dict for {ent want} $GPU_DSP_UNIT {
+        set got 0
+        foreach inst [get_cells -hierarchical -quiet -filter "REF_NAME =~ ${ent}*"] {
+            incr got [count_in $inst DSP48E1]
+        }
+        note [expr {$got <= $want ? "PASS" : "CHECK"}] "$top   $ent DSP48E1 $got (table $want)"
+    }
     note [expr {$latches == 0 ? "PASS" : "CHECK"}] "$top latches $latches"
     note [expr {2 * $r36 + $r18 <= 2 * 120 ? "PASS" : "CHECK"}] \
         "$top RAMB36 $r36 RAMB18 $r18 (buffers 90 + ROMs 30 = 120 RAMB36)"
-    note PASS "$top LUTRAM primitives $lutram (vertex cache and flags)"
-    note [expr {$wns >= 0 ? "PASS" : "CHECK"}] "$top worst setup slack $wns ns at 25 ns  $top.timing.rpt"
+    # within -10 % .. +25 % of the table's RAM64M count (the fetch queue may add some)
+    set lo [expr {$GPU_LUTRAM_EXPECT * 9 / 10}]
+    set hi [expr {$GPU_LUTRAM_EXPECT * 5 / 4}]
+    note [expr {$lutram >= $lo && $lutram <= $hi ? "PASS" : "CHECK"}] \
+        "$top LUT-RAM primitives $lutram (table $GPU_LUTRAM_EXPECT: the vertex cache and flags)"
+    set k 0
+    foreach p [get_timing_paths -max_paths 5 -setup] {
+        incr k
+        set sl [get_property SLACK $p]
+        note [expr {$sl ne "" && $sl >= 0 ? "PASS" : "CHECK"}] \
+            "$top setup path $k slack $sl ns: [get_property STARTPOINT_PIN $p] -> [get_property ENDPOINT_PIN $p]"
+    }
+    if {$k == 0} { note CHECK "$top no timing path found  $top.timing.rpt" }
+    log_check $top $from
     close_design
 }
 

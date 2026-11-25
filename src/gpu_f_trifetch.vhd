@@ -45,8 +45,10 @@ end entity;
 
 architecture rtl of gpu_trifetch is
   constant DEPTH : natural := 8;
-  type q_t is array (0 to DEPTH - 1) of tri_t;
-  signal q : q_t := (others => TRI_ZERO);
+  type q_t is array (0 to DEPTH - 1) of triw_t;
+  signal q : q_t := (others => (others => '0'));
+  attribute ram_style : string;
+  attribute ram_style of q : signal is "distributed";
   signal rp, wp : natural range 0 to DEPTH - 1 := 0;
   signal cnt : natural range 0 to DEPTH := 0;              -- in the queue
   signal infl : natural range 0 to 4 := 0;                 -- reads in flight
@@ -71,7 +73,7 @@ begin
   i2 <= unsigned(r_d(38 downto 30)) when mir = '1' else unsigned(r_d(29 downto 21));
   fa0 <= i0; fa1 <= i1; fa2 <= i2;
 
-  head <= q(rp);
+  head <= tri_unpack(q(rp));
   head_v <= '1' when cnt > 0 else '0';
   last_v <= '1' when active = '0' or (handed = nt) else '0';
 
@@ -121,7 +123,7 @@ begin
           if fd0(1) = '0' or fd1(1) = '0' or fd2(1) = '0' then t.skip := '1'; end if;
           if fr = 0 or (fr < 3 and fl(2) = '1') then t.skip := '1'; end if;   -- FLAG_LINE = 4
           if fr < 3 then t.clip := '1'; else t.clip := '0'; end if;
-          q(wp) <= t;
+          q(wp) <= tri_pack(t);
           if wp = DEPTH - 1 then wp <= 0; else wp <= wp + 1; end if;
           c := c + 1;
           f := f - 1;

@@ -44,6 +44,10 @@ VCACHE_ENTRIES = 320
 VCACHE_BITS = 2 * G.SCREEN_BITS + G.RZ_BITS + G.CAM_X_BITS + G.CAM_Y_BITS + G.CAM_Z_BITS + \
     2 * G.UV_BITS + 2
 VCACHE_LUTS = 4 * VCACHE_BITS * (VCACHE_ENTRIES >> 6)
+# LUT-RAM primitives synthesis should report (scripts/synth_gpu.tcl): a RAM64M (4 LUTs)
+# per bit per 64 entries of the cache and its 2 flag bits; the fetch queue (8 x 43) may
+# add a few RAM32M or stay in registers
+LUTRAM_PRIMS = (VCACHE_BITS + 2) * (VCACHE_ENTRIES >> 6)
 DISTRIBUTED = ("vertex cache (RAM)",)
 
 
@@ -60,13 +64,22 @@ DSP_BY_FILE = (
     ("gpu_k_sky.vhd", 1),
 )
 RENDER_DSP = 2
+# Every other product in src/gpu_*.vhd is a LUT multiply, marked use_dsp "no" (R71):
+# gpu_pixel's texel and fog lerps and shade (6 x 4, 6 x 5 bits), gpu_sky's tint
+# (8 x 5) and hill lerp (8 x 2).
 
 
 def dsp_of(aw, bw):
-    """DSP48E1 a signed aw x bw product takes: a 25 x 18 slice, doubled per operand
-    that outgrows it (the better orientation)."""
+    """DSP48E1 a signed aw x bw product takes, the better orientation: on a port of
+    p bits (25 or 18) an operand of w bits is one slice if w <= p, else a signed
+    top slice and unsigned 17-bit low slices joined by the 17-bit cascade shift,
+    1 + ceil((w - p) / 17) slices (R71: 35 bits fit two on the 18-bit port, 36 do
+    not). The product's slices are the two operands' counts multiplied."""
+    def k(w, p):
+        return 1 if w <= p else 1 + -(-(w - p) // 17)
+
     def n(a, b):
-        return (1 if a <= 25 else 2) * (1 if b <= 18 else 2)
+        return k(a, 25) * k(b, 18)
     return min(n(aw, bw), n(bw, aw))
 
 

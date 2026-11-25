@@ -9,6 +9,8 @@
 -- The first tick after reset starts the first job. Boundary: swap and job_start, both
 -- high in the tick's cycle (a job's first cycle is its tick's, as the twin's job k
 -- starts at tick k); a job whose last cycle is a tick's cycle is not finished at it.
+-- No job starts while the engine is busy (ruling R71: a job is never started over a
+-- running one, whatever the sequencer's own state).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -20,6 +22,7 @@ entity gpu_frameseq is
     rst       : in  std_logic;
     tick      : in  std_logic;           -- the frame's first cycle
     job_done  : in  std_logic;           -- the engine's job's last cycle
+    busy      : in  std_logic;           -- the engine is not idle (no job starts then)
     job_start : out std_logic;
     swap      : out std_logic
   );
@@ -30,7 +33,7 @@ architecture rtl of gpu_frameseq is
   signal fin : std_logic := '0';         -- the job has finished (the engine is idle)
   signal go : std_logic;
 begin
-  go <= '1' when rst = '0' and tick = '1' and (started = '0' or fin = '1') else '0';
+  go <= '1' when rst = '0' and tick = '1' and busy = '0' and (started = '0' or fin = '1') else '0';
   job_start <= go;
   swap <= go and started;
 

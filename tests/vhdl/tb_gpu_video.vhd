@@ -16,7 +16,8 @@
 --             (PULSE_ROW, 0), outside the start window (so held to the next
 --             vblank); no pulse after later ticks
 --   reset     as normal, and gpu_video alone (not vga_timing) reset for 3 cycles
---             at (300, 100) of frame RESET_FRAME
+--             at (300, 100) of frame RESET_FRAME; setup(B) after the ticks that
+--             follow it when VIEW_B is given (two views: a mixed buffer would show)
 -- STALL is gpu_video's test-only G_STALL (a job that overruns its frame); FLAT its
 -- G_FLAT (false: every memory in its block form).
 -- Frames 0 .. FRAMES-1 after reset are dumped to DUMP_PREFIX<n>.rgb12. Ends with
@@ -101,7 +102,11 @@ begin
       else
         assert SCENARIO = "normal" or SCENARIO = "late" or SCENARIO = "reset"
           report "unknown SCENARIO " & SCENARIO severity failure;
-        va := read_view(VIEW_A);
+        if SCENARIO = "reset" and k > RESET_FRAME and VIEW_B /= "" then
+          va := read_view(VIEW_B);
+        else
+          va := read_view(VIEW_A);
+        end if;
       end if;
       wait until rising_edge(clk) and frame_tick = '1';
       if SCENARIO = "late" and k >= 1 then

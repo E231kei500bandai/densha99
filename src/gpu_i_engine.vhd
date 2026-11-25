@@ -28,10 +28,12 @@ entity gpu_engine is
     G_FLAT  : boolean := false;
     G_LIMIT : natural := G_MAX_SETUP_TRIS;     -- test only
     G_STALL : natural := 0;                    -- test only
-    G_EMPTY : boolean := false                 -- test only: an empty list (off-path F3)
+    G_EMPTY : boolean := false;                -- test only: an empty list (off-path F3)
+    G_HEAD_SLOW : natural := 0                 -- test only: the scene's head search slowed
   );
   port (
     clk         : in  std_logic;
+    rst         : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     job_start   : in  std_logic;
     pos         : in  unsigned(23 downto 0);
     dither      : in  unsigned(1 downto 0);
@@ -53,7 +55,7 @@ entity gpu_engine is
 end entity;
 
 architecture rtl of gpu_engine is
-  type st_t is (S_IDLE, S_CLEAR, S_SCENE, S_DRAW, S_STALL);
+  type st_t is (S_IDLE, S_CLEAR, S_SCENE, S_DRAW, S_WAIT, S_STALL);
   signal st : st_t := S_IDLE;
   signal ccnt : natural range 0 to 2 ** 17 - 1 := 0;
   signal prep, sc_start, sc_done, ph_scene, ph_drop, head_v, fin, adv : std_logic := '0';
@@ -70,12 +72,13 @@ architecture rtl of gpu_engine is
 begin
   assert PREP_AT > 0 report "gpu_engine: the clear is shorter than the scene prep" severity failure;
 
-  u_s : entity work.gpu_scene generic map (G_FLAT => G_FLAT, G_LIMIT => G_LIMIT, G_EMPTY => G_EMPTY)
-    port map (clk => clk, prep => prep, pos => pos, start => sc_start, ph_scene => ph_scene,
+  u_s : entity work.gpu_scene generic map (G_FLAT => G_FLAT, G_LIMIT => G_LIMIT, G_EMPTY => G_EMPTY,
+                                         G_HEAD_SLOW => G_HEAD_SLOW)
+    port map (clk => clk, rst => rst, prep => prep, pos => pos, start => sc_start, ph_scene => ph_scene,
               ph_drop => ph_drop, done => sc_done, heading => sc_heading, head => head,
               head_v => head_v, fin => fin, empty => sc_empty, adv => adv);
   u_d : entity work.gpu_draw generic map (G_FLAT => G_FLAT)
-    port map (clk => clk, inst_start => inst_start, inst => head.inst, inst_done => inst_done,
+    port map (clk => clk, rst => rst, inst_start => inst_start, inst => head.inst, inst_done => inst_done,
               dither => dither, cnt_clr => cnt_clr, counts => dcnt,
               dr_en => dr_en, dr_addr => dr_addr, dr_data => dr_data,
               fw_en => fw_en, fw_addr => fw_addr, fw_colour => fw_colour, fw_depth => fw_depth,
@@ -88,7 +91,11 @@ begin
   -- the job's last cycle: the last instance's, the scene's for an empty list, the stall's
   -- (an empty list ends in the scene's last cycle: every cycle of a job is a phase's,
   -- ruling R68 b)
+  -- (S_WAIT: an instance ended before the scene's head search found the next entry or
+  -- the list's end; ruling R71: the engine waits, the cycles charged to the drop phase
+  -- as engine.head_wait charges them)
   last <= '1' when (st = S_DRAW and inst_done = '1' and head_v = '0' and fin = '1') or
+                   (st = S_WAIT and head_v = '0' and fin = '1') or
                    (st = S_SCENE and sc_done = '1' and sc_empty = '1') or
                    (st = S_STALL and stall = 1) else '0';
   job_done <= last when G_STALL = 0 or st = S_STALL else '0';
@@ -139,15 +146,29 @@ begin
           if inst_done = '1' then
             if head_v = '1' then
               go <= '1';
-            else
-              assert fin = '1' report "gpu_engine: the next entry is late" severity failure;
+            elsif fin = '1' then
               if G_STALL > 0 then st <= S_STALL; stall <= G_STALL; else st <= S_IDLE; end if;
+            else
+              st <= S_WAIT;
             end if;
+          end if;
+        when S_WAIT =>
+          cnt(E_DROP) <= cnt(E_DROP) + 1;
+          if head_v = '1' then
+            st <= S_DRAW; go <= '1';
+          elsif fin = '1' then
+            if G_STALL > 0 then st <= S_STALL; stall <= G_STALL; else st <= S_IDLE; end if;
           end if;
         when S_STALL =>
           cnt(E_STALL) <= cnt(E_STALL) + 1;
           if stall = 1 then st <= S_IDLE; else stall <= stall - 1; end if;
       end case;
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        st <= S_IDLE;
+        go <= '0'; sc_start <= '0';
+      end if;
     end if;
   end process;
 end architecture;

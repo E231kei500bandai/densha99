@@ -95,6 +95,12 @@ architecture rtl of gpu_sky is
   signal s2_dens : unsigned(3 downto 0) := (others => '0');
   signal s2_hf, s2_hn : signed(7 downto 0) := (others => '0');
   signal s3_c : c6_arr := (others => (others => '0'));
+  -- the tint (8 x 5 bits) and the hill lerp (8 x 2) are LUT multiplies, kept out of
+  -- the DSP48E1s (ruling R71; resources.DSP_BY_FILE counts only u_m here)
+  attribute use_dsp : string;
+  attribute use_dsp of s3_c : signal is "no";
+  attribute use_dsp of s2_hf : signal is "no";
+  attribute use_dsp of s2_hn : signal is "no";
   signal s3_onf, s3_onn : std_logic := '0';
   signal s3_kf, s3_kn : natural range 0 to 15 := 0;
   signal s4 : c12_t := (others => '0');

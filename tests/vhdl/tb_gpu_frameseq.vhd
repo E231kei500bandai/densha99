@@ -4,6 +4,9 @@
 --
 -- Prints "TB_GPU_FRAMESEQ PASS shown=<v1>,<v2>,..": per tick 1 .. n, the job (view)
 -- whose picture is in front during the frame that tick starts (-1 before the first).
+-- RST_AT >= 0: a one-cycle reset of the sequencer alone in that cycle, the stand-in
+-- engine running on (ruling R71: no job starts while the engine is busy; FAIL if one
+-- does). The stand-in's busy is high from the cycle after its start to its last.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -13,19 +16,20 @@ use std.textio.all;
 entity tb_gpu_frameseq is
   generic (
     VEC   : string;
-    FRAME : positive := 100
+    FRAME : positive := 100;
+    RST_AT : integer := -1
   );
 end entity;
 
 architecture sim of tb_gpu_frameseq is
   signal clk : std_logic := '0';
   signal stop : boolean := false;
-  signal rst, tick, job_done, job_start, swap : std_logic := '0';
+  signal rst, tick, job_done, job_start, swap, busy : std_logic := '0';
 begin
   clk <= not clk after 12.5 ns when not stop;
 
   u : entity work.gpu_frameseq
-    port map (clk => clk, rst => rst, tick => tick, job_done => job_done,
+    port map (clk => clk, rst => rst, tick => tick, job_done => job_done, busy => busy,
               job_start => job_start, swap => swap);
 
   drive : process
@@ -50,6 +54,8 @@ begin
         if c = 0 then tick <= '1'; else tick <= '0'; end if;
         -- the stand-in engine: a job started in cycle s with C cycles ends in s + C - 1
         if running and t = last_c then job_done <= '1'; else job_done <= '0'; end if;
+        if running then busy <= '1'; else busy <= '0'; end if;
+        if t = RST_AT then rst <= '1'; else rst <= '0'; end if;
         wait for 1 ns;
         if job_start = '1' then
           if running then bad := true; end if;       -- started while the engine is busy

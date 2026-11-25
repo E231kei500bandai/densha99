@@ -34,6 +34,7 @@ use work.gpu_pkg.all;
 entity gpu_raster is
   port (
     clk    : in  std_logic;
+    rst    : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     start  : in  std_logic;
     rec    : in  rrec_t;
     done   : out std_logic;
@@ -198,6 +199,11 @@ begin
             dcnt <= dcnt + 1;
           end if;
       end case;
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        st <= S_IDLE;
+      end if;
     end if;
   end process;
 

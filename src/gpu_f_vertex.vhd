@@ -32,6 +32,7 @@ entity gpu_vertex is
   generic (G_FLAT : boolean := false);
   port (
     clk      : in  std_logic;
+    rst      : in  std_logic := '0';     -- one reset for every block (arch. §1 rule 2)
     start    : in  std_logic;
     inst     : in  inst_t;
     inst_busy, vert_busy : out std_logic;
@@ -311,6 +312,11 @@ begin
       -- the flags at i + 7
       f_we <= v(7);
       f_wa <= vi(7);
+      -- reset (ruling R71: one reset for every block): back to idle, nothing of the
+      -- old job runs on
+      if rst = '1' then
+        st <= S_IDLE;
+      end if;
     end if;
   end process;
   f_ok <= okv(7);

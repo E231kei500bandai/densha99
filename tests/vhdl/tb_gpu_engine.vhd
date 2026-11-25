@@ -5,6 +5,11 @@
 -- Prints "TB_GPU_ENGINE PASS heading=.. clear=.. scene=.. drop=.. instances=..
 -- vertices=.. skip=.. clip=.. setup=.. spans=.. pixels=.. drain=.. total=.. elapsed=.."
 -- (elapsed: job_start to job_done, counted here) and dumps the buffer as tb_gpu_raster.
+-- RST_AT > 0 (ruling R71, one reset for every block): in the job's cycle RST_AT the
+-- engine and gpu_fb are reset for one cycle; for the RST_GAP cycles after it nothing
+-- of the old job may run on (no buffer write: the clear's, the pixels'; the scene's
+-- phase, drop scan and head search off: FAIL otherwise); then a job for POS_B starts,
+-- and the counts, elapsed and the buffer are that job's.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -21,7 +26,11 @@ entity tb_gpu_engine is
     DITHER : natural := 0;
     LIMIT  : natural := 1536;
     FLAT   : boolean := true;
-    EMPTY  : boolean := false
+    EMPTY  : boolean := false;
+    SLOW   : natural := 0;
+    RST_AT : integer := -1;
+    POS_B  : natural := 0;
+    RST_GAP : natural := 64
   );
 end entity;
 
@@ -41,11 +50,13 @@ architecture sim of tb_gpu_engine is
   signal t_dr_addr : faddr_t := (others => '0');
   signal heading : yaw_t;
   signal counts : ecnts_t;
+  signal pos_s : unsigned(23 downto 0) := to_unsigned(POS, 24);
 begin
   clk <= not clk after 12.5 ns when not stop;
 
-  u_e : entity work.gpu_engine generic map (G_FLAT => FLAT, G_LIMIT => LIMIT, G_EMPTY => EMPTY)
-    port map (clk => clk, job_start => job_start, pos => to_unsigned(POS, 24),
+  u_e : entity work.gpu_engine generic map (G_FLAT => FLAT, G_LIMIT => LIMIT, G_EMPTY => EMPTY,
+                                         G_HEAD_SLOW => SLOW)
+    port map (clk => clk, rst => rst, job_start => job_start, pos => pos_s,
               dither => to_unsigned(DITHER, 2), job_done => job_done, busy => busy,
               heading => heading, counts => counts, clear_start => clear_start,
               clear_done => clear_done, dr_en => p_dr_en, dr_addr => p_dr_addr,
@@ -66,6 +77,7 @@ begin
     variable el : natural := 0;
     variable bad : boolean := false;
     variable hd_at_done : natural := 0;
+    variable was_reset : boolean := false;
     procedure f(name : string; v : natural) is
     begin
       write(ol, " " & name & "=" & integer'image(v));
@@ -80,6 +92,26 @@ begin
       wait until rising_edge(clk);
       job_start <= '0';
       el := el + 1;
+      if el = RST_AT and not was_reset then
+        was_reset := true;
+        rst <= '1';
+        wait until rising_edge(clk);
+        rst <= '0';
+        for i in 1 to RST_GAP loop
+          wait until rising_edge(clk);
+          if << signal .tb_gpu_engine.u_fb.w_en_c : std_logic >> = '1' or
+             << signal .tb_gpu_engine.u_e.u_s.sc_on : std_logic >> = '1' or
+             << signal .tb_gpu_engine.u_e.u_s.dr_on : std_logic >> = '1' or
+             << signal .tb_gpu_engine.u_e.u_s.srch : std_logic >> = '1' or busy = '1' then
+            report "tb_gpu_engine: the old job runs on after the reset" severity error;
+            bad := true;
+          end if;
+        end loop;
+        pos_s <= to_unsigned(POS_B, 24);
+        job_start <= '1';
+        el := 0;
+        next;
+      end if;
       hd_at_done := to_integer(heading);      -- the heading in job_done's cycle (gpu_core samples it there)
       exit when job_done = '1';
       if el > 2000000 then bad := true; exit; end if;
