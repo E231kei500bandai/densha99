@@ -60,7 +60,7 @@ No floating point exists anywhere, including the twin's hardware path.
 | Distance to stop line | `dist_mm` | `signed(24 downto 0)` | mm; positive = short of the line, negative = past it |
 | Game clock | `time_bcd` | `unsigned(15 downto 0)` | BCD `M SS T` (tenths) |
 
-The integration step is exactly `vel <= vel ± a` (saturating at 0 and at `VEL_MAX`), then `pos_q <= pos_q + vel`. No scaling inside the step.
+The integration step is exactly `vel <= vel + traction − (drag + brake)`, saturating at 0, then `pos_q <= pos_q + vel` with the new `vel`, saturating at 2^40 − 1. No scaling inside the step. There is no upper clamp: the highest reachable speed is bounded by the P6 cut-out (`VEL_MAX` = 30,194,259 UV, just over 100 km/h), asserted below 2^26 at elaboration and checked every frame in the testbench. Drag is subtracted every frame, at rest too, where the clamp at 0 absorbs it. Traction is applied only with the brake at B0, no emergency or ATS brake, and `vel` below the notch's cut-out; `power_cut` is raised when a power notch is set together with any brake, emergency or ATS brake (ruling R47).
 
 Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
 
