@@ -54,9 +54,14 @@ def test_cost_model_charges_one_cycle_per_pixel_and_the_full_clear():
     assert G.COST.pixel == 1 and G.COST.clear == 1
     zero = dict((k, 0) for k in ("instances", "vertices", "clipped", "setup", "rast", "rows",
                                  "tested"))
-    assert engine.cycles(zero) == G.BW * G.BH + G.COST.vertex_latency + G.COST.scene_latency
+    assert engine.cycles(zero) == G.BW * G.BH + G.COST.scene_latency
     one = dict(zero, tested=1)
     assert engine.cycles(one) - engine.cycles(zero) == 1
+    # Stage 1b (R59): the vertex latency is paid per instance, a skipped record costs a cycle
+    inst = dict(zero, instances=1, vertices=5)
+    assert engine.cycles(inst) - engine.cycles(zero) == \
+        G.COST.instance + 5 * G.COST.vertex + G.COST.vertex_latency
+    assert engine.cycles(dict(zero, skipped=3)) - engine.cycles(zero) == 3 * G.COST.tri_skip
 
 
 def test_setup_limit_is_enforced():

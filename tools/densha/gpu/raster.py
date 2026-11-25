@@ -47,7 +47,7 @@ class Buffers(object):
 def new_counters():
     return dict(instances=0, vertices=0, clipped=0, clip_divides=0, setup=0, culled=0, rast=0,
                 rows=0, tested=0, written=0, divides=0, candidates=0, list=0, drops=0,
-                drop_scan=0)
+                drop_scan=0, skipped=0)
 
 
 def _bl(v):

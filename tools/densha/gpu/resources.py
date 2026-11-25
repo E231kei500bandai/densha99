@@ -23,6 +23,12 @@ is the halves summed and halved, rounded up.
 Memories small enough for LUTs (distributed ROM, at most 2,048 bits or 256
 entries) take no block: the fog table, the model records, the lineside
 index and the section ROM.
+
+The vertex cache (Stage 1b, ruling R59) is distributed RAM by decision, not
+by size: the transformed vertices of the current instance, one write and
+three reads a cycle (a triangle's three vertices), so RAM64M quad-port LUTs:
+4 LUTs per 64 x 1, about VCACHE_LUTS LUTs. In block RAM it would take three
+more RAMB36 than the limit allows.
 """
 from . import consts as G
 
@@ -31,6 +37,14 @@ TDP = ((32768, 1, 2), (16384, 2, 2), (8192, 4, 2), (4096, 9, 2), (2048, 18, 2), 
 SDP = ((512, 72, 2), (512, 36, 1))
 LUT_BITS = 2048
 LUT_ENTRIES = 256
+
+# the vertex cache (R59): entries >= the largest model's vertices (272), a multiple of 64;
+# per vertex sx, sy s21, rz u20, camera x s18, y s16, z s20, u, v 12.4, ok, front
+VCACHE_ENTRIES = 320
+VCACHE_BITS = 2 * G.SCREEN_BITS + G.RZ_BITS + G.CAM_X_BITS + G.CAM_Y_BITS + G.CAM_Z_BITS + \
+    2 * G.UV_BITS + 2
+VCACHE_LUTS = 4 * VCACHE_BITS * (VCACHE_ENTRIES >> 6)
+DISTRIBUTED = ("vertex cache (RAM)",)
 
 
 def _stack(depth, width, shapes):
@@ -128,6 +142,8 @@ def memories():
         ("banner font", font >> 1, 2, 1, "2 bits a texel, drawn 2x"),
         ("instance list (RAM)", G.LIST_ENTRIES, G.LIST_BITS, 1,
          "scene build writes, the drop rule and the engine read"),
+        ("vertex cache (RAM)", VCACHE_ENTRIES, VCACHE_BITS, 3,
+         "distributed RAM (R59): one write, three reads a cycle; ~{} LUTs".format(VCACHE_LUTS)),
     ]
 
 
@@ -137,7 +153,7 @@ def table():
     rows = []
     halves = 0
     for name, depth, width, ports, note in memories():
-        if in_luts(depth, width):
+        if in_luts(depth, width) or name in DISTRIBUTED:
             rows.append((name, depth, width, ports, 0, "LUT", note))
             continue
         c, ln = lanes(depth, width, ports)

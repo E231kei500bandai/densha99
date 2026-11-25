@@ -113,7 +113,7 @@ FRAME_CYCLES = 663_168
 # The twin counts cycles with exactly these per-unit costs (R40 condition 6);
 # Stage 1b asserts the VHDL against the same table.
 Cost = namedtuple("Cost", "clear candidate scene_latency drop instance vertex vertex_latency "
-                         "clip setup setup_reject span pixel drain")
+                         "clip setup setup_reject span pixel drain tri_skip")
 COST = Cost(
     clear=1,            # per buffer word: colour (to the key) and depth (to 0) together, one
                         # word a cycle through each memory's own write port: 84,000 a frame
@@ -126,7 +126,11 @@ COST = Cost(
     drop=1,             # per list entry scanned by the drop rule (0 on the route, asserted)
     instance=8,         # per instance drawn: list read, model record, yaw pair, stream start
     vertex=1,           # per vertex: the vertex pipeline takes one vertex per cycle
-    vertex_latency=24,  # once per frame: rotation 2, projection divider 21, multiply 1
+    vertex_latency=40,  # per instance (Stage 1b, ruling R59: one vertex cache, so an instance's
+                        # triangles wait for its last vertex): vertex ROM 2, rotation 3, translate
+                        # and format compare 1, projection divider 21, projection multiply 3, the
+                        # line primitive's 4-vertex group 4, cache write 1, the first triangle
+                        # record's fetch and classify 2; padded to 40 in the VHDL
     clip=20,            # per near-clip crossing edge: t on a setup divider (17 quotient bits,
                         # see SETUP_SCHEDULE) and the 4 lerps on the 2 clip DSPs
     setup=52,           # per triangle set up, nothing overlapped: SETUP_SCHEDULE below
@@ -135,7 +139,17 @@ COST = Cost(
     span=4,             # per (triangle, row): edge DDA steps and the row's start values
     pixel=1,            # per pixel tested: one per cycle through the pixel pipeline
     drain=DRAIN_DEPTH,  # per rasterised triangle: the depth pipeline drains between triangles
+    tri_skip=1,         # per triangle record of a drawn instance that is not set up (a vertex
+                        # outside the formats, all three behind the near plane, a line triangle
+                        # not wholly in front): the fetch pipeline classifies one record a cycle
+                        # (Stage 1b, R59); the next record is prefetched while a triangle is set
+                        # up, so a record that is set up costs nothing here
 )
+# The sky layer's frame setup (Stage 1b, R59), once per frame at frame_tick in the vertical
+# blanking, not engine cycles: the pan from the front buffer's heading (1 cycle), then each
+# cloud lobe's column-0 square dx0 * dx0 on the sky DSP (15 issues, the last product
+# registered 3 cycles later): 19 cycles. The pixel path steps the square by adds.
+SKY_FRAME_CYCLES = 19
 # Triangle setup (M5, review item 6): one triangle at a time, not overlapped with the
 # rasteriser, every cycle charged. Seven restoring dividers (one shift-subtract unit
 # design, instanced seven times) run in parallel; a restoring divider whose quotient
@@ -225,7 +239,7 @@ DSP_UNITS = (
 # Dividers: the reciprocal-depth divider (unrolled, one per cycle) and setup's seven
 #   restoring dividers (SETUP_SCHEDULE above; one of them also takes the near clip's t).
 #   The sky and HUD layers divide nothing (the gradient's 1/160 is a multiply by 205 >> 15).
-# Pipeline stages: vertex 24 (rotation 2, divider 21, multiply 1); setup 52 cycles a
+# Pipeline stages: vertex 40 per instance (COST.vertex_latency); setup 52 cycles a
 #   triangle (serial, nothing overlapped); pixel DRAIN_DEPTH = 16; scan-out smoothing 1;
 #   sky layer 4; HUD face 3.
 # Scanline layers (per screen row, in the 256-cycle blanking): flat text engine (unchanged),
@@ -237,9 +251,11 @@ DSP_UNITS = (
 #   205 m (8); signals, canopy 262 m (12); ground, masts, walls, blocks, overpass,
 #   platforms, stop target 328 m (15).
 # Worst frame on the route (4 m sweep, 1,198 positions, eye 1,800, pos 4,315,136 mm),
-#   cycles by phase: clear 84,000 | scene 832 | drop 0 | instances 880 | vertices 1,920 |
-#   near clip 1,440 | setup 41,109 | spans 81,480 | pixels 257,123 | drain 9,568 |
-#   total 478,352 of 600,000 (frame 663,168). Set up at most 1,384 of 1,536 (2,762,752);
+#   cycles by phase (Stage 1b cost, R59: vertex latency per instance, a cycle per skipped
+#   triangle record): clear 84,000 | scene 832 | drop 0 | instances 880 | vertices 6,296
+#   (1,896 + 110 x 40) | skipped records 24 | near clip 1,440 | setup 41,109 | spans 81,480 |
+#   pixels 257,123 | drain 9,568 | total 482,752 of 600,000 (frame 663,168; 478,352 before
+#   R59). At most 78 skipped records in a frame. Set up at most 1,384 of 1,536 (2,762,752);
 #   rasterised at most 837 of 1,024 (2,824,192); instance list at most 125 of 512; the
 #   drop rule fires nowhere; one triangle's depth ratio at most 14.8 (limit 32); no hole
 #   in the ground. The swap never repeats a buffer on the route.

@@ -53,9 +53,11 @@ def draw_instances(instances, cam, look, buf=None, cnt=None):
             i0, i1, i2 = (int(k) for k in m.tris[t])
             idx = (i0, i2, i1) if inst.mirror else (i0, i1, i2)
             if not (ok[i0] and ok[i1] and ok[i2]):
+                cnt["skipped"] += 1
                 continue                                   # outside the vertex formats: dropped
             fr = int(front[i0]) + int(front[i1]) + int(front[i2])
             if fr == 0 or (fr < 3 and int(m.flags[t]) & G.FLAG_LINE):
+                cnt["skipped"] += 1
                 continue
             if fr == 3:
                 tris = [tuple((int(sx[i]), int(sy[i]), int(rz[i]), int(uv[i, 0]), int(uv[i, 1]))
@@ -129,7 +131,8 @@ def phases(cnt):
         scene=c.candidate * n["candidates"] + c.scene_latency,
         drop=c.drop * n["drop_scan"],
         instances=c.instance * n["instances"],
-        vertices=c.vertex * n["vertices"] + c.vertex_latency,
+        vertices=c.vertex * n["vertices"] + c.vertex_latency * n["instances"],
+        skip=c.tri_skip * n["skipped"],
         clip=c.clip * n["clip_divides"],
         setup=c.setup * (n["setup"] - n["culled"]) + c.setup_reject * n["culled"],
         spans=c.span * n["rows"],
