@@ -39,7 +39,7 @@ CM_BITS = 8                     # centimetres fed to bin2bcd (<= 200)
 DISTM_PROD_BITS = 46            # 22-bit dist x 24-bit DIV1000_K
 CM_PROD_BITS = 35               # 12-bit (|e| + 9) x 24-bit DIV10_K
 BCD_CYCLES = SCORE_BITS + 1     # the longest of the three conversions
-FIXED_CYCLES = 7                # latch, geometry, clock, rules, view, multiply, start
+FIXED_CYCLES = 6                # step to the bcd start: latch, geometry, burst exit, rules, view, multiply
 OUT_CYCLES = 1
 
 # ------------------------------------------------------------ route table
