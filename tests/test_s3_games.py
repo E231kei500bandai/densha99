@@ -1,0 +1,121 @@
+"""Stage 3 twin: whole games in the closed loop console -> physics -> game_fsm
+(tools/densha/game_drive.py), with the reference numbers pinned.
+
+Drafted with generative AI (Claude Opus, Stage 3 coder session).
+"""
+import pytest
+
+from densha import consts as C
+from densha import game as G
+from densha import game_drive as GD
+from densha.view import Mode, Banner
+
+_CACHE = {}
+
+
+def game(name):
+    if name not in _CACHE:
+        _CACHE[name] = GD.GAMES[name]()
+    return _CACHE[name]
+
+
+def entries(recs, mode):
+    """Frames at which `mode` is entered."""
+    return [b.frame for a, b in zip(recs, recs[1:]) if b.gst.mode == mode and a.gst.mode != mode]
+
+
+def stops(recs):
+    """(frame, e mm, banner, arrival late, arrival BCD, score) per judged stop."""
+    out = []
+    for k in entries(recs, Mode.M_SCORE):
+        r = recs[k]
+        e = (r.phys.pos_q >> 16) - G.STOPS[r.gst.leg]
+        out.append((k, e, r.out.view.banner, r.gst.arr_late, r.gst.arr, r.gst.score))
+    return out
+
+
+def test_perfect_game():
+    _, recs = game("perfect")
+    # leg 0: P5, B5 from the yellow to 45, coast, B4 at the best frame
+    assert stops(recs) == [(8955, 88, Banner.BN_PERFECT, 0, 0x0006, 15_100),
+                           (18085, -22, Banner.BN_PERFECT, 0, 0x0006, 30_200)]
+    end = recs[-1]
+    assert end.gst.mode == Mode.M_RESULT and end.out.view.rank == 0
+    assert max(r.out.cycles for r in recs) <= 4096
+
+
+def test_overrun_at_steven_then_on():
+    _, recs = game("overrun")
+    st = stops(recs)
+    assert st[0][2] == Banner.BN_OVERRUN and 1001 <= st[0][1] < C.BUFFER_MM
+    assert st[0][5] == 100                              # the horn, nothing for the stop
+    assert st[1][2] == Banner.BN_PERFECT and st[1][3] == 1      # carried lateness: late
+
+
+def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perfect():
+    _, recs = game("through")
+    st = stops(recs)
+    assert st[0][2] == Banner.BN_OVERRUN and st[0][1] >= C.BUFFER_MM
+    latch = [r for r in recs if r.gst.ovl]
+    assert latch and all(r.out.ctl.ats_brake for r in latch)
+    first = latch[0]
+    kmh = first.phys.speed_bcd
+    assert 0x038 <= kmh <= 0x040                         # 38 to 40 km/h at the latch
+    assert first.gst.score == 100                        # no points taken for the latch
+    assert entries(recs, Mode.M_DEPART)[1] > st[0][0]
+    assert st[1][2] == Banner.BN_PERFECT
+    run1 = recs[entries(recs, Mode.M_RUN)[1]]
+    assert run1.out.view.dist_bcd == 0x2359              # measured from where it stood
+
+
+def test_late_game():
+    _, recs = game("late")
+    st = stops(recs)
+    assert [s[2] for s in st] == [Banner.BN_PERFECT] * 2
+    assert all(s[3] == 1 and s[4] > 0x0020 for s in st)
+    assert recs[-1].gst.score == 24_200 and recs[-1].out.view.rank == 1
+
+
+def test_creeping_after_standing_released():
+    _, recs = game("creep")
+    approach = [r for r in recs if r.gst.mode == Mode.M_APPROACH and r.gst.leg == 0]
+    stood = [r for r in approach if r.phys.vel == 0 and r.snap.b == 0 and not r.snap.dump]
+    assert len(stood) >= 300 and all(r.gst.stand == 0 for r in stood)
+    assert stops(recs)[0][2] == Banner.BN_PERFECT
+
+
+def test_buffer_collision_at_the_terminal():
+    _, recs = game("crash")
+    end = recs[-1]
+    assert end.gst.mode == Mode.M_RESULT and end.out.view.banner == Banner.BN_BUFFER_COLLISION
+    k = entries(recs, Mode.M_RESULT)[0]
+    assert (recs[k].phys.pos_q >> 16) - G.STOPS[1] >= C.BUFFER_MM
+    assert recs[k + 2].phys.vel == 0                    # run_en '0' the next frame
+
+
+def test_ats_game():
+    _, recs = game("ats")
+    trips = [b.frame for a, b in zip(recs, recs[1:]) if b.gst.ats and not a.gst.ats]
+    assert len(trips) >= 2 and recs[trips[0]].out.view.mode == Mode.M_RUN
+    zone = entries(recs, Mode.M_APPROACH)[0]
+    assert recs[zone].gst.ats == 1
+    assert all(r.gst.score >= 0 for r in recs)
+
+
+def test_time_over():
+    _, recs = game("time_over")
+    k = entries(recs, Mode.M_RESULT)[0]
+    run = entries(recs, Mode.M_RUN)[0]
+    assert k - run == 14_235                            # ceil(2360 x 4e6 / 663168)
+    assert recs[k].out.view.banner == Banner.BN_TIME_OVER and recs[k].out.view.rank == 4
+
+
+@pytest.mark.parametrize("name", ["perfect", "through"])
+def test_the_script_replays_through_the_full_console(name):
+    script, recs = game(name)
+    again = GD.run(script)
+    n = max(len(recs), len(again))
+    bad = [i for i in range(min(len(recs), len(again)))
+           if (recs[i].out, recs[i].phys, recs[i].led) != (again[i].out, again[i].phys, again[i].led)]
+    assert len(recs) == len(again) and not bad, "{} of {} differ; first {}".format(
+        len(bad), n, bad[:1])

@@ -166,6 +166,41 @@ ROUTE = (
 )
 WHISTLE = (800_000, 3_200_000)  # one sign before each passed local
 
+# ------------------------------------------------------ game rules (Stage 3, R53)
+# distances in mm along the route; e = pos - stop line (positive = past it, R3)
+YELLOW_AT_MM = 600_000          # yellow aspect, 45 km/h, from this far before a stop line
+BRAKE_ZONE_MM = 150_000         # M_APPROACH and BRAKE ZONE! from here
+DOCK_MM = 2_000                 # |e| at most this: docking, err_bcd in cm
+TIER_PERFECT_MM = 300           # |e| <= 300: PERFECT (open-decisions §3.7)
+TIER_GREAT_MM = 1_000           # 301..1000 short: GREAT, past: LATE; beyond: SHORT / OVERRUN
+BUFFER_MM = 3_000               # e >= this: buffer collision (last leg), ATS latch (through station)
+HORN_WINDOW_MM = 200_000        # a whistle sign's horn window runs this far past the sign
+# frames (game steps)
+STAND_FRAMES = 60               # standing this long with a brake applied in M_APPROACH: judged
+DEPART_FRAMES = 120             # M_DEPART: READY... GO!, the shutter opens
+WIPE_STEP = 10                  # shutter opening per M_DEPART frame (0 .. 600)
+SCORE_HOLD = 180                # M_SCORE shows the result at least this long
+RESULT_HOLD = 180               # M_RESULT ignores BTNC this long
+# the clock, in tenths of a second (time_bcd is M:SS.T)
+TENTH_CYCLES = 4_000_000        # phase accumulator: += FRAME_CYCLES per running frame
+LEG_TENTHS = (1_460, 1_460)     # scheduled running time of each leg (reference drive: 0.6 s early)
+LATE_MAX_TENTHS = 900           # 1:30.0 late: TIME OVER
+ONTIME_TENTHS = 20              # within 2.0 s of the schedule at the first standing frame
+TICKS_PER_STEP = 16             # credited / debited tenths applied per frame (M_DEPART, M_SCORE)
+# score; tiers in the order PERFECT, GREAT, LATE, SHORT, OVERRUN (banner_t order)
+TIER_PTS = (10_000, 5_000, 2_000, 0, 0)
+TIER_TENTHS = (100, 50, 0, -50, -100)
+PTS_ONTIME = 3_000
+PTS_SMOOTH = 2_000              # a leg with no gap-on-apply, no EB dump while moving, no ATS
+PTS_HORN = 100                  # per whistle sign sounded in its window
+PTS_ATS = 1_000                 # taken per ATS trip, saturating at 0
+RANK_PTS = (28_000, 20_000, 12_000, 5_000)    # rank A..D from at least these; else E
+# speed thresholds in UV, indexed by aspect (A_GREEN, A_YELLOW); each is the least vel
+# whose displayed km/h ((vel * KMH_FROM_UV_K) >> 32) exceeds the limit (overspeed) or
+# reaches limit + 5 (ATS); tests/test_s3_consts.py proves them
+OVERSPEED_UV = (28_973_148, 13_882_967)
+ATS_UV = (30_180_362, 15_090_181)
+
 # ---------------------------------------------------------------- colours
 # 12-bit 0xRGB, from docs/direction.md §2-3 unless noted.
 COL_VISOR = 0x112

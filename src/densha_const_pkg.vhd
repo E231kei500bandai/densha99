@@ -2,7 +2,7 @@
 -- Source of truth: tools/densha/consts.py and tools/densha/tables.py.
 -- camera C
 -- renamed (collide with densha_pkg): A_GREEN -> C_A_GREEN, A_RED -> C_A_RED, A_YELLOW -> C_A_YELLOW
--- inputs sha256 7e892f872847f4ea8531d876ddb89eb0f7417c2820a89f933819e6c501101bec
+-- inputs sha256 638c50c3aed6532d36ecdec1706812feaf096e118cc381b471320c2b61d74ab4
 --
 -- Arrays are ROMs: read them through a register (architecture §7a). Small ones
 -- become LUTs; which one infers what is stated where the renderer reads it.
@@ -127,6 +127,38 @@ package densha_const_pkg is
      1, 0, 1, 0, 1);
   constant WHISTLE : int_array(0 to 1) := (
      800000, 3200000);
+  constant YELLOW_AT_MM : integer := 600000;
+  constant BRAKE_ZONE_MM : integer := 150000;
+  constant DOCK_MM : integer := 2000;
+  constant TIER_PERFECT_MM : integer := 300;
+  constant TIER_GREAT_MM : integer := 1000;
+  constant BUFFER_MM : integer := 3000;
+  constant HORN_WINDOW_MM : integer := 200000;
+  constant STAND_FRAMES : integer := 60;
+  constant DEPART_FRAMES : integer := 120;
+  constant WIPE_STEP : integer := 10;
+  constant SCORE_HOLD : integer := 180;
+  constant RESULT_HOLD : integer := 180;
+  constant TENTH_CYCLES : integer := 4000000;
+  constant LEG_TENTHS : int_array(0 to 1) := (
+     1460, 1460);
+  constant LATE_MAX_TENTHS : integer := 900;
+  constant ONTIME_TENTHS : integer := 20;
+  constant TICKS_PER_STEP : integer := 16;
+  constant TIER_PTS : int_array(0 to 4) := (
+     10000, 5000, 2000, 0, 0);
+  constant TIER_TENTHS : int_array(0 to 4) := (
+     100, 50, 0, -50, -100);
+  constant PTS_ONTIME : integer := 3000;
+  constant PTS_SMOOTH : integer := 2000;
+  constant PTS_HORN : integer := 100;
+  constant PTS_ATS : integer := 1000;
+  constant RANK_PTS : int_array(0 to 3) := (
+     28000, 20000, 12000, 5000);
+  constant OVERSPEED_UV : int_array(0 to 1) := (
+     28973148, 13882967);
+  constant ATS_UV : int_array(0 to 1) := (
+     30180362, 15090181);
   constant COL_VISOR : integer := 274;
   constant COL_CYAN : integer := 223;
   constant COL_SHELF : integer := 547;
