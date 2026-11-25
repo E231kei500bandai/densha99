@@ -191,8 +191,8 @@ Reset puts the counters at `row = 600, col = 0`, so the first cycle after reset 
 | Port | Dir | Type | Meaning |
 |---|---|---|---|
 | `col`, `row`, `active`, `hsync_in`, `vsync_in`, `line_tick` | in | as above | From `vga_timing` |
-| `setup` | in | `std_logic` | Pulse: latch `view`, run frame setup |
-| `view` | in | `view_t` | |
+| `setup` | in | `std_logic` | Pulse: latch `vw`, run frame setup |
+| `vw` | in | `view_t` | The view. The port is named `vw` on every entity because `view` is a reserved word in VHDL-2019 (ruling R39); the type keeps the name `view_t` |
 | `rgb` | out | `unsigned(11 downto 0)` | `R(11:8) G(7:4) B(3:0)`; zero outside `active` |
 | `hsync`, `vsync` | out | `std_logic` | Delayed by `RENDER_LATENCY`, aligned with `rgb` |
 
@@ -250,7 +250,7 @@ Per step: net = traction (0 if `b_notch > 0`, `eb_dump`, `ats_brake`, or above t
 | `step` | in | `std_logic` | Pulse (physics `done`) |
 | console outputs, `vel`, `pos_mm`, `speed_bcd`, `power_cut`, `frame_ctr` | in | as above | |
 | `run_en`, `pos_clr`, `ats_brake`, `strobe_en` | out | `std_logic` | Take effect next frame |
-| `view` | out | `view_t` | Registered; valid from `done` until the next `done` |
+| `vw` | out | `view_t` | Registered; valid from `done` until the next `done` |
 | `snd` | out | `snd_t` | |
 | `done` | out | `std_logic` | Pulse; this is the renderer's `setup` |
 
@@ -259,7 +259,7 @@ Rules (states, route, scoring) are specified at the Stage 3 gate, from open-deci
 ### `seven_seg_mux`
 | Port | Dir | Type | Meaning |
 |---|---|---|---|
-| `view` | in | `view_t` | Uses mode, `speed_bcd`, `dist_bcd`, `err_*`, `dock`, `overspeed`, `frame_ctr` |
+| `vw` | in | `view_t` | Uses mode, `speed_bcd`, `dist_bcd`, `err_*`, `dock`, `overspeed`, `frame_ctr` |
 | `seg` | out | `std_logic_vector(6 downto 0)` | `CA..CG`, active-low |
 | `dp` | out | `std_logic` | Active-low |
 | `an` | out | `std_logic_vector(7 downto 0)` | Active-low, one digit at a time, 1 kHz per digit |
@@ -339,6 +339,12 @@ Provisional until the Stage 0b design draft is approved; the orchestrator then r
 - **Arithmetic:** fixed point throughout, formats stated per pipeline stage; at most 64 DSP multipliers; divides only as explicit shift-subtract or reciprocal-ROM-and-multiply units, each with a tested error bound; no `/`, `mod`, `rem`.
 - **Geometry:** indexed triangle meshes in ROM, instanced along the route; camera on the track; near-plane clipping; back-face culling; a stated triangle limit per frame.
 - **Pixels:** one documented fill rule (top-left); depth test; perspective-correct texture coordinates; mip level per triangle; fog from depth; ordered dither at the write.
+- **Feasibility notes from the Stage 1 coder (2026-11-25, inferred, no Vivado here; binding if the engine is built):**
+  - Block RAM is the binding resource. 84,000 pixels cost 31.5 RAMB36 per 13-bit-wide buffer. Two colour buffers of 13 bits (12 colour plus one "written" bit) and one 13-bit depth buffer (fixed-point 1/z) are 94.5 RAMB36; with 32 for textures that is 126.5 of the part's 135. A 16-bit depth buffer does not fit.
+  - Memories are simple dual-port only (one write port, one registered read, an output register), written as a signal array in one process. No true dual-port with two writers; no logic that depends on reading and writing one address in the same cycle.
+  - Colour needs no clear pass: scan-out clears the "written" bit of the front buffer through its idle write port. Depth needs one clear pass per frame (84,000 cycles).
+  - Depth read-compare-write: the pipeline is drained at each change of triangle, and a testbench assertion checks that no two in-flight addresses are equal.
+  - Perspective correction: interpolate u/w, v/w, 1/w by adders; per pixel a normalising shift, a reciprocal ROM and two multiplies, about 7 stages; the texel error bound is a test. Triangle setup divides by reciprocal ROM plus one Newton-Raphson step.
 - **The twin** models the engine bit-exactly, integer only, in new modules beside the flat renderer, with its own constants file. The flat picture's path is not touched and its dumps do not change.
 
 ---
