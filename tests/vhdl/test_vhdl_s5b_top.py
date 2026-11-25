@@ -102,11 +102,12 @@ def pictures3d(plan):
 
 
 def load_probe(name):
-    rec = {"J": [], "JD": [], "W": [], "FV": []}
+    rec = {"J": [], "JD": [], "W": [], "FV": [], "RX": []}
     with open(os.path.join(nvc_util.build_dir(name), "out3d.txt")) as f:
         for l in f.read().splitlines():
             w = l.split()
-            rec[w[0]].append(int(w[1]) if w[0] != "FV" else (int(w[1]), int(w[2])))
+            v = tuple(int(x) for x in w[1:])
+            rec[w[0]].append(v[0] if len(v) == 1 else v)
     return rec
 
 
@@ -126,13 +127,15 @@ def compare_probe(plan, got):
                 n = sum(1 for a, b in zip(w, g) if a != b) + abs(len(w) - len(g))
                 bad += n
                 first = first or "seg {} {}: want {} got {}".format(si, key, w[:4], g[:4])
-    return {"engine": (bad, total, first)}
+    # in reset (after its first cycle) the engine is idle, writes nothing and clears nothing
+    held = sum(1 for _ in got["RX"])
+    return {"engine": (bad + held, total, first or (got["RX"][:2] or None))}
 
 
-def run3d(plan, name):
+def run3d(plan, name, files=None):
     d = nvc_util.build_dir(name)
     g = dict(G3D, OUTF3D=os.path.join(d, "out3d.txt"))
-    rec, dumps, secs = S5.run_top(plan, name, generics=g)
+    rec, dumps, secs = S5.run_top(plan, name, files=files or S5.FILES, generics=g)
     res, _ = S5.compare(plan, rec, dumps, pictures=pictures3d)
     res.update(compare_probe(plan, load_probe(name)))
     S5.report(name, plan, res, secs)
@@ -152,4 +155,39 @@ def test_s5b_early_run_3d():
     against the engine twin behind the game twins, the engine's control against
     top3d.probes, and every other pin as in Stage 5a."""
     res, _ = run3d(early3d_plan(), "s5b_early3d")
+    assert_clean3d(res)
+
+
+# ------------------------------------------------------------------ M3: off the booked path
+@pytest.mark.nvc
+@pytest.mark.skipif(not GATE, reason="gate only: about 2 minutes (S5_GATE=1)")
+def test_s5b_lock_never_3d():
+    """The MMCM never locks: two frames with the 3D build held in reset. No pin moves
+    (as Stage 5a), and the engine never starts a job, writes or clears."""
+    plan = T.lock_never_plan()
+    d = nvc_util.build_dir("s5b_lock_never")
+    rec, _, secs = S5.run_top(plan, "s5b_lock_never",
+                              generics=dict(G3D, OUTF3D=os.path.join(d, "out3d.txt")))
+    print("\nS5 s5b_lock_never: nvc %.1f s" % secs)
+    assert rec["X"] == [] and rec["V"] == [] and rec["P"] == [] and rec["Z"] == []
+    pr = load_probe("s5b_lock_never")
+    assert pr["J"] == [] and pr["JD"] == [] and pr["W"] == [] and pr["RX"] == [], pr
+
+
+@pytest.mark.nvc
+@pytest.mark.skipif(not GATE, reason="gate only: about 50 s of nvc per 3D frame (S5_GATE=1)")
+def test_s5b_lock_drop_3d():
+    """Lock lost for 50 cycles 300,000 cycles into frame 3's job (mid-job): while reset
+    is held the engine is idle, writes no pixel and clears nothing; after the relock the
+    first tick starts a fresh job with no swap and front_valid low, and every pin of
+    the new segment equals a fresh twin."""
+    plan = T.lock_drop_plan()
+    s = plan.segs[0]
+    drop = [a for a, tag, v in plan.pins if tag == "L" and v == 1][0]
+    k = (drop - s.e0) // T.F
+    off = drop - s.e0 - k * T.F
+    views = [r.out.view for r in s.recs]
+    _, cycles, _ = T3.sequence(views[:k + 1])
+    assert 0 < off < cycles[k], "the drop is not inside a job"
+    res, _ = run3d(plan, "s5b_lock_drop")
     assert_clean3d(res)

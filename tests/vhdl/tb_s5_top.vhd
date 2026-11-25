@@ -31,7 +31,10 @@
 --   J A          gpu_core job_start ('1' in the tick's cycle that starts a job)
 --   JD A         gpu_core job_done (the job's last cycle)
 --   W A          gpu_core swap
---   FV A v       front_valid in each frame_tick's cycle
+--   FV A v b     front_valid and gpu_core busy in each frame_tick's cycle
+--   RX A b w c   a cycle with the top's rst = '1' (not the first of its run) in which the
+--                engine is busy (b), writes a pixel (w) or clears (c): none expected
+--                (ruling R71: reset reaches the engine, the draw and the clear)
 -- Checked on every cycle (severity failure, named):
 --   S5_AUD_HIGH  AUD_PWM is never '1' (driven high) against the 'H' pull-up
 --   S5_AUD_SD    AUD_SD = '1'
@@ -123,6 +126,12 @@ begin
       alias jd is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.job_done : std_logic >>;
       alias sw is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.swap : std_logic >>;
       alias fv is << signal .tb_s5_top.dut.u_render.gen_3d.front_valid : std_logic >>;
+      alias busy is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.busy : std_logic >>;
+      alias pw is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.fw_en : std_logic >>;
+      alias clr is << signal .tb_s5_top.dut.u_render.gen_3d.u_core.u_fb.clearing : std_logic >>;
+      alias rst is << signal .tb_s5_top.dut.rst : std_logic >>;
+      variable rst_prev : std_logic := '0';
+      variable nrx : natural := 0;
       file fp : text open write_mode is OUTF3D;
       variable lp : line;
       variable a : integer := -1;
@@ -141,8 +150,15 @@ begin
         if sw = '1' then put("W"); end if;
         if tick = '1' then
           write(lp, string'("FV ")); write(lp, a); write(lp, string'(" "));
-          write(lp, sl01(fv)); writeline(fp, lp);
+          write(lp, sl01(fv)); write(lp, string'(" ")); write(lp, sl01(busy)); writeline(fp, lp);
         end if;
+        if rst = '1' and rst_prev = '1' and (busy = '1' or pw = '1' or clr = '1') and nrx < 50 then
+          nrx := nrx + 1;
+          write(lp, string'("RX ")); write(lp, a); write(lp, string'(" ")); write(lp, sl01(busy));
+          write(lp, string'(" ")); write(lp, sl01(pw)); write(lp, string'(" "));
+          write(lp, sl01(clr)); writeline(fp, lp);
+        end if;
+        rst_prev := rst;
       end loop;
       file_close(fp);
       wait;

@@ -35,6 +35,6 @@ def test_probe_predictions_on_the_route():
     n = len(views)
     assert pr["J"] == [e0 + k * T.F for k in range(n)]
     assert pr["W"] == [e0 + k * T.F for k in range(1, n)]
-    assert pr["FV"] == [(e0 + k * T.F, 0 if k < 2 else 1) for k in range(n)]
+    assert pr["FV"] == [(e0 + k * T.F, 0 if k < 2 else 1, 0) for k in range(n)]
     for k, jd in enumerate(pr["JD"]):
         assert e0 + k * T.F < jd < e0 + (k + 1) * T.F - 1      # every job ends in its frame

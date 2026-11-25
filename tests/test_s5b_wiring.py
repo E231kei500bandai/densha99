@@ -14,9 +14,13 @@ TOP = os.path.join(SRC, "densha_top.vhd")
 VIDEO = os.path.join(SRC, "gpu_m_video.vhd")
 
 
+def _text_of(source):
+    return re.sub(r"--[^\n]*", "", source)
+
+
 def _text(path):
     with open(path) as f:
-        return re.sub(r"--[^\n]*", "", f.read())
+        return _text_of(f.read())
 
 
 def _block(text, start, end_re):
@@ -70,10 +74,14 @@ def _instance(text, label):
     return m.group(1).lower(), re.sub(r"\s+", " ", m.group(2))
 
 
-def test_top_generics_default_to_the_3d_build_with_block_memories():
-    gens, _ = _entity(_text(TOP), "densha_top")
+def check_top_generics(text):
+    gens, _ = _entity(text, "densha_top")
     assert [(n, d) for n, _, _, d in gens] == [("g_3d", "true"), ("g_flat", "false")]
     assert all(t == "boolean" for _, _, t, _ in gens)
+
+
+def test_top_generics_default_to_the_3d_build_with_block_memories():
+    check_top_generics(_text(TOP))
 
 
 def test_top_ports_are_the_board_pins_unchanged():

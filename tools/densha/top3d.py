@@ -90,13 +90,14 @@ def frames(views, ks, look=G.LOOK_DEFAULT):
 
 def probes(views, e0, look=G.LOOK_DEFAULT):
     """The engine's control signals for one segment, absolute cycles:
-    {"J": [job starts], "JD": [job done], "W": [swaps], "FV": [(tick, front_valid)]}."""
+    {"J": [job starts], "JD": [job done], "W": [swaps], "FV": [(tick, front_valid, busy)]}:
+    at every tick of the route the last job has finished, so busy is 0."""
     shown, cycles, swaps = sequence(views, look)
     out = {"J": [], "JD": [], "W": [], "FV": []}
     valid = 0
     for k in range(len(views)):
         t = e0 + k * F
-        out["FV"].append((t, valid))          # a register: the swap in this cycle shows next
+        out["FV"].append((t, valid, 0))       # a register: the swap in this cycle shows next
         if k in swaps:
             out["W"].append(t)
             valid = 1
