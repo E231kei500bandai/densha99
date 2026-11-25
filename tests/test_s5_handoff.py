@@ -34,7 +34,8 @@ def test_3d_zip_holds_the_engine_and_its_synthesis_check():
     rel = set(a[len("densha99/"):] for _, a in H.members())
     gpu = set("src/" + f for f in os.listdir(os.path.join(H.ROOT, "src")) if f.startswith("gpu_"))
     assert gpu and gpu <= rel
-    assert {"scripts/synth_gpu.tcl", "scripts/synth_gpu_expect.tcl"} <= rel
+    assert {"scripts/synth_gpu.tcl", "scripts/synth_gpu_expect.tcl", "scripts/build_expect.tcl",
+            "scripts/probe/probe_bool.vhd"} <= rel
 
 
 def test_the_stage_5a_zip_is_never_written(tmp_path):
@@ -47,6 +48,14 @@ def test_the_stage_5a_zip_is_never_written(tmp_path):
     old = H.NAME
     try:
         H.NAME = "densha99_build_{}.zip"
+        with pytest.raises(ValueError):
+            H.write("2026-11-25", str(tmp_path))
+    finally:
+        H.NAME = old
+    assert os.listdir(str(tmp_path)) == [os.path.basename(path)]
+    assert "densha99_3d_synth_check_2026-11-25.zip" in H.PROTECTED
+    try:
+        H.NAME = "densha99_3d_synth_check_{}.zip"
         with pytest.raises(ValueError):
             H.write("2026-11-25", str(tmp_path))
     finally:

@@ -23,7 +23,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOP = "densha99"
 NAME = "densha99_3d_build_{}.zip"
 # the Stage 5a hand-off (flat only), pinned by the tag densha99-stage5a-handoff
-PROTECTED = ("densha99_build_2026-11-25.zip", "densha99_stage5a_flat_first_build.zip")
+# and the zip handed to Master for the engine's synthesis-only check (R74)
+PROTECTED = ("densha99_build_2026-11-25.zip", "densha99_stage5a_flat_first_build.zip",
+             "densha99_3d_synth_check_2026-11-25.zip")
 
 
 def members():
@@ -46,7 +48,8 @@ def write(date=None, dist=None):
     dist = dist or os.path.join(ROOT, "dist")
     os.makedirs(dist, exist_ok=True)
     path = os.path.join(dist, NAME.format(date))
-    if os.path.basename(path) in PROTECTED or os.path.basename(path).startswith("densha99_build_"):
+    if os.path.basename(path) in PROTECTED or os.path.basename(path).startswith(
+            ("densha99_build_", "densha99_3d_synth_check_")):
         raise ValueError("refusing to write the Stage 5a hand-off name " + path)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for src, arc in members():

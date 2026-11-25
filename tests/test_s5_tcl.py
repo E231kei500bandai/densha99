@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -103,9 +104,14 @@ proc write_bitstream {args} { stubfail write_bitstream; puts STUB_BITSTREAM_WRIT
 set ::probe_stub [expr {[info exists ::env(PROBE_STUB)] ? $::env(PROBE_STUB) : "asserts"}]
 proc synth_design {args} {
     stubfail synth_design
+    # Stage 5b: what synthesis writes to the log (STUB_LOG), as Vivado would during the run
+    if {[info exists ::env(STUB_LOG)] && [info exists ::env(D99_VIVADO_LOG)]} {
+        set f [open $::env(D99_VIVADO_LOG) a]; puts -nonewline $f $::env(STUB_LOG); close $f
+    }
     set i [lsearch $args -generic]
-    if {$i < 0} { return {} }
-    regexp {MODE=(\d)} [lindex $args [expr {$i + 1}]] -> mode
+    if {$i < 0} { set ::last_generic ""; return {} }
+    set ::last_generic [lindex $args [expr {$i + 1}]]
+    if {![regexp {MODE=(\d)} [lindex $args [expr {$i + 1}]] -> mode]} { return {} }
     set texts {1 PROBE_CONCURRENT_ASSERT 2 PROBE_FUNCTION_ASSERT 3 PROBE_WHILE_ASSERT}
     switch -- $::probe_stub {
         asserts {
@@ -120,8 +126,38 @@ proc synth_design {args} {
         zero_fails { if {$mode == 0} { error "ERROR: \[Synth 8-439\] module not found" }; return {} }
     }
 }
+# Stage 5b: a built design as the table says; STUB_PICTURE 3d (default) or flat is what
+# was really built (a Vivado that ignored -generic G_3D=false builds 3d)
+set ::stub_pic [expr {[info exists ::env(STUB_PICTURE)] ? $::env(STUB_PICTURE) : "3d"}]
+source [file join [pwd] scripts synth_gpu_expect.tcl]
+proc stub_n {n} { set l {}; for {set i 0} {$i < $n} {incr i} { lappend l x$i }; return $l }
+set ::last_generic ""
+# the probe's boolean generic: PROBE_BOOL_STUB taken (default) or ignores
 proc get_cells {args} { stubfail get_cells;
     set f [lindex $args end]
+    set is3d [expr {$::stub_pic eq "3d"}]
+    if {[string match *probe_*_q* $f]} {
+        set took [expr {![info exists ::env(PROBE_BOOL_STUB)] || $::env(PROBE_BOOL_STUB) ne "ignores"}]
+        set val [expr {($took && [string match *G_B=false* $::last_generic]) ? "false" : "true"}]
+        return [expr {[string match *probe_${val}_q* $f] ? "cell0" : ""}]
+    }
+    if {[regexp {ORIG_REF_NAME == (\w+)} $f -> ent]} {
+        if {!$is3d || [info exists ::env(STUB_NO_ENGINE_NAMES)]} { return {} }
+        return [list u_render/gen_3d/i_$ent]
+    }
+    if {[regexp {NAME =~ u_render/gen_3d/i_(\w+)/\*} $f -> ent]} {
+        if {[string match *RAMB36* $f]} { return [stub_n [expr {[dict get $::GPU_MEM_EXPECT $ent] / 2}]] }
+        if {[string match *RAMB18* $f]} { return [stub_n [expr {[dict get $::GPU_MEM_EXPECT $ent] % 2}]] }
+        if {[string match *DSP48E1* $f]} { return [stub_n [dict get $::GPU_DSP_UNIT $ent]] }
+        return {}
+    }
+    if {[string match *RAMB36* $f]} { return [stub_n [expr {$is3d ? 120 : 0}]] }
+    if {[string match *RAMB18* $f]} { return {} }
+    if {[string match *DSP48E1* $f]} {
+        if {[string match *u_phys* $f]} { return {} }
+        return [stub_n [expr {$is3d ? $::GPU_DSP_EXPECT : 2}]]
+    }
+    if {[string match *RAM32* $f]} { return [stub_n [expr {$is3d ? 760 : 0}]] }
     if {[string match *MMCME2* $f]} { return mmcm0 }
     if {[string match *ASYNC_REG* $f]} { set l {}; for {set i 0} {$i < 38} {incr i} { lappend l ff_a$i }; return $l }
     if {[string match *OBUF* $f]} { return $::last_port_buf }
@@ -176,8 +212,14 @@ def dry_run(tmp_path, script, fail_at="", **env_extra):
     stub = tmp_path / "stubs.tcl"
     stub.write_text(STUBS)
     drv = tmp_path / "run.tcl"
-    drv.write_text("source {}\nsource {}\n".format(stub, os.path.join(tmp, "scripts", script)))
-    env = dict(os.environ, FAIL_AT=fail_at, **env_extra)
+    drv.write_text("set argv {{{}}}\nsource {}\nsource {}\n".format(
+        env_extra.pop("ARGV", ""), stub, os.path.join(tmp, "scripts", script)))
+    log = tmp_path / "vivado.log"
+    if not log.exists():
+        log.write_text("")
+    if "LOG_TEXT" in env_extra:
+        env_extra["STUB_LOG"] = env_extra.pop("LOG_TEXT")
+    env = dict(os.environ, FAIL_AT=fail_at, D99_VIVADO_LOG=str(log), **env_extra)
     p = subprocess.run([TCLSH, str(drv)], cwd=tmp, stdout=subprocess.PIPE,
                        stderr=subprocess.STDOUT, universal_newlines=True, env=env, timeout=60)
     return p.returncode, p.stdout
@@ -217,7 +259,7 @@ def test_bitstream_is_written_before_any_report_or_summary():
     def at(pat):
         return re.search(pat, text, re.M).start()
     bit = at(r'^run_step "bitstream"')
-    assert at(r'^run_step "routing"') < bit
+    assert at(r'^\s*run_step "routing"') < bit
     for later in (r"^d99_report .*report_timing_summary", r"^d99_report .*report_drc",
                   r"DENSHA 99 BUILD SUMMARY", r"^d99_report .*post_route\.dcp"):
         assert at(later) > bit, later
@@ -322,3 +364,112 @@ def test_program_dry_run(tmp_path):
     assert rc == 0 and "PROGRAM_OK" in out, out
     rc, out = dry_run(tmp_path, "program.tcl", "open_hw_target")
     assert rc == 1 and "PROGRAM FAILED AT: finding the board" in out, out
+
+
+# ------------------------------------------------------------------ Stage 5b (ruling R73)
+@needs_tcl
+def test_build_dry_run_3d_summary_lines(tmp_path):
+    rc, out = dry_run(tmp_path, "build.tcl")
+    assert rc == 0, out[-2000:]
+    for want in ("=== picture: 3d (G_3D true) ===",
+                 "Picture         3D (G_3D true): renderer block RAM 120",
+                 "Block RAM       120 of 135 RAMB36", "renderer 120, table 120  PASS",
+                 "Engine memories", "Engine DSPs", "gpu_setup 14/14",
+                 "LUT-RAM         760 primitives (table 760", "Synthesis log   memory in registers 0, latch messages 0  PASS",
+                 "Removed logic   0 messages", "Shipped generics", "not at their defaults: none  PASS",
+                 "Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design",
+                 "RESULT          PASS"):
+        assert want in out, (want, out[-4000:])
+    assert "synth_design -generic" not in out
+
+
+@needs_tcl
+def test_build_dry_run_flat(tmp_path):
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="flat")
+    assert rc == 0, out[-2000:]
+    for want in ("=== picture: flat (G_3D false) ===", "Picture         flat fallback (G_3D false)",
+                 "renderer 0, table 0  PASS", "this is the FLAT fallback picture", "RESULT          PASS"):
+        assert want in out, (want, out[-4000:])
+    assert "Engine memories" not in out
+
+
+@needs_tcl
+def test_flat_build_that_came_out_3d_fails_the_picture_line(tmp_path):
+    """R73: a boolean -generic this Vivado did not take shows as the wrong build."""
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="3d")
+    assert rc == 0
+    line = [l for l in out.splitlines() if l.startswith("Picture")][0]
+    assert line.endswith("FAIL"), line
+    assert "RESULT          FAIL (first failing line: picture is not the flat build" in out
+
+
+def test_flat_synthesis_passes_the_generic():
+    with open(BUILD) as f:
+        text = f.read()
+    assert '[list -generic G_3D=false]' in text
+    assert re.search(r"synth_design -top \$top [^\n]*\{\*\}\$synth_generic", text)
+
+
+@needs_tcl
+def test_unfound_engine_instances_are_could_not_check_not_fail(tmp_path):
+    """R73: ORIG_REF_NAME is from memory; a name-matching miss never fails the build."""
+    rc, out = dry_run(tmp_path, "build.tcl", STUB_NO_ENGINE_NAMES="1")
+    assert rc == 0
+    for key in ("Engine memories", "Engine DSPs"):
+        line = [l for l in out.splitlines() if l.startswith(key)][0]
+        assert "could not check" in line and "FAIL" not in line, line
+    assert "RESULT          INCOMPLETE" in out
+
+
+@needs_tcl
+def test_memory_in_registers_in_the_log_fails_and_removed_logic_is_named(tmp_path):
+    log = ("INFO: something\n"
+           "WARNING: [Synth 8-3332] Sequential element (u_render/a_reg[3]) is unused and will be removed from module x.\n"
+           "WARNING: [Synth 8-6014] Unused sequential element b_reg was removed.  [y.vhd:3]\n"
+           "WARNING: [Synth 8-5858] RAM vcache_reg from Abstract Data Type (record/struct) for this pattern/configuration is not supported. This will most likely be implemented in registers\n")
+    rc, out = dry_run(tmp_path, "build.tcl", LOG_TEXT=log)
+    assert rc == 0
+    assert "Synthesis log   memory in registers 1, latch messages 0  FAIL" in out, out[-3000:]
+    assert "Removed logic   2 messages" in out and "u_render/a_reg[3], b_reg" in out
+    assert "RESULT          FAIL (first failing line: synthesis log" in out
+
+
+def test_post_route_pass_keeps_the_routed_bitstream():
+    """R73 c: the routed bitstream is copied to densha_top_route.bit before the pass, put
+    back if the pass fails, and the summary says which one densha_top.bit is."""
+    with open(BUILD) as f:
+        text = f.read()
+    i = text.index("phys_opt_design -directive AggressiveExplore\n        write_bitstream")
+    assert text.index("densha_top_route.bit") < i
+    assert "catch { file copy -force $keep $bit }" in text
+    assert "$wns_route < 0" in text and "$bit_note" in text
+    assert text.index('run_step "bitstream"') < i
+
+
+def test_build_expect_is_generated_and_current():
+    import subprocess as sp
+    r = sp.run([sys.executable, os.path.join(ROOT, "tools", "s5b_expect.py"), "--check"],
+               stdout=sp.PIPE, stderr=sp.STDOUT, universal_newlines=True)
+    assert r.returncode == 0, r.stdout
+    with open(os.path.join(ROOT, "scripts", "build_expect.tcl")) as f:
+        assert "set BUILD_RAMB36_3D 120" in f.read()
+
+
+@needs_tcl
+def test_probe_boolean_generic_taken(tmp_path):
+    rc, out = dry_run(tmp_path, "build_probe.tcl")
+    assert rc == 0
+    assert "PROBE BOOL: -generic G_B=false taken (default true, given false)  PASS" in out, out[-2000:]
+
+
+@needs_tcl
+def test_probe_boolean_generic_ignored_says_so(tmp_path):
+    rc, out = dry_run(tmp_path, "build_probe.tcl", PROBE_BOOL_STUB="ignores")
+    assert rc == 0
+    assert "BOOL GENERIC IGNORED" in out and "BOOL: -generic G_B=false taken" not in out
+
+
+def test_probe_bool_entity_names_its_registers():
+    with open(os.path.join(ROOT, "scripts", "probe", "probe_bool.vhd")) as f:
+        text = f.read()
+    assert "probe_true_q" in text and "probe_false_q" in text and "G_B : boolean := true" in text

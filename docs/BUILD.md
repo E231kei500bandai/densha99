@@ -35,6 +35,10 @@ Open `C:\densha99` (or `~/densha99`). Inside you should see exactly four folders
 
 ## 3. Build the bitstream
 
+There are two builds from the same files:
+- **The 3D picture** (the game as designed): `vivado -mode batch -source scripts/build.tcl`
+- **The flat picture** (the fallback, if the 3D build fails or does not fit): add `-tclargs flat`
+
 Open a terminal **in that folder** (the one holding `src` and `scripts`).
 
 **Windows (PowerShell):**
@@ -49,32 +53,47 @@ cd ~/densha99
 vivado -mode batch -source scripts/build.tcl
 ```
 
-**How long:** about 10 to 15 minutes on an ordinary PC. Synthesis takes 3 to 6 minutes, placing and routing 4 to 8, and the bitstream 1 to 2. Vivado prints a lot while it works; the lines starting `===` show which step it is on. These times are estimates, because this design has never been through Vivado.
+**How long (3D build):** about 25 to 45 minutes on an ordinary PC with 16 GB of memory; Vivado may use 4 to 6 GB. Synthesis takes about 8 to 15 minutes, placing and routing 15 to 30, the bitstream 1 to 2. The flat build takes about 5 to 15 minutes. Vivado prints a lot while it works; the lines starting `===` show which step it is on. These times are estimates, because this design has never been through Vivado.
+
+**The flat fallback.** Run the one-minute probe first (section 5, "Optional"): its `PROBE BOOL` line must say PASS, which shows that your Vivado takes the switch that turns the 3D picture off. Then:
+```
+vivado -mode batch -source scripts/build.tcl -tclargs flat
+```
+The summary's `Picture` line says which picture was really built; if it says FAIL, the bitstream is the other picture.
+
+**If timing fails.** If the design is too slow somewhere at 40 MHz (Setup timing below 0), the script on its own runs one extra optimisation pass after routing and writes the bitstream again. The first bitstream is kept beside it as `densha_top_route.bit`, and the summary's `Bitstream` line says which one `densha_top.bit` is. If timing still fails, a slower build with heavier settings can be asked for, only when we say so: `-tclargs explore`.
 
 If the summary says fewer than 14 VGA outputs were packed into the I/O flip-flops, that is a warning, not a fault: the picture still works, only its pixel edges may be a fraction of a nanosecond less even. Send the line back.
 
-**What success looks like:** the run ends with a summary like this (your numbers will differ):
+**What success looks like:** the run ends with a summary like this (your numbers will differ; this is the 3D build):
 
 ```
 =========== DENSHA 99 BUILD SUMMARY (Vivado 2023.2) ===========
 Pixel clock     25.000 ns = 40.000 MHz                PASS
-Setup timing    WNS 3.214 ns, failing paths 0          PASS
+Setup timing    WNS 1.214 ns, failing paths 0          PASS
 Hold timing     WHS 0.051 ns                         PASS
-LUTs            9876 of 63400 (15.6 %), LUT-RAM 0, shift registers 12
-Flip-flops      4321 of 126800 (3.4 %)
-Block RAM       RAMB36 0, RAMB18 0 of 135 tiles (renderer 0; its header expects 0)
-DSP48E1         3 of 240 (renderer 2, header expects 2; physics 1, DSP or LUT both fine)
+LUTs            24876 of 63400 (39.2 %), LUT-RAM 3040, shift registers 12
+Flip-flops      28321 of 126800 (22.3 %)
+Picture         3D (G_3D true): renderer block RAM 120, want at least the 90 of the frame buffers  PASS
+Block RAM       120 of 135 RAMB36 (RAMB36 118, RAMB18 4); renderer 120, table 120  PASS
+DSP48E1         34 of 240 (renderer 33, table 33; physics 1, DSP or LUT both fine)  PASS
+Engine memories 16 instances as the table (RAMB18 halves); differ: none  PASS
+Engine DSPs     gpu_scene 4/4, gpu_vertex 6/6, gpu_clip 2/2, gpu_setup 14/14, ...  PASS
+LUT-RAM         760 primitives (table 760, the vertex cache and flags; 684..950)  PASS
 Latches         0                                  PASS
 ASYNC_REG FFs   38, all plain flip-flops: 38 (want 2 x 18 inputs + 2 = 38)  PASS
 AUD_PWM driver  OBUFT                              PASS
 VGA in IOB      14 of 14 outputs packed   PASS
 VGA clk-to-out  spread 0.120 ns (min 5.400, max 5.520 over 14 pins)
-VHDL-2008 files 14 of 14                         PASS
+VHDL-2008 files 38 of 38                         PASS
+Synthesis log   memory in registers 0, latch messages 0  PASS
+Removed logic   212 messages (Synth 8-3332, 8-6014; read by eye); first: ...
+Shipped generics 24 checked, not at their defaults: none  PASS
 DRC errors      0                                  PASS
 Methodology     3 warnings (methodology.rpt; read by eye)
 Worst 5 setup paths (start -> end, slack ns):
    ...
-Bitstream       vivado_out/densha_top.bit (and densha_top.bin)
+Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design
 
 RESULT          PASS
 BUILD_DONE: summary in vivado_out/summary.txt
@@ -84,6 +103,11 @@ What the lines mean:
 - **Pixel clock** must be exactly 40 MHz.
 - **Setup timing** and **Hold timing** must show a slack (WNS, WHS) of 0 or more, which means the chip is fast enough.
 - **Latches** must be 0.
+- **Picture** says which picture was built (3D or flat), read from the block RAM the build really holds.
+- **Block RAM**, **DSP48E1**, **Engine memories**, **Engine DSPs** and **LUT-RAM** compare what Vivado built with the design's own table. WARN means "different from the table, worth a look", not a fault; send the line back.
+- **Synthesis log** must show no memory built in registers and no latch. **Removed logic** is for reading, not a fault.
+- **Shipped generics** checks that no test-only setting was left on in the files.
+- **RESULT** says PASS (WARN, ...) when everything passed but some line is worth a look.
 - **ASYNC_REG** counts the flip-flops that tame the switches and buttons.
 - **AUD_PWM driver** must be OBUFT: the audio pin may only pull low, never push high.
 - A line saying "could not check" is not a failure of the design. It means the script asked Vivado something in words this Vivado version does not know. The bitstream is written before any of these checks, so it is there anyway; RESULT then says INCOMPLETE instead of PASS. Send it back.
@@ -110,7 +134,7 @@ Open these files in `vivado_out` with any text editor:
 | `timing_summary.rpt` | `check_timing` section, `no_clock` and `unconstrained_internal_endpoints` | 0 for both |
 | `cdc.rpt` | the summary table at the top | no `Unsafe` crossings (there is only one clock) |
 | `methodology.rpt` | the list of rule IDs | copy the IDs and counts into your reply; none are expected to matter |
-| `utilization_hier.rpt` | rows `u_render`, `u_phys` | DSP count of 2 for `u_render`; `u_phys` 0 or 1 |
+| `utilization_hier.rpt` | rows `u_render`, `u_phys` | 3D build: DSP 33 and block RAM 120 for `u_render`; flat build: DSP 2 and block RAM 0; `u_phys` 0 or 1 DSP |
 | `vivado.log` (in the folder you ran from) | search for `ASYNC_REG` | no warning that it was ignored or that a synchroniser was put in a shift register |
 | `vivado.log` | search for `process (all)` or `sensitivity` | no error (VHDL-2008 is on for every file) |
 | `vivado.log` | search for `start_note` or `osc_param` | no error (procedures inside the audio process) |
@@ -119,7 +143,7 @@ Open these files in `vivado_out` with any text editor:
 ```
 vivado -mode batch -source scripts/build_probe.tcl
 ```
-It prints four `PROBE MODE` lines and saves them in `vivado_out/probe_summary.txt`. Send that file back with the rest.
+It prints four `PROBE MODE` lines and one `PROBE BOOL` line and saves them in `vivado_out/probe_summary.txt`. Send that file back with the rest. Run it before any flat build (section 3).
 
 ## 6. How to play
 
@@ -147,7 +171,9 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 | `vivado` is "not recognised" / "command not found" | Vivado is not on the PATH | Windows: use the full path, e.g. `C:\Xilinx\Vivado\2023.2\bin\vivado.bat -mode batch -source scripts/build.tcl` (change the version to yours). Linux: first `source /tools/Xilinx/Vivado/2023.2/settings64.sh` (or where yours is installed). |
 | `couldn't read file "scripts/build.tcl": no such file or directory` | the terminal is not in the unzipped `densha99` folder | `cd C:\densha99` (the folder holding `src` and `scripts`) and run again |
 | `FAILED AT: synthesis` | Vivado does not accept some VHDL | send `vivado_out` zipped and `vivado.log` |
-| `Setup timing ... FAIL` | the design is too slow somewhere at 40 MHz | the bitstream was still written and will probably work; still send `vivado_out` zipped |
+| `Setup timing ... FAIL` | the design is too slow somewhere at 40 MHz, even after the automatic extra pass | the bitstream was still written and may work; send `vivado_out` zipped; we may ask for `-tclargs explore` |
+| `Picture ... FAIL` | the build is not the picture asked for (with `-tclargs flat`: Vivado did not take the switch) | do not use that bitstream for the flat picture; send `summary.txt`, `probe_summary.txt` and `vivado.log` |
+| `Synthesis log ... FAIL` | a memory was built from flip-flops instead of block RAM, or a latch | the bitstream may still work; send `vivado_out` zipped and `vivado.log` |
 | `FAILED AT: bitstream` | a pin or I/O rule (DRC) | send `vivado_out/drc.rpt` and `vivado.log` |
 | `PROGRAM FAILED AT: finding the board` | board off, cable in the wrong port, or (Linux) cable drivers missing | check power and the PROG/UART port; on Linux install the cable drivers once from the Vivado install folder |
 | `PROGRAM FAILED AT: finding the bitstream` | the build has not been run, or failed | run the build first |
