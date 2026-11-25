@@ -11,8 +11,10 @@
 -- (sample = the value the DUT's smp_out takes at that period's last edge, read through
 -- an external name; high = edges of period p after which aud_bit was '1'),
 -- "R t" at a reset, last line "TB_S4_AUDIO PASS cycles=<N>".
--- Checked here (A_BIT): aud_bit is '0' or '1' after every edge, '0' in reset, and its
--- high time in period p equals the sample of period p - 1 (capped at TICK).
+-- Checked here (A_BIT): aud_bit is '0' or '1' after every edge, '1' (pin released) in
+-- reset, and its high time in period p equals the sample of period p - 1 capped at
+-- TICK, where a sample of 1,023 (the reset value, the top of the anti-pop ramp)
+-- means high for the whole period (ruling R62).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -85,9 +87,9 @@ begin
     begin
       step_clk;
       step_clk;
-      assert aud_bit = '0' report "aud_bit not '0' in reset" severity failure;
+      assert aud_bit = '1' report "A_BIT: aud_bit not released ('1') in reset" severity failure;
       fetch;
-      loc := 0; high := 0; prev_smp := 0;
+      loc := 0; high := 0; prev_smp := 1023;
       for t in 0 to N - 1 loop
         rst <= '0';
         in_reset := false;
@@ -116,18 +118,20 @@ begin
           report "A_BIT: aud_bit is not a logic level at cycle " & integer'image(t)
           severity failure;
         if in_reset then
-          assert aud_bit = '0' report "A_BIT: aud_bit high in reset" severity failure;
+          assert aud_bit = '1' report "A_BIT: aud_bit not released in reset" severity failure;
           write(lo, string'("R ")); write(lo, t);
           writeline(fo, lo);
-          loc := 0; high := 0; prev_smp := 0;
+          loc := 0; high := 0; prev_smp := 1023;
         else
           if aud_bit = '1' then
             high := high + 1;
           end if;
           if loc mod TICK = TICK - 1 then
             p := loc / TICK;
-            if p = 0 then
-              assert high = 0 report "A_BIT: high in the first period" severity failure;
+            if prev_smp = 1023 then
+              assert high = TICK
+                report "A_BIT: period " & integer'image(p) & " not released all period"
+                severity failure;
             else
               assert high = minimum(prev_smp, TICK)
                 report "A_BIT: period " & integer'image(p) & " high " & integer'image(high)

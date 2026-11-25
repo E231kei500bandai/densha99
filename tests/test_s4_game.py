@@ -98,3 +98,13 @@ def test_display_picture_digits_come_from_the_scan(tmp_path):
     from densha import sevenseg as S
     want = [S.decode(g) for g in (S.G_S, S.G_S, S.G_A, S.G_P, S.G_Y, S.G_D, S.G_E, S.G_R)]
     assert ready[1] == want[::-1] or ready[1] == want
+
+
+def test_result_row_comes_from_a_real_game(recs):
+    """R62: the result row pairs a rank with the score that earned it."""
+    from densha import sevenseg as S
+    last = [r.out.view for r in recs if r.out.view.mode == Mode.M_RESULT][-1]
+    row = [r for r in L.display_rows() if r[0].startswith("result")][0]
+    g, _ = S.format_view(last)
+    assert row[1] == [S.decode(x) for x in g]
+    assert last.rank == 0 and last.score_bcd == 0x030200      # a perfect game: rank A

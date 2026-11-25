@@ -73,7 +73,7 @@ def test_calibration_posture_and_notches():
     ready = View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FF,
                  b_notch=8)
     assert show(ready) == "rEdyPASS"
-    assert dots(ready) == 0b11
+    assert dots(ready) == 0                    # no dots on rEdy PASS (R62)
     v = View(mode=Mode.M_CALIB, p_notch=3, b_notch=5, sw=0x0002)
     assert show(v) == "P  3b  5"
     assert dots(v) == 0b10
@@ -218,6 +218,41 @@ def test_reset_mid_scan_darkens_and_restarts():
     # the restart: local cycle 0 is global 124, digit 0 lights after blank - 1
     assert cyc[124 + blank - 1][0] == 0xFE
     assert cyc[124 + blank - 2][0] == 0xFF
+
+
+def _ghost_margins(cyc):
+    """(fewest dark cycles before, fewest dark cycles from) any segment change."""
+    before, after = [], []
+    dark = 0
+    pending = None
+    prev = S.DARK
+    for t, st in enumerate(cyc):
+        if (st[1], st[2]) != (prev[1], prev[2]):
+            before.append(dark)
+            pending = t
+        if st[0] == 0xFF:
+            dark += 1
+        else:
+            if pending is not None:
+                after.append(t - pending)
+                pending = None
+            dark = 0
+        prev = st
+    return min(before), min(after)
+
+
+@pytest.mark.parametrize("blank", [5, 8, 2000])
+def test_segments_change_in_the_middle_of_the_dark_gap(blank):
+    slot = 50 if blank < 50 else S.SLOT_CYCLES
+    n = 2 * 8 * slot
+    stim = [(0, RUN), (slot * 3 + 1, RUN.replace(speed_bcd=0x012, dist_bcd=0x8888))]
+    ch = _scan(stim, n, slot, blank)
+    half = blank >> 1
+    # every segment change happens at local count BLANK/2 of its slot
+    segs = [t for t, an, seg, dp in ch if t % slot != slot - 1 and t % slot != blank - 1]
+    assert segs and all(t % slot == half for t in segs)
+    b, a = _ghost_margins(_replay(ch, n))
+    assert b >= half - 1 and a >= half - 1, (b, a)
 
 
 def test_generic_checks():

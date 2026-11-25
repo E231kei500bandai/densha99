@@ -9,7 +9,7 @@ Hardware path: integer only. Two halves, as in src/seven_seg_mux.vhd:
 
 Scan (per slot of SLOT_CYCLES, digit d = 0..7 in order AN0..AN7, local slot count c):
   edge c = 0 of digit 0   snapshot := format_view(vw)       (one view per refresh)
-  edge c = 1              seg, dp := the digit's glyph       (anodes still dark)
+  edge c = BLANK >> 1     seg, dp := the digit's glyph       (the middle of the dark gap)
   edge c = BLANK - 1      an := digit d on
   edge c = SLOT - 1       an := all dark
 so a digit is lit SLOT - BLANK cycles and segments only change while every anode is dark.
@@ -71,7 +71,8 @@ def format_view(v):
         else:
             hi = [G_P, G_BLANK, G_BLANK, hw.u(v.p_notch, 3, "p_notch")]
             lo = [G_B, G_BLANK, G_BLANK, hw.u(v.b_notch, 4, "b_notch")]
-        dp = v.sw & 3                       # the two corner switches, as two dots
+        if v.banner != Banner.BN_CONTROLLER_READY:
+            dp = v.sw & 3                   # the two corner switches, as two dots
     elif v.mode == Mode.M_RESULT:
         hi = [hw.rom(RANK, hw.u(v.rank, 3, "rank"), "RANK"), G_BLANK]
         s = _suppress(hw.u(v.score_bcd, 24, "score_bcd"), 6)
@@ -142,7 +143,7 @@ def scan(stim, n, slot=SLOT_CYCLES, blank=BLANK_CYCLES, resets=()):
                 b = base + d * slot
                 seg = decode(glyphs[d])
                 dpv = 0 if (dpm >> d) & 1 else 1
-                for t, st in ((b + 1, (0xFF, seg, dpv)),
+                for t, st in ((b + (blank >> 1), (0xFF, seg, dpv)),
                               (b + blank - 1, (0xFF ^ (1 << d), seg, dpv)),
                               (b + slot - 1, (0xFF, seg, dpv))):
                     if t < e:

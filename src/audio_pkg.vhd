@@ -28,7 +28,7 @@ package audio_pkg is
   constant PC_AMP : integer := 40;
   constant PC_ON : integer := 2048;
   constant BLIP_INC : integer := 21475;
-  constant BLIP_LEN : integer := 1562;
+  constant BLIP_LEN : integer := 1563;
   constant CHIRP_INC0 : integer := 32212;
   constant CHIRP_DINC : integer := 16;
   constant CHIRP_LEN : integer := 2048;
@@ -38,7 +38,8 @@ package audio_pkg is
   constant HISS_SUS : integer := 20;
   constant HISS_DEC : integer := 256;
   constant HISS_REL : integer := 32;
-  constant LFSR_TAPS : integer := 46080;
+  constant LFSR_BITS : integer := 23;
+  constant LFSR_TAPS : integer := 4325376;
   constant LFSR_SEED : integer := 44257;
   constant MEL_AMP : integer := 80;
   constant MEL_SUS : integer := 40;
@@ -46,6 +47,7 @@ package audio_pkg is
   constant BASS_SHIFT : integer := 4;
   constant BASS_AMP : integer := 63;
   constant BIAS : integer := 512;
+  constant BIAS_START : integer := 1023;
   constant BIAS_STEP : integer := 4;
   constant AMP_SUM : integer := 503;
   constant JTICK : integer := 1024;

@@ -249,8 +249,18 @@ def display_views():
         ("docking: dead centre", app.replace(err_bcd=0)),
         ("past the docking window (overrun)",
          app.replace(mode=Mode.M_SCORE, speed_bcd=0, dock=0, err_bcd=0x999, err_over=1)),
-        ("result: rank C, 30,200 points", View(mode=Mode.M_RESULT, rank=2, score_bcd=0x030200)),
+        _result_row(),
     ]
+
+
+def _result_row():
+    """The result screen of a real game: the perfect game's last frame (R62: the rank
+    must be the one its score earns)."""
+    from densha.view import Mode
+    v = [r.out.view for r in game_recs("perfect") if r.out.view.mode == Mode.M_RESULT][-1]
+    score = int("%x" % v.score_bcd)
+    return ("result of a perfect game: rank %s, %s points" % ("ABCDE"[v.rank], format(score, ",")),
+            v)
 
 
 def display_rows():

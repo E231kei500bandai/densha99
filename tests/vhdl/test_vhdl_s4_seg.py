@@ -92,7 +92,7 @@ def compare(want, got):
 
 @pytest.mark.nvc
 def test_seg_fast_all_views_equal_twin():
-    slot, blank = 50, 5
+    slot, blank = 50, 9
     period = 8 * slot
     vs = views()
     # each view for about 1.5 refreshes, so changes land mid-scan as well as at its start

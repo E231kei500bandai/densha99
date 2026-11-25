@@ -10,7 +10,8 @@
 -- OUTF lines: "C t an seg dp" after edge t when any of them changed;
 -- last line "TB_S4_SEG PASS cycles=<N>".
 -- Checked here on every cycle: at most one anode on (A_ONEHOT); seg and dp change
--- only across an edge with every anode dark before and after it (A_GHOST).
+-- only with every anode dark for at least BLANK/2 - 1 cycles before the change and
+-- from it until the next anode lights (A_GHOST, ruling R62); a reset edge is exempt.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -70,6 +71,10 @@ begin
     variable seg_q : std_logic_vector(6 downto 0);
     variable dp_q : std_logic;
     variable v : view_t;
+    variable in_reset : boolean;
+    variable dark, pend_t : integer := 0;
+    variable pending : boolean := false;
+    constant HALF : integer := BLANK / 2;
 
     procedure fetch is
     begin
@@ -100,6 +105,7 @@ begin
     fetch;
     for t in 0 to N - 1 loop
       rst <= '0';
+      in_reset := false;
       while have and nt = t loop
         if tag = 'V' then
           v := vw;
@@ -120,6 +126,7 @@ begin
           vw <= v;
         elsif tag = 'R' then
           rst <= '1';
+          in_reset := true;
         else
           report "bad STIM tag " & tag severity failure;
         end if;
@@ -128,10 +135,28 @@ begin
       tick;
       assert zeros(an) <= 1
         report "A_ONEHOT: two digits on at cycle " & integer'image(t) severity failure;
-      if seg /= seg_q or dp /= dp_q then
-        assert an = x"FF" and an_q = x"FF"
-          report "A_GHOST: segments changed with a digit on at cycle " & integer'image(t)
-          severity failure;
+      if in_reset then
+        dark := 0;
+        pending := false;
+      else
+        if seg /= seg_q or dp /= dp_q then
+          assert an = x"FF" and an_q = x"FF" and dark >= HALF - 1
+            report "A_GHOST: segments changed too soon after a digit at cycle "
+            & integer'image(t) severity failure;
+          pending := true;
+          pend_t := t;
+        end if;
+        if an = x"FF" then
+          dark := dark + 1;
+        else
+          if pending then
+            assert t - pend_t >= HALF - 1
+              report "A_GHOST: a digit lit too soon after a segment change at cycle "
+              & integer'image(t) severity failure;
+            pending := false;
+          end if;
+          dark := 0;
+        end if;
       end if;
       if an /= an_q or seg /= seg_q or dp /= dp_q then
         write(lo, string'("C ")); write(lo, t);

@@ -14,22 +14,29 @@
 -- One sample period is TICK_CYCLES cycles (1,024: FS = 39,062.5 Hz), counted by cnt:
 --   cnt = 0        CONTROL: levels read, pending events taken; jingle start or stop;
 --                  horn and hiss envelopes; sequencer clears; one-shot restart;
---                  LFSR step; bias_v ramp
+--                  LFSR step; bias ramp
 --   cnt = 1..OSF   OSCILLATE: the four warning/melody squares are oversampled: their
 --                  23-bit phases step OSF = 8 times per sample and +amp or -amp is
 --                  summed each time (a box average over the sample period, so a
 --                  square's harmonics above Nyquist alias far less); at cnt = 1 also
 --                  the two horn phases and the bass phase (20 bits, once per sample)
 --   cnt = OSF + 1  MIX: the voices; while the horn's envelope is above zero the three
---                  warning voices are muted (not the hiss or the jingle); a two-tap
+--                  warning voices are muted: the overspeed warble, the power-cut pip
+--                  and the gap-blip / calibration-chirp one-shot (ruling R62); the
+--                  hiss and the jingle are not; a two-tap
 --                  average of this and the last mix (a gentle low-pass that takes the
---                  remaining aliases near Nyquist down); plus the bias_v -> nxt.
+--                  remaining aliases near Nyquist down); plus the bias -> nxt.
 --                  ADVANCE: sequencers, one-shot, jingle steps, melody envelope
 --   cnt = TICK - 1 smp_out <= nxt; the next period plays it: aud_bit = '1' for the
---                  first smp_out cycles. Peak amplitudes sum to AMP_SUM = 503 of 511
+--                  first smp_out cycles, or the whole period when smp_out = 1,023
+--                  (the reset value: the pin released). Peak amplitudes sum to AMP_SUM = 503 of 511
 --                  (asserted below), so the mix cannot clip; no multiplier anywhere.
--- After reset the bias_v ramps from 0 to 512 over 2,048 samples (no power-up pop) and
--- the voices stay muted until it arrives, so a sample can never go below 0.
+-- Anti-pop (ruling R62): AUD_PWM is open-drain with a pull-up, so before
+-- configuration and whenever released the filter input sits at full scale. In reset
+-- aud_bit is '1' (released) and the sample is 1,023; after reset the bias ramps DOWN
+-- from 1,023 to 512 in 1-LSB steps every BIAS_STEP = 4 samples (2,044 samples,
+-- 52.3 ms), and the voices stay muted until it arrives, so no reset steps the filter.
+-- Hiss: a 23-bit Galois LFSR, x^23 + x^18 + 1 (period 8,388,607 samples, 215 s).
 -- Events (gap_blip, ok_chirp, jingle_go) are edge-detected every cycle and held
 -- pending until the next cnt = 0, so a pulse of any length counts once.
 -- aud_bit is a logic level only ('0' or '1'); densha_top makes the open-drain pin.
@@ -64,8 +71,8 @@ architecture rtl of audio_pwm is
   subtype mix_i is integer range -1023 to 1023;        -- voice sum, |.| <= AMP_SUM
 
   signal cnt     : integer range 0 to TICK_CYCLES - 1 := 0;
-  signal smp_out : unsigned(PWM_BITS - 1 downto 0) := (others => '0');
-  signal aud_r   : std_logic := '0';
+  signal smp_out : unsigned(PWM_BITS - 1 downto 0) := (others => '1');
+  signal aud_r   : std_logic := '1';
   signal ev_q    : std_logic_vector(2 downto 0) := (others => '0');   -- go, chirp, blip
   signal pend    : std_logic_vector(2 downto 0) := (others => '0');
 
@@ -94,9 +101,11 @@ architecture rtl of audio_pwm is
 begin
   assert AMP_SUM = 2 * HORN_AMP + OS_AMP + PC_AMP + X1_AMP + HISS_AMP + MEL_AMP + BASS_AMP
     and AMP_SUM < BIAS
-    report "audio_pwm: peak amplitudes must sum below the bias_v" severity failure;
+    report "audio_pwm: peak amplitudes must sum below the bias" severity failure;
   assert OSF * MEL_AMP <= 2047 and OSF = 2 ** OSF_LOG2
     report "audio_pwm: oversampled sum does not fit its accumulator" severity failure;
+  assert BIAS_START = 2 ** PWM_BITS - 1 and BIAS + AMP_SUM < BIAS_START
+    report "audio_pwm: the mix must never reach 1,023, which means released" severity failure;
   assert TICK_CYCLES >= OSF + 3 and TICK_CYCLES <= 2 ** PWM_BITS
     report "audio_pwm: TICK_CYCLES must be OSF + 3 .. 1024" severity failure;
 
@@ -109,7 +118,7 @@ begin
     variable nenv : integer range 0 to HISS_AMP := 0;
     variable npre : integer range 0 to 255 := 0;
     variable e_q  : std_logic := '0';
-    variable lfsr : unsigned(15 downto 0) := to_unsigned(LFSR_SEED, 16);
+    variable lfsr : unsigned(LFSR_BITS - 1 downto 0) := to_unsigned(LFSR_SEED, LFSR_BITS);
     -- warnings
     variable os_lv, pc_lv : std_logic := '0';
     variable oseq, pseq : unsigned(SEQ_BITS - 1 downto 0) := (others => '0');
@@ -130,9 +139,9 @@ begin
     variable ph : pho_arr := (others => (others => '0'));
     variable acc : acc_arr := (others => 0);
     variable tot_q : mix_i := 0;
-    variable bias_v : integer range 0 to BIAS := 0;
+    variable bias_v : integer range BIAS to BIAS_START := BIAS_START;
     variable bpre : integer range 0 to 3 := 0;
-    variable nxt : integer range 0 to 2 ** PWM_BITS - 1 := 0;
+    variable nxt : integer range 0 to 2 ** PWM_BITS - 1 := BIAS_START;
     -- per-cycle temporaries
     variable rise, ev : std_logic_vector(2 downto 0);
     variable lsb, want, old_msb : std_logic;
@@ -189,16 +198,16 @@ begin
     if rising_edge(clk) then
       if rst = '1' then
         henv := 0; hpre := 0; hph0 := (others => '0'); hph1 := (others => '0');
-        nenv := 0; npre := 0; e_q := '0'; lfsr := to_unsigned(LFSR_SEED, 16);
+        nenv := 0; npre := 0; e_q := '0'; lfsr := to_unsigned(LFSR_SEED, LFSR_BITS);
         os_lv := '0'; pc_lv := '0'; oseq := (others => '0'); pseq := (others => '0');
         xact := '0'; xkind := '0'; xcnt := 0; xinc := 0;
         jact := '0'; jstep := 0; tleft := 0; tpre := 0; menv := 0; mpre := 0;
         bph := (others => '0'); binc := 0; bon := '0';
         ph := (others => (others => '0')); acc := (others => 0);
-        tot_q := 0; bias_v := 0; bpre := 0; nxt := 0;
+        tot_q := 0; bias_v := BIAS_START; bpre := 0; nxt := BIAS_START;
         cnt <= 0;
-        smp_out <= (others => '0');
-        aud_r <= '0';
+        smp_out <= to_unsigned(BIAS_START, PWM_BITS);   -- 1,023: released
+        aud_r <= '1';
         ev_q <= (others => '0');
         pend <= (others => '0');
       else
@@ -248,10 +257,10 @@ begin
           lsb := lfsr(0);
           lfsr := shift_right(lfsr, 1);
           if lsb = '1' then
-            lfsr := lfsr xor to_unsigned(LFSR_TAPS, 16);
+            lfsr := lfsr xor to_unsigned(LFSR_TAPS, LFSR_BITS);
           end if;
-          if bias_v < BIAS then
-            ramp(bias_v, bpre, BIAS_STEP, true, BIAS);
+          if bias_v > BIAS then
+            ramp(bias_v, bpre, BIAS_STEP, false, BIAS);
           end if;
         else
           pend <= pend or rise;
@@ -343,7 +352,7 @@ begin
         else
           cnt <= cnt + 1;
         end if;
-        if cnt < to_integer(smp_out) then
+        if cnt < to_integer(smp_out) or smp_out = BIAS_START then
           aud_r <= '1';
         else
           aud_r <= '0';

@@ -12,7 +12,8 @@
 --
 -- Twin: tools/densha/sevenseg.py. Per slot (local count c, digit d):
 --   c = 0 of digit 0   snap <= the eight glyphs and dots of format(vw)
---   c = 1              seg, dp <= digit d's glyph    (every anode dark)
+--   c = BLANK / 2      seg, dp <= digit d's glyph    (the middle of the dark gap, so
+--                      at least BLANK/2 - 1 dark cycles on each side; ruling R62)
 --   c = BLANK - 1      an <= digit d on
 --   c = SLOT - 1       an <= all dark
 -- so segments only change while the display is dark and each digit is lit
@@ -57,6 +58,8 @@ architecture rtl of seven_seg_mux is
   constant G_O     : glyph_t := to_unsigned(27, 5);
 
   constant GLYPHS_BLANK : glyphs_t := (others => G_BLANK);
+  -- the segment change, half way through the dark gap (a shift, not a divide)
+  constant SEG_AT : natural := to_integer(shift_right(to_unsigned(BLANK_CYCLES, 17), 1));
 
   signal slot_cnt : integer range 0 to SLOT_CYCLES - 1 := 0;
   signal dig      : unsigned(2 downto 0) := (others => '0');
@@ -183,7 +186,7 @@ architecture rtl of seven_seg_mux is
   function format_dots(v : view_t) return std_logic_vector is
     variable d : std_logic_vector(7 downto 0) := (others => '0');
   begin
-    if v.mode = M_CALIB then
+    if v.mode = M_CALIB and v.banner /= BN_CONTROLLER_READY then
       d(1 downto 0) := v.sw(1 downto 0);     -- the two corner switches, as two dots
     end if;
     return d;
@@ -211,7 +214,7 @@ begin
           snap <= format_glyphs(vw);
           snap_dp <= format_dots(vw);
         end if;
-        if slot_cnt = 1 then
+        if slot_cnt = SEG_AT then
           seg_r <= decode(snap(d));
           dp_r <= not snap_dp(d);
         end if;

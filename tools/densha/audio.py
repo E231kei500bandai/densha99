@@ -9,15 +9,19 @@ Numbers and tables come from audio_tables.py (offline) and nothing else.
 One sample period is TICK_CYCLES clock cycles, counted by c = 0..TICK-1:
   c = 0        CONTROL   levels read and pending events taken; jingle start or stop;
                          horn and hiss envelopes; sequencer clears; one-shot restart;
-                         LFSR step; bias ramp
+                         LFSR step; bias ramp (down from 1,023 after reset)
   c = 1..OSF   OSCILLATE the four oversampled squares (overspeed, power cut, one-shot,
                          jingle melody) step their 23-bit phase and add +amp or -amp;
                          at c = 1 also the two horn phases and the bass phase (20 bits)
-  c = OSF + 1  MIX       the voices, the horn muting the warnings, a two-tap average,
+  c = OSF + 1  MIX       the voices, the horn muting the warning voices (warble, pip and
+                         the blip/chirp one-shot), a two-tap average,
                          bias -> the next sample; ADVANCE sequencers, one-shot,
                          jingle steps and the melody envelope
   c = TICK - 1           the sample goes to the PWM, which plays it in the next period:
-                         aud_bit = '1' for the first `sample` cycles of that period.
+                         aud_bit = '1' for the first `sample` cycles of that period, and
+                         for the whole period when the sample is 1,023 (the reset value).
+In reset the sample is 1,023 and the pin is released; the bias then ramps down to 512
+and the voices stay muted until it arrives (ruling R62).
 Levels (horn, emg_hiss, overspeed, power_cut, jingle) are the values at c = 0. An event
 (gap_blip, ok_chirp, jingle_go) counts at the first c = 0 at or after its rising edge;
 after reset the value at the first cycle is compared with '0'.
@@ -42,6 +46,15 @@ SMP_BITS = T.PWM_BITS
 
 def _sq(ph, msb, amp):
     return amp if (ph >> msb) & 1 else -amp
+
+
+def lfsr_step(x):
+    """23-bit Galois LFSR, x^23 + x^18 + 1, shifting right (audio_tables)."""
+    lsb = x & 1
+    x = x >> 1
+    if lsb:
+        x ^= T.LFSR_TAPS
+    return x
 
 
 def tri(ph):
@@ -74,8 +87,9 @@ class Audio(object):
         self.bph = self.binc = self.bon = 0
         self.ph = [0, 0, 0, 0]          # overspeed, power cut, one-shot, melody (23 bits)
         self.tot_q = 0
-        self.bias = self.bpre = 0
-        self.nxt = 0
+        self.bias = T.BIAS_START
+        self.bpre = 0
+        self.nxt = T.BIAS_START
 
     # ---------------------------------------------------------------- helpers
     def _start_note(self):
@@ -128,12 +142,9 @@ class Audio(object):
             self.xact, self.xkind, self.xcnt, self.xinc = 1, 1, 0, T.CHIRP_INC0
         elif blip_ev:
             self.xact, self.xkind, self.xcnt, self.xinc = 1, 0, 0, T.BLIP_INC
-        lsb = self.lfsr & 1
-        self.lfsr = self.lfsr >> 1
-        if lsb:
-            self.lfsr ^= T.LFSR_TAPS
-        if self.bias < T.BIAS:
-            self.bias, self.bpre = self._ramp(self.bias, self.bpre, T.BIAS_STEP, True, T.BIAS)
+        self.lfsr = lfsr_step(self.lfsr)
+        if self.bias > T.BIAS:
+            self.bias, self.bpre = self._ramp(self.bias, self.bpre, T.BIAS_STEP, False, T.BIAS)
 
         # OSCILLATE (c = 1: the per-sample voices)
         for k in (0, 1):
@@ -212,7 +223,7 @@ class Audio(object):
     def _check(self):
         for v, b, n in ((self.henv, 7, "henv"), (self.hpre, 4, "hpre"),
                         (self.nenv, 6, "nenv"), (self.npre, 8, "npre"),
-                        (self.lfsr, 16, "lfsr"), (self.oseq, T.SEQ_BITS, "oseq"),
+                        (self.lfsr, T.LFSR_BITS, "lfsr"), (self.oseq, T.SEQ_BITS, "oseq"),
                         (self.pseq, T.SEQ_BITS, "pseq"), (self.xcnt, T.X1_CNT_BITS, "xcnt"),
                         (self.xinc, T.INC_BITS, "xinc"), (self.jstep, 5, "jstep"),
                         (self.tleft, 5, "tleft"), (self.tpre, 10, "tpre"),
@@ -277,9 +288,11 @@ def run(stim, n, tick=T.TICK_CYCLES, resets=()):
 
 
 def bits(samples, tick=T.TICK_CYCLES):
-    """High cycles of aud_bit in each period of one segment: none in period 0, then
-    sample p in period p + 1 (capped at the period)."""
-    return [0] + [x if x < tick else tick for x in samples[:-1]]
+    """High cycles of aud_bit in each period of one segment: period 0 plays the reset
+    value 1,023, then sample p plays in period p + 1; 1,023 means the whole period,
+    anything else is capped at the period."""
+    full = T.BIAS_START
+    return [tick] + [tick if (x == full or x >= tick) else x for x in samples[:-1]]
 
 
 def render(levels_per_sample, events=None):

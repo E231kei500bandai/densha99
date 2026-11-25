@@ -81,11 +81,16 @@ def test_a_mix_everything_at_once_stays_inside_the_bound():
 
 
 # ------------------------------------------------------------------ behaviour
-def test_reset_ramps_the_bias_then_holds_silence():
-    x = A.render([S0] * 4000)
-    assert x[0] == 0 and x[T.BIAS * T.BIAS_STEP - 1] == T.BIAS
-    assert x[T.BIAS * T.BIAS_STEP - 2] == T.BIAS - 1
-    assert all(b >= a for a, b in zip(x, x[1:])) and set(x[2048:]) == {T.BIAS}
+def test_reset_releases_the_pin_and_ramps_down_then_holds_silence():
+    """R62: an open-drain pin with a pull-up sits at full scale until configured, so
+    reset holds the sample at 1,023 (pin released) and the bias ramps DOWN to 512."""
+    x = A.render([snd(horn=1, overspeed=1)] * 4000)   # voices muted during the ramp
+    steps = T.BIAS_START - T.BIAS
+    last = steps * T.BIAS_STEP - 1                     # the ramp's last step: 2,043
+    assert x[0] == T.BIAS_START == 1023 and x[last] == T.BIAS and x[last - 1] == T.BIAS + 1
+    assert all(0 <= a - b <= 1 for a, b in zip(x[:last + 1], x[1:last + 1]))
+    y = A.render([S0] * 4000)
+    assert set(y[last:]) == {T.BIAS}
 
 
 def test_horn_envelope_attack_and_release():
@@ -220,14 +225,39 @@ def test_hiss_burst_sustain_release():
     assert a.nenv == 0
 
 
-def test_lfsr_is_maximal():
-    a = A.Audio()
-    seen = a.lfsr
-    for k in range(1, 70000):
-        a.sample(S0, 0, 0, 0)
-        if a.lfsr == seen:
+def test_lfsr_is_23_bit_galois_and_maximal():
+    """x^23 + x^18 + 1, Galois right shift, mask 0x420000: period 2^23 - 1 (R62)."""
+    assert T.LFSR_BITS == 23 and T.LFSR_TAPS == 0x420000 and 0 < T.LFSR_SEED < 1 << 23
+    x = T.LFSR_SEED
+    n = 0
+    while True:
+        x = A.lfsr_step(x)
+        n += 1
+        if x == T.LFSR_SEED or n > (1 << 23):
             break
-    assert k == 65535
+    assert n == (1 << 23) - 1
+
+
+def _hiss_bits(n):
+    a = A.Audio()
+    out = []
+    for _ in range(n):
+        a.sample(S0, 0, 0, 0)
+        out.append(a.lfsr & 1)
+    return out
+
+
+def test_hiss_noise_does_not_repeat_soon_and_is_balanced():
+    b = _hiss_bits(200_000)
+    first = tuple(b[:64])
+    repeats = sum(1 for k in range(1, 200_000 - 64) if tuple(b[k:k + 64]) == first)
+    assert repeats == 0
+    ones = sum(b[:100_000])
+    assert abs(ones - 50_000) <= 1_000, ones
+
+
+def test_blip_length_is_half_up():
+    assert T.BLIP_LEN == 1563          # 40 ms * 39,062.5 Hz = 1,562.5, rounded half up
 
 
 # ------------------------------------------------------------------ cycle level
@@ -272,14 +302,16 @@ def test_a_rst_reset_mid_note_restarts_from_reset():
     assert len(segs) == 2
     # after the reset: the levels held, no event (jingle_go is low), from reset state
     fresh = A.run([(0, snd(horn=1, jingle=2))], n - r - 1, TICK)[0]
-    assert diff(segs[1], fresh) == (0, None) and segs[1][0] == 0
+    assert diff(segs[1], fresh) == (0, None) and segs[1][0] == T.BIAS_START
     assert len(segs[0]) == 4000 and not same(segs[0], segs[1][:4000])
 
 
 def test_pwm_bits_follow_the_previous_sample():
     x = A.run([(0, snd(horn=1))], 1024 * 3000, 1024)[0]
     b = A.bits(x)
-    assert b[0] == 0 and diff(b[1:], x[:-1]) == (0, None)
+    # period 0 plays the reset value 1,023, which means the pin is released all period
+    assert b[0] == 1024 and diff(b[1:], [1024 if v == 1023 else v for v in x[:-1]]) == (0, None)
+    assert x[0] == 1023 and 1024 in b[1:4]
 
 
 def test_run_matches_render_at_sample_level():

@@ -70,7 +70,9 @@ PC_ON = 2048                    # on 2,048 of every 8,192 samples (52.4 of 209.7
 
 BLIP_HZ = 800.0                 # gap blip
 BLIP_INC = inc_of(BLIP_HZ)
-BLIP_LEN = int(round(0.040 * FS))   # 1,563 samples = 40.0 ms
+# 40 ms = 1,562.5 samples, rounded half up in integers (round() would give 1,562 by
+# half-to-even): 1,563 samples = 40.01 ms on every Python
+BLIP_LEN = (2 * 40 * CLK_HZ // (1000 * TICK_CYCLES) + 1) // 2
 CHIRP_HZ0 = 1200.0              # calibration chirp: a rising sweep
 CHIRP_INC0 = inc_of(CHIRP_HZ0)
 CHIRP_DINC = 16                 # increment added per sample
@@ -82,8 +84,12 @@ HISS_AMP = 40                   # burst level on the rise
 HISS_SUS = 20                   # sustain level
 HISS_DEC = 256                  # samples per step from burst to sustain (131 ms)
 HISS_REL = 32                   # samples per step on release
-LFSR_TAPS = 0xB400              # Galois, x^16 + x^14 + x^13 + x^11 + 1, period 65,535
-LFSR_SEED = 0xACE1
+# hiss noise (ruling R62): x^23 + x^18 + 1, Galois form shifting right: take bit 0,
+# shift right one, and if the bit was 1 XOR the mask 0x420000 (bits 22 and 17).
+# Period 2**23 - 1 = 8,388,607 samples, about 215 s. The hiss is bit 0.
+LFSR_BITS = 23
+LFSR_TAPS = 0x420000
+LFSR_SEED = 0x00ACE1
 
 MEL_AMP = 80                    # jingle melody square, each note starts here
 MEL_SUS = 40                    # and decays to here
@@ -92,7 +98,11 @@ BASS_SHIFT = 4                  # triangle magnitude 0..1023 >> 4
 BASS_AMP = 1023 >> BASS_SHIFT   # 63
 
 BIAS = 1 << (PWM_BITS - 1)      # 512: silence
-BIAS_STEP = 4                   # samples per bias step after reset (52 ms ramp)
+# After reset the bias ramps DOWN from BIAS_START to BIAS (ruling R62): AUD_PWM is
+# open-drain with a pull-up, so before configuration and in reset the filter input
+# sits at full scale; 1,023 means the pin released for the whole period.
+BIAS_START = (1 << PWM_BITS) - 1
+BIAS_STEP = 4                   # samples per bias step: 511 steps, 2,044 samples, 52.3 ms
 
 AMP_SUM = 2 * HORN_AMP + OS_AMP + PC_AMP + X1_AMP + HISS_AMP + MEL_AMP + BASS_AMP
 assert AMP_SUM == 503 and AMP_SUM < BIAS
