@@ -29,6 +29,9 @@ DIFF_BITS = 28                  # signed (vel + trac) - dec
 PROD_BITS = 40                  # vel * KMH_FROM_UV_K
 KMH_BITS = 8
 BCD_DIGITS = 3
+# cycles from step to done in train_physics.vhd: 5 states, then bin2bcd (KMH_BITS + 1),
+# then the result register; the budget is 256 (architecture §2)
+STEP_CYCLES = 5 + KMH_BITS + 1 + 1
 
 CUT_UV = tuple(c * C.UV_PER_KMH for c in C.POWER_CUTOUT_KMH)
 # highest reachable speed: one notch step taken from just under its cut-out
