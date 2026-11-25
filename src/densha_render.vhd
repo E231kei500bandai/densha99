@@ -30,6 +30,14 @@
 --   S1  |col - CX|, side, hill ROM, line-buffer read (50:1), chevron stripe bit
 --   S2  column comparators and layer masks, glyph ROM rows, HUD palette
 --   S3  layer colour muxes, composition, flash, active gate -> rgb
+-- The 3D build (Stage 1b M5, rulings R37, R59 J4; edited with generative AI, Claude
+-- Opus, Stage 1b coder session): gpu_video instantiates this renderer with G_3D true.
+-- Then the banner line and the flat stop sight are not drawn, the text line G_SKIP_LINE
+-- (the 4x numeral line) is never matched, the scene band shows ext_scene (the 3D
+-- view with its sky and sight), and ext_face (the HUD face) goes over the text where
+-- the shutter is open and the band is not the calibration terminal; flash after it.
+-- The defaults (G_3D false, ext_* unused) leave the flat picture unchanged bit for bit.
+-- vw_cur is the view the current frame was set up from.
 -- Inference intent (for the Stage 5 utilisation check): every ROM is an array
 -- constant read through a register; ZLUT, HILL, FONT, FONT_OUT, the text program
 -- and the line table are small and should map to LUTs (distributed ROM). The two
@@ -43,6 +51,10 @@ use work.densha_pkg.all;
 use work.densha_const_pkg.all;
 
 entity densha_render is
+  generic (
+    G_3D        : boolean := false;
+    G_SKIP_LINE : integer := -1
+  );
   port (
     clk       : in  std_logic;
     rst       : in  std_logic;
@@ -56,7 +68,11 @@ entity densha_render is
     vw        : in  view_t;
     rgb       : out unsigned(11 downto 0);
     hsync     : out std_logic;
-    vsync     : out std_logic
+    vsync     : out std_logic;
+    ext_scene   : in  unsigned(11 downto 0) := (others => '0');
+    ext_face    : in  unsigned(11 downto 0) := (others => '0');
+    ext_face_on : in  std_logic := '0';
+    vw_cur      : out view_t
   );
 end entity;
 
@@ -794,8 +810,12 @@ begin
               f_shutter <= bool_sl(view_cur.mode /= M_CALIB);
               f_aim_on  <= f_pf and f_pf_stp;
               f_aim     <= f_z_s + STOP_SIGHT_Z;
-              f_sight   <= bool_sl(view_cur.mode = M_APPROACH or view_cur.mode = M_SCORE);
-              f_banner  <= BANNER_LINE(banner_t'pos(view_cur.banner));
+              f_sight   <= bool_sl((view_cur.mode = M_APPROACH or view_cur.mode = M_SCORE) and not G_3D);
+              if G_3D then
+                f_banner <= -1;                        -- the HUD face draws the banner
+              else
+                f_banner <= BANNER_LINE(banner_t'pos(view_cur.banner));
+              end if;
               f_blink   <= view_cur.frame_ctr(2);
               f_thr_ok  <= bool_sl(view_cur.sw(15 downto 10) = "000000");
               f_brk_ok  <= bool_sl(view_cur.sw(9 downto 0) = "1111111111");
@@ -1101,7 +1121,7 @@ begin
           end if;
           found := -1;
           for i in TLINE_Y0'range loop
-            if ((i >= first and i <= last) or i = f_banner)
+            if ((i >= first and i <= last) or i = f_banner) and i /= G_SKIP_LINE
                and y >= TLINE_Y0(i) and y < TLINE_Y0(i) + 8 * 2 ** TLINE_SCALE(i) then
               found := i;
             end if;
@@ -1433,6 +1453,8 @@ begin
     if rising_edge(clk) then
       if chrome_on = '1' then
         c := chrome_col;
+      elsif G_3D and hl_cur.band = BAND_SCENE then
+        c := ext_scene;
       elsif scene_on = '1' then
         c := scene_col;
       else
@@ -1440,6 +1462,9 @@ begin
       end if;
       if hud_on = '1' then
         c := hud_col;
+      end if;
+      if G_3D and ext_face_on = '1' and hl_cur.shut = SHUT_OPEN and hl_cur.band /= BAND_CALIB then
+        c := ext_face;
       end if;
       if f_flash = '1' then
         c := c or c12(FLASH_MASK);
@@ -1463,6 +1488,7 @@ begin
   end process;
 
   rgb   <= p_rgb(L);
+  vw_cur <= view_cur;
   hsync <= hs_d(L);
   vsync <= vs_d(L);
 

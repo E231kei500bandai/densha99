@@ -189,10 +189,10 @@ DSP_MAX = 64
 # DSP multipliers by unit (a DSP48E1 is 25 x 18 signed; a wider product takes more); the sum
 # is asserted <= DSP_MAX. M5: corrected per product width (review item 8).
 DSP_UNITS = (
-    ("scene build: pose x, z, heading, lateral offset, chord heading: 25 x 14 / 18 x 16, "
-     "one time-shared DSP", 1),
-    ("yaw: R(-heading) of an instance's s25 offset, its box corners, then the vertex yaw "
-     "s18 x s16 (scene build and vertices never overlap): 4 products a cycle", 4),
+    ("scene build: pose x, z, heading, lateral offset, chord heading, R(-heading) of an "
+     "instance's s25 offset and its box corners: four 25 x 18 multipliers of its own "
+     "(Stage 1b: gpu_scene does not share the vertex unit's)", 4),
+    ("yaw: the vertex yaw s18 x s16, 4 products a cycle", 4),
     ("projection: x * rz and y * rz, s18 x u20, one DSP each", 2),
     ("near clip lerps: delta s21 x t u17, time-shared", 2),
     ("setup M1..M3: three 2-DSP 25 x 36 multipliers (area, edge numerators, u*iw, attribute "
@@ -234,7 +234,7 @@ DSP_UNITS = (
 #   in LUTs: fog 128 x 4, model records 55 x 144, lineside index 75 x 10,
 #     sections 256 x 3
 #   total 60 halves = 30 RAMB36 of 32
-# DSP multipliers: DSP_UNITS above, 28 of 64. Bilinear weights: 9 lerps of 7 x 3 bits,
+# DSP multipliers: DSP_UNITS above, 31 of 64 (Stage 1b: the scene build has its own 4). Bilinear weights: 9 lerps of 7 x 3 bits,
 #   shade 3 and fog 3 products, all LUT multipliers (no DSP).
 # Dividers: the reciprocal-depth divider (unrolled, one per cycle) and setup's seven
 #   restoring dividers (SETUP_SCHEDULE above; one of them also takes the near clip's t).

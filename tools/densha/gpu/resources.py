@@ -47,6 +47,29 @@ VCACHE_LUTS = 4 * VCACHE_BITS * (VCACHE_ENTRIES >> 6)
 DISTRIBUTED = ("vertex cache (RAM)",)
 
 
+# DSP48E1 by VHDL file (Stage 1b, ruling R68 condition a): what each file instantiates
+# (gpu_mul instances, by product width), summing to consts.DSP_UNITS; checked against
+# src/gpu_*.vhd by tests/test_gpu1b_gen.py. densha_render's two (frame setup and line
+# setup) are counted apart: RENDER_DSP.
+DSP_BY_FILE = (
+    ("gpu_g_scene.vhd", 4),
+    ("gpu_f_vertex.vhd", 6),                # yaw 4, projection 2
+    ("gpu_f_clip.vhd", 2),
+    ("gpu_f_setup.vhd", 14),                # M1..M3 2 each, G1, G2 4 each
+    ("gpu_f_pixel.vhd", 4),
+    ("gpu_k_sky.vhd", 1),
+)
+RENDER_DSP = 2
+
+
+def dsp_of(aw, bw):
+    """DSP48E1 a signed aw x bw product takes: a 25 x 18 slice, doubled per operand
+    that outgrows it (the better orientation)."""
+    def n(a, b):
+        return (1 if a <= 25 else 2) * (1 if b <= 18 else 2)
+    return min(n(aw, bw), n(bw, aw))
+
+
 def _stack(depth, width, shapes):
     """Cheapest stack (halves) of shapes at least `width` wide covering
     `depth` words: an unbounded knapsack over depth in 512-word steps."""

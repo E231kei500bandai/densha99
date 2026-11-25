@@ -374,7 +374,106 @@ def table_entries():
     out.append(Const("G_PILL_CAP", "array", list(A.PILL_CAP)))
     for n in ("PANORAMA", "HILL_STEP_LOG2", "HILL_N", "NUM_W", "NUM_H", "BF", "PILL_H"):
         out.append(Const("G_" + n, "int", getattr(A, n)))
+    out += sky_entries() + face_entries() + sight_entries()
     return out
+
+
+def sky_entries():
+    """gpu/sky.py's constants (M5): the gradient's per-channel products are
+    folded into one constant each, (bot - top) * GRAD_K."""
+    from densha.gpu import sky as SK
+    out = [Const("G_SKY_HORIZON_ROW", "int", SK.HORIZON_ROW),
+           Const("G_SKY_GRAD_SHIFT", "int", SK.GRAD_SHIFT),
+           Const("G_SKY_TOP6", "array", list(SK.TOP6)),
+           Const("G_SKY_GRAD_KC", "array", [(SK.BOT6[c] - SK.TOP6[c]) * SK.GRAD_K for c in range(3)],
+                 "(BOT6 - TOP6) * GRAD_K per channel"),
+           Const("G_SKY_TINT", "matrix", [list(SK.cloud_tint(SK.CLOUD_MID + 4 * k)) for k in range(16)],
+                 "cloud tint by k = clamp((y - CLOUD_MID) >> 2, 0, 15)"),
+           Const("G_SKY_CLOUD_MID", "int", SK.CLOUD_MID),
+           Const("G_SKY_RAMP_FAR", "matrix", [list(r) for r in SK.RAMP_FAR]),
+           Const("G_SKY_RAMP_NEAR", "matrix", [list(r) for r in SK.RAMP_NEAR])]
+    for x0, y0, ax, ay in A.CLOUDS:
+        if 2 * ax < 8 or 2 * ay < 8:
+            raise GenError("a cloud lobe narrower than the shift the sky unit assumes")
+    out.append(Const("G_SKY_QX_SH", "array", [2 * c[2] - 8 for c in A.CLOUDS], "(dx^2 << 8) >> 2ax"))
+    out.append(Const("G_SKY_QY_SH", "array", [2 * c[3] - 8 for c in A.CLOUDS], "(dy^2 << 8) >> 2ay"))
+    return out
+
+
+def face_entries():
+    """gpu/hud.py's constants (M5): numerals, labels, banner pills."""
+    from densha.gpu import hud as H
+    from densha import tables as FT
+    out = []
+    for n in ("NUM_Y0", "NUM_PITCH", "NUM_SHADOW", "DIST_X0", "SPEED_X0", "LABEL_Y0",
+              "DIST_LABEL_X0", "SPEED_LABEL_X0", "COL_OUTLINE", "COL_SHADOW", "COL_HIGHLIGHT",
+              "COL_LABEL", "PILL_Y0", "PILL_X0", "PILL_PAD", "PILL_GLOSS_ROWS", "BANNER_CELL"):
+        out.append(Const("G_HUD_" + n, "int", int(getattr(H, n))))
+    out.append(Const("G_HUD_FACE", "array", list(H.FACE)))
+    out.append(Const("G_HUD_FACE_OVER", "array", list(H.FACE_OVER)))
+    cap2 = [max(A.PILL_CAP[max(r - 2, 0)], A.PILL_CAP[min(r + 2, A.PILL_H - 1)], A.PILL_CAP[r])
+            for r in range(A.PILL_H)]
+    out.append(Const("G_HUD_PILL_CAP2", "array", cap2, "the rim's inset per pill row"))
+    # labels: the flat font's rows of the glyphs drawn ("M", "KM/H"), 5 glyphs
+    lab = "M" + "KM/H"
+    out.append(Const("G_HUD_LABEL_ROWS", "matrix",
+                     [[int(FT.FONT[FT.CODES[ch]][r]) for r in range(8)] for ch in lab],
+                     "glyph rows of M, K, M, /, H (flat font)"))
+    # banners: per banner_t, (n cells, blink, fill, gloss, rim) and the codes
+    nmax = max(len(b.text) for b in FC.BANNERS if b is not None)
+    rows, codes = [], []
+    for b in FC.BANNERS:
+        if b is None:
+            rows.append([0, 0, 0, 0, 0])
+            codes.append([0] * nmax)
+            continue
+        fill, gloss, rim = H.PILL[b.attr]
+        rows.append([len(b.text), int(b.blink), fill, gloss, rim])
+        cs = [FT.CODES[ch] for ch in b.text]
+        codes.append(cs + [0] * (nmax - len(cs)))
+    out.append(Const("G_HUD_BANNER", "matrix", rows, "per banner_t: cells, blink, fill, gloss, rim"))
+    out.append(Const("G_HUD_BANNER_CODES", "matrix", codes, "banner font codes per cell"))
+    out.append(Const("G_HUD_BANNER_CELLS", "int", nmax))
+    return out
+
+
+def sight_runs(eye_h=G.EYE_H_DEFAULT):
+    """gpu/scanout.sight_masks as runs: (first row, [[lo, hi, gold] ...] per row);
+    every row padded to the same count with empty runs (lo = hi = 0)."""
+    from densha.gpu import scanout as SO
+    masks = SO.sight_masks(eye_h)
+    ys = sorted(masks)
+    if ys != list(range(ys[0], ys[-1] + 1)):
+        raise GenError("sight rows not contiguous")
+    per = []
+    for y in ys:
+        g, e = masks[y]
+        runs = []
+        for mask, gold in ((g, 1), (e, 0)):
+            x = 0
+            m = [bool(v) for v in mask]
+            while x < len(m):
+                if m[x]:
+                    x1 = x
+                    while x1 < len(m) and m[x1]:
+                        x1 += 1
+                    runs.append([x, x1, gold])
+                    x = x1
+                else:
+                    x += 1
+        per.append(runs)
+    n = max(len(r) for r in per)
+    return ys[0], [r + [[0, 0, 0]] * (n - len(r)) for r in per], n
+
+
+def sight_entries():
+    from densha.gpu import scanout as SO
+    y0, per, n = sight_runs()
+    return [Const("G_SIGHT_ROW0", "int", y0), Const("G_SIGHT_NROWS", "int", len(per)),
+            Const("G_SIGHT_NRUNS", "int", n),
+            Const("G_SIGHT_RUNS", "matrix", [sum(r, []) for r in per],
+                  "per row: (lo, hi, gold) x NRUNS, columns lo .. hi - 1; eye_h default"),
+            Const("G_SIGHT_GOLD", "int", SO.SIGHT_GOLD), Const("G_SIGHT_EDGE", "int", SO.SIGHT_EDGE)]
 
 
 def all_consts():
@@ -697,7 +796,8 @@ def _mem_entity(name, depth, width, ports, kind, mp):
 INPUTS = ("tools/gen_vhdl_gpu.py", "tools/densha/consts.py", "tools/densha/gpu/consts.py",
           "tools/densha/gpu/tables.py", "tools/densha/gpu/textures.py", "tools/densha/gpu/meshes.py",
           "tools/densha/gpu/route3d.py", "tools/densha/gpu/hudart.py", "tools/densha/gpu/resources.py",
-          "tools/densha/gpu/scene.py", "tools/densha/gpu/engine.py")
+          "tools/densha/gpu/scene.py", "tools/densha/gpu/engine.py", "tools/densha/gpu/sky.py",
+          "tools/densha/gpu/hud.py", "tools/densha/gpu/scanout.py", "tools/densha/tables.py")
 
 
 def emit_expect(mems, h):
@@ -709,6 +809,9 @@ def emit_expect(mems, h):
          "set GPU_MEM_EXPECT [dict create]"]
     for m in mems:
         o.append("dict set GPU_MEM_EXPECT gpu_mem_{} {}".format(m[0], halves(m[6])))
+    o.append("# DSP48E1 of the synthesis top gpu_video: consts.DSP_UNITS (by file,")
+    o.append("# resources.DSP_BY_FILE) plus densha_render's resources.RENDER_DSP")
+    o.append("set GPU_DSP_EXPECT {}".format(sum(n for _, n in G.DSP_UNITS) + RES.RENDER_DSP))
     return "\n".join(o) + "\n"
 
 

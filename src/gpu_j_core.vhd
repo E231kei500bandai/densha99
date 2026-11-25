@@ -47,6 +47,7 @@ architecture rtl of gpu_core is
   signal e_heading : yaw_t;
   signal hd_back, hd_front : yaw_t := (others => '0');
   signal e_counts, last_counts : ecnts_t := (others => 0);
+  signal jd_d : std_logic := '0';
 begin
   u_seq : entity work.gpu_frameseq
     port map (clk => clk, rst => rst, tick => tick, job_done => job_done,
@@ -73,7 +74,10 @@ begin
     if rising_edge(clk) then
       if job_done = '1' then
         hd_back <= e_heading;
-        last_counts <= e_counts;
+      end if;
+      jd_d <= job_done;
+      if jd_d = '1' then
+        last_counts <= e_counts;                 -- the job's last cycle counted by now
       end if;
       if rst = '1' then
         hd_front <= (others => '0');

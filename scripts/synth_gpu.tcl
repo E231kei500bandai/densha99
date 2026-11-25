@@ -8,7 +8,7 @@
 #     vivado -mode batch -source scripts/synth_gpu.tcl
 #
 #   Optional: -tclargs mems    only the memory checks (a few minutes)
-#             -tclargs top     only the top, gpu_core (when src/ has it)
+#             -tclargs top     only the top, gpu_video (when src/ has it)
 #   No board, no constraints file and no project are needed. Part
 #   xc7a100tcsg324-1, one 25 ns clock (40 MHz) on the port clk.
 #
@@ -18,11 +18,13 @@
 #      table in scripts/synth_gpu_expect.tcl (generated from the twin's
 #      resource table); it must have no distributed RAM, no latch and few
 #      flip-flops (a memory built in registers shows as thousands of them).
-#   2. If src/ holds the drawing top (gpu_core: engine, frame sequencing and
-#      both buffers, from milestone M4), it is synthesised with its memories:
-#      DSP48E1 count (limit 64), latches (0), BRAM total, distributed RAM (the
-#      vertex cache and flags, the about 3,000 LUTs), and the worst setup slack
-#      at 25 ns; the test-only generics are checked to ship at their defaults.
+#   2. If src/ holds the top (gpu_video: densha_render in its 3D build, the
+#      engine, frame sequencing, both buffers, scan-out with the sky, the HUD
+#      face; from milestone M5), it is synthesised with its memories: DSP48E1
+#      count (limit 64, and equal to the twin's table), latches (0), BRAM
+#      total, distributed RAM (the vertex cache and flags, about 3,000 LUTs),
+#      and the worst setup slack at 25 ns; the test-only generics are checked
+#      to ship at their defaults.
 #
 # WHAT TO SEND BACK
 #   The console block between "==== SYNTH_GPU SUMMARY" and "==== END" (every
@@ -40,8 +42,11 @@ if {[info exists ::env(SYNTH_GPU_OUT)]} { set out $::env(SYNTH_GPU_OUT) }
 file mkdir $out
 source [file join $root scripts synth_gpu_expect.tcl]
 
-# the engine's sources in their layer order (the names sort into it)
-set srcs [lsort [glob -nocomplain [file join $root src gpu_*.vhd]]]
+# the engine's sources in their layer order (the names sort into it), after the flat
+# renderer's package, constants and renderer, which gpu_video holds
+set srcs [concat [list [file join $root src densha_const_pkg.vhd] [file join $root src densha_pkg.vhd] \
+                       [file join $root src densha_render.vhd]] \
+                 [lsort [glob -nocomplain [file join $root src gpu_*.vhd]]]]
 if {[llength $srcs] == 0} { error "no src/gpu_*.vhd: run from the project folder" }
 
 set summary {}
@@ -100,6 +105,8 @@ proc check_shipped_generics {} {
         gpu_j_core.vhd   {G_LIMIT : natural := G_MAX_SETUP_TRIS}
         gpu_j_core.vhd   {G_STALL : natural := 0 }
         gpu_g_scene.vhd  {G_LIMIT : natural := G_MAX_SETUP_TRIS}
+        gpu_m_video.vhd  {G_LIMIT : natural := G_MAX_SETUP_TRIS}
+        gpu_m_video.vhd  {G_STALL : natural := 0 }
     } {
         set fh [open [file join $root src $file] r]
         set text [read $fh]
@@ -114,7 +121,8 @@ proc check_shipped_generics {} {
 
 proc check_top {} {
     global part out
-    set top gpu_core
+    global GPU_DSP_EXPECT
+    set top gpu_video
     load_sources
     synth_design -top $top -part $part -mode out_of_context
     constrain
@@ -129,6 +137,8 @@ proc check_top {} {
     # UNSURE: get_timing_paths returns the worst path; its SLACK property is ns
     set wns [get_property SLACK [get_timing_paths -max_paths 1 -setup]]
     note [expr {$dsp <= 64 ? "PASS" : "CHECK"}] "$top DSP48E1 $dsp (limit 64)"
+    note [expr {$dsp == $GPU_DSP_EXPECT ? "PASS" : "CHECK"}] \
+        "$top DSP48E1 $dsp against the twin's table $GPU_DSP_EXPECT (resources.DSP_BY_FILE)"
     note [expr {$latches == 0 ? "PASS" : "CHECK"}] "$top latches $latches"
     note [expr {2 * $r36 + $r18 <= 2 * 120 ? "PASS" : "CHECK"}] \
         "$top RAMB36 $r36 RAMB18 $r18 (buffers 90 + ROMs 30 = 120 RAMB36)"
@@ -146,14 +156,14 @@ if {$mode eq "all" || $mode eq "mems"} {
     }
 }
 if {$mode eq "all" || $mode eq "top"} {
-    if {[llength [glob -nocomplain [file join $root src gpu_*core*.vhd]]] > 0} {
+    if {[llength [glob -nocomplain [file join $root src gpu_*video*.vhd]]] > 0} {
         check_shipped_generics
         if {[catch {check_top} err]} {
-            note CHECK "gpu_core failed: $err"
+            note CHECK "gpu_video failed: $err"
             catch {close_design}
         }
     } else {
-        note PASS "gpu_core not in src/ yet (milestone M4): top not synthesised"
+        note PASS "gpu_video not in src/ yet (milestone M4): top not synthesised"
     }
 }
 

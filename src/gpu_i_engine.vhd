@@ -6,7 +6,8 @@
 -- Equals engine.FramePair.draw: b.clear(), scene.build(pos), draw_instances, the
 -- heading latched with the picture; and engine.cycles: the job takes exactly the sum
 -- of engine.phases (counted per phase in counts, E_TOTAL the job's cycles). Boundary:
--- the back buffer's writes (through gpu_fb's ports), heading at job_done, counts.
+-- the back buffer's writes (through gpu_fb's ports), heading (from the scene's end, so valid in job_done's
+-- cycle), counts.
 --
 -- job_start is the job's first cycle (it is gpu_fb's clear_start). pos is latched
 -- SCENE_PREP + 4 cycles before the clear's end, while gpu_scene's prep computes the
@@ -121,6 +122,7 @@ begin
           if ph_drop = '1' then cnt(E_DROP) <= cnt(E_DROP) + 1; end if;
           if sc_done = '1' then
             st <= S_DRAW; go <= '1';
+            hd <= sc_heading;                  -- valid from the draw's start through job_done
           end if;
         when S_DRAW =>
           if inst_done = '1' or (go = '1' and head_v = '0') then
@@ -128,7 +130,6 @@ begin
               go <= '1';
             else
               assert fin = '1' report "gpu_engine: the next entry is late" severity failure;
-              hd <= sc_heading;
               if G_STALL > 0 then st <= S_STALL; stall <= G_STALL; else st <= S_IDLE; end if;
             end if;
           end if;

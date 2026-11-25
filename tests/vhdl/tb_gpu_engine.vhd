@@ -64,6 +64,7 @@ begin
     variable ol : line;
     variable el : natural := 0;
     variable bad : boolean := false;
+    variable hd_at_done : natural := 0;
     procedure f(name : string; v : natural) is
     begin
       write(ol, " " & name & "=" & integer'image(v));
@@ -78,6 +79,7 @@ begin
       wait until rising_edge(clk);
       job_start <= '0';
       el := el + 1;
+      hd_at_done := to_integer(heading);      -- the heading in job_done's cycle (gpu_core samples it there)
       exit when job_done = '1';
       if el > 2000000 then bad := true; exit; end if;
     end loop;
@@ -105,7 +107,7 @@ begin
     end loop;
     write(ol, string'("TB_GPU_ENGINE "));
     if bad then write(ol, string'("FAIL")); else write(ol, string'("PASS")); end if;
-    f("heading", to_integer(heading));
+    f("heading", hd_at_done);
     f("clear", counts(E_CLEAR)); f("scene", counts(E_SCENE)); f("drop", counts(E_DROP));
     f("instances", counts(E_DRAW + PH_INST)); f("vertices", counts(E_DRAW + PH_VERT));
     f("skip", counts(E_DRAW + PH_SKIP)); f("clip", counts(E_DRAW + PH_CLIP));

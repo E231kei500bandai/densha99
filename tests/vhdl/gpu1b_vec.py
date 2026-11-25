@@ -645,3 +645,233 @@ def replay_frameseq(name, cycles, frame):
     assert line is not None, out[-3000:]
     shown = [int(v) for v in line.split("shown=")[1].split()[0].split(",")]
     return line, shown
+
+
+# ------------------------------------------------------------------ M5: scan-out, sky, face
+def m5_sources(d, *units):
+    """densha_pkg, a fresh densha_const_pkg in build dir d, the engine's packages
+    and memories, then `units` (src names) in the order given."""
+    import vhdl_harness as VH
+    pkg = VH.write_const_pkg(d)
+    return src("densha_pkg.vhd") + [pkg] + src(*GPU_PKGS) + src(*units)
+
+
+def read_rows(path, n=800):
+    """A dump of lines 'r v0 v1 .. v799' (ints) -> {r: [800 ints]} (several lines for
+    one r are kept in order as a list of rows)."""
+    out = []
+    with open(path) as f:
+        for ln in f:
+            p = ln.split()
+            if not p:
+                continue
+            vals = [int(v) for v in p[1:]]
+            assert len(vals) == n, (path, len(vals))
+            out.append((int(p[0]), vals))
+    return out
+
+
+SKY_HEADINGS = (0, 1, 2047, 2048, 4095, 300, 3776, 4000, 4055)
+
+
+def sky_cases():
+    """(heading, row) pairs: every sky row at two headings, a spread at the rest,
+    and rows below the horizon (the fog colour)."""
+    from densha.gpu import sky as SK
+    from densha.gpu import consts as G
+    cases = []
+    for h in SKY_HEADINGS:
+        if h in (0, 4055):
+            rows = list(range(G.VIEW_TOP, SK.HORIZON_ROW + 2))
+        else:
+            rows = [80, 81, 100, 139, 140, 141, 147, 150, 155, 160, 163, 168, 171, 176,
+                    200, 238, 239, 240, 241, 499]
+        cases += [(h, y) for y in rows]
+    return cases
+
+
+def replay_sky(name, cases):
+    """tb_gpu_sky over (heading, row) cases: (result line, [(heading, y, got, want)])."""
+    from densha.gpu import sky as SK
+    d = nvc_util.build_dir(name)
+    vec = write_vectors(os.path.join(d, "cases.txt"), cases)
+    dump = os.path.join(d, "dump.txt")
+    out, secs, _ = simulate(m5_sources(d, "gpu_e_mul.vhd", "gpu_k_sky.vhd") + [tb("tb_gpu_sky.vhd")],
+                            "tb_gpu_sky", name, {"VEC": vec, "DUMP": dump})
+    line = result_line(out, "TB_GPU_SKY")
+    assert line is not None, out[-3000:]
+    got = read_rows(dump)
+    res = []
+    for (h, y), (gy, vals) in zip(cases, got):
+        assert gy == y
+        res.append((h, y, vals, [int(v) for v in SK.row(y, h)]))
+    return line, res, secs
+
+
+def face_views():
+    """Views for the HUD face: the four shots, then every banner (blink on and
+    off), overspeed, and distance/speed values with leading zeros."""
+    from densha.view import Banner
+    base = sim3d()["sim3d_cruising"]
+    vs = [sim3d()[k] for k in ("sim3d_cruising", "sim3d_station_stop", "sim3d_perfect_stop",
+                               "sim3d_curve")]
+    for i, b in enumerate(Banner):
+        vs.append(base.replace(banner=b, frame_ctr=4 * (i & 1)))
+    for dist, speed, over in ((0x0000, 0x000, 0), (0x0005, 0x007, 1), (0x1234, 0x105, 1),
+                              (0x0090, 0x080, 0), (0x9999, 0x999, 1)):
+        vs.append(base.replace(dist_bcd=dist, speed_bcd=speed, overspeed=over))
+    vs.append(base.replace(banner=Banner(10), frame_ctr=0))     # a blinking banner, off phase
+    vs.append(base.replace(banner=Banner(10), frame_ctr=4))
+    return vs
+
+
+FACE_ROWS = [88, 89, 95, 106, 107, 115, 127, 128, 135, 300, 524, 525, 526, 527, 540,
+             542, 543, 550, 557, 558, 559, 560]
+
+
+def face_twin(view, y):
+    """(on, colour) of the HUD face over row y: hud.overlay's layers over a
+    sentinel (4096: no colour), in overlay's order."""
+    import numpy as np
+    from densha.gpu import hud as H
+    from densha.gpu import scanout as SO
+    from densha.gpu import hudart as A
+    fr = SO.frame_setup3d(view)
+    out = np.full(800, 4096, dtype=np.int64)
+    if H.NUM_Y0 <= y < H.NUM_Y0 + H.NUM_ROWS + H.NUM_SHADOW:
+        out = H._num_layer(y, H.num_cells(fr), out)
+    if H.LABEL_Y0 <= y < H.LABEL_Y0 + 16:
+        out = H._label(y, "M", H.DIST_LABEL_X0, out)
+        out = H._label(y, "KM/H", H.SPEED_LABEL_X0, out)
+    if H.PILL_Y0 <= y < H.PILL_Y0 + A.PILL_H:
+        out = H._pill(y, fr, out)
+    on = [int(v != 4096) for v in out]
+    return on, [int(v) if v != 4096 else 0 for v in out]
+
+
+def replay_face(name, views, rows):
+    """tb_gpu_face: every view at every row; returns (line, [(k, y, got_on, got_c,
+    want_on, want_c)])."""
+    import vhdl_harness as VH
+    d = nvc_util.build_dir(name)
+    for k, v in enumerate(views):
+        VH.write_view(v, os.path.join(d, "view{}".format(k)))
+    rv = write_vectors(os.path.join(d, "rows.txt"), [[y] for y in rows])
+    dump = os.path.join(d, "dump.txt")
+    out, secs, _ = simulate(m5_sources(d, "gpu_k_face.vhd") + [tb("tb_util_pkg.vhd"), tb("tb_gpu_face.vhd")],
+                            "tb_gpu_face", name, {"VIEWS": os.path.join(d, "view"), "NVIEWS": len(views),
+                                                  "ROWS": rv, "DUMP": dump})
+    line = result_line(out, "TB_GPU_FACE")
+    assert line is not None, out[-3000:]
+    got = read_rows(dump, 1600)
+    res = []
+    i = 0
+    for k, v in enumerate(views):
+        for y in rows:
+            gy, vals = got[i]
+            i += 1
+            assert gy == y
+            won, wc = face_twin(v, y)
+            res.append((k, y, vals[0::2], vals[1::2], won, wc))
+    return line, res, secs
+
+
+def scan_twin(colour, heading, sight, valid=True):
+    """{screen row: 800 pixels} of scanout.scene_rows with the sight marks (when
+    on) over them; an invalid front buffer is all key."""
+    import numpy as np
+    from densha.gpu import consts as G
+    from densha.gpu import scanout as SO
+    if not valid:
+        colour = np.full((G.BH, G.BW), G.KEY, dtype=np.int64)
+        heading = 0
+    rows = SO.scene_rows(colour, heading, G.LOOK_DEFAULT)
+    if sight:
+        marks = SO.sight_masks(G.LOOK_DEFAULT.eye_h)
+        for y, (g, e) in marks.items():
+            if y in rows:
+                rows[y] = np.where(g, SO.SIGHT_GOLD, np.where(e, SO.SIGHT_EDGE, rows[y]))
+    return {y: [int(v) for v in r] for y, r in rows.items()}
+
+
+def replay_scan(name, colour, heading, sight, valid, first, last):
+    """tb_gpu_scanout: a front buffer (the TB's model of gpu_fb's read port) and a
+    beam over screen rows first .. last; returns (line, [(y, got, want)])."""
+    from densha.gpu import consts as G
+    d = nvc_util.build_dir(name)
+    buf = write_vectors(os.path.join(d, "buf.txt"), [[int(v)] for v in colour.reshape(-1)])
+    dump = os.path.join(d, "dump.txt")
+    out, secs, _ = simulate(m5_sources(d, "gpu_e_mul.vhd", "gpu_k_sky.vhd", "gpu_l_scanout.vhd") + [tb("tb_gpu_scanout.vhd")],
+                            "tb_gpu_scanout", name,
+                            # before the first swap gpu_core's front heading is its reset 0
+                            {"BUF": buf, "DUMP": dump, "HEADING": heading if valid else 0,
+                             "SIGHT": int(sight),
+                             "VALID": int(valid), "FIRST": first, "LAST": last})
+    line = result_line(out, "TB_GPU_SCANOUT")
+    assert line is not None, out[-3000:]
+    want = scan_twin(colour, heading, sight, valid)
+    got = read_rows(dump)
+    return line, [(y, vals, want[y]) for y, vals in got], secs
+
+
+def first_row_diff(res):
+    """(rows differing, first (key.., column, got, want)) over (.., got, want) tuples."""
+    n, first = 0, None
+    for r in res:
+        got, want = r[-2], r[-1]
+        if got != want:
+            n += 1
+            if first is None:
+                c = next(i for i, (a, b) in enumerate(zip(got, want)) if a != b)
+                first = tuple(r[:-2]) + (c, got[c], want[c])
+    return n, first
+
+
+VIDEO_UNITS = ["gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_frameseq.vhd", "gpu_e_mul.vhd",
+               "gpu_e_trig.vhd", "gpu_f_clip.vhd", "gpu_f_fb.vhd", "gpu_f_pixel.vhd",
+               "gpu_f_setup.vhd", "gpu_f_trifetch.vhd", "gpu_f_vertex.vhd", "gpu_g_raster.vhd",
+               "gpu_g_scene.vhd", "gpu_h_draw.vhd", "gpu_i_engine.vhd", "gpu_j_core.vhd",
+               "gpu_k_face.vhd", "gpu_k_sky.vhd", "gpu_l_scanout.vhd", "gpu_m_video.vhd"]
+
+
+def replay_video(name, views, frames=2, g3d=True, **generics):
+    """tb_gpu_video: a view (normal) or a list of views (sequence, one a frame);
+    returns ((600, 800) frames, seconds)."""
+    import vhdl_harness as VH
+    d = nvc_util.build_dir(name)
+    files = m5_sources(d, *VIDEO_UNITS[:-1])
+    files = files[:1] + files[1:2] + src("vga_timing.vhd", "densha_render.vhd") + files[2:] \
+        + src(VIDEO_UNITS[-1]) + [tb("tb_util_pkg.vhd"), tb("tb_gpu_video.vhd")]
+    if isinstance(views, (list, tuple)):
+        for k, v in enumerate(views):
+            VH.write_view(v, os.path.join(d, "view_s{}".format(k)))
+        g = dict(VIEW_A=os.path.join(d, "view_s"), SCENARIO="sequence", FRAMES=len(views))
+    else:
+        g = dict(VIEW_A=VH.write_view(views, os.path.join(d, "view_a.txt")), FRAMES=frames)
+    g.update(DUMP_PREFIX=os.path.join(d, "frame"), G3D="true" if g3d else "false")
+    g.update(generics)
+    for i in range(g["FRAMES"]):
+        p = os.path.join(d, "frame{}.rgb12".format(i))
+        if os.path.exists(p):
+            os.remove(p)
+    out, secs, _ = simulate(files, "tb_gpu_video", name, g)
+    assert result_line(out, "TB_GPU_VIDEO") is not None, out[-3000:]
+    return [VH.read_dump(os.path.join(d, "frame{}.rgb12".format(i))) for i in range(g["FRAMES"])], secs
+
+
+def shot(stem):
+    """The pinned 3D frame docs/shots/<stem>.rgb12 as (600, 800)."""
+    import vhdl_harness as VH
+    return VH.read_dump(os.path.join(PROJECT, "docs", "shots", stem + ".rgb12"))
+
+
+def frame_diff(want, got):
+    """(pixels differing, first (row, col, got, want))."""
+    import numpy as np
+    w = np.asarray(want, dtype=np.int64)
+    g = np.asarray(got, dtype=np.int64)
+    bad = np.argwhere(w != g)
+    if len(bad) == 0:
+        return 0, None
+    r, c = bad[0]
+    return len(bad), (int(r), int(c), int(g[r, c]), int(w[r, c]))

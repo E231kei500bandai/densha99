@@ -203,9 +203,10 @@ def test_synth_script_runs_on_stubbed_vivado_commands(tmp_path):
 
 
 def test_synth_script_top_checks_the_shipped_test_generics(tmp_path):
-    """In top mode the script finds gpu_core, asserts the test-only generics (the
+    """In top mode the script finds gpu_video, asserts the test-only generics (the
     lowered triangle limit, the stall) ship at their defaults, and walks the top's
-    checks (stubbed: DSP, latches, BRAM, LUTRAM, slack lines)."""
+    checks (stubbed: DSP against 64 and against the twin's table, latches, BRAM,
+    LUTRAM, slack lines)."""
     import shutil
     import subprocess
     tclsh = shutil.which("tclsh")
@@ -219,5 +220,52 @@ def test_synth_script_top_checks_the_shipped_test_generics(tmp_path):
     lines = [l for l in r.stdout.splitlines() if l.startswith(("PASS", "CHECK"))]
     assert r.returncode == 0 and "==== END" in r.stdout, r.stdout[-1500:]
     ships = [l for l in lines if " ships " in l or "does not ship" in l]
-    assert len(ships) == 5 and all(l.startswith("PASS") for l in ships), ships
-    assert sum(1 for l in lines if "gpu_core" in l) == 5, lines
+    assert len(ships) == 7 and all(l.startswith("PASS") for l in ships), ships
+    assert sum(1 for l in lines if "gpu_video" in l) == 6, lines
+
+
+def _mul_instances():
+    """(file, AW, BW, count) for every gpu_mul instance in src/gpu_*.vhd: widths
+    evaluated from the twin's constants (G_<NAME>) and the file's own integer
+    constants; count from an enclosing `for .. in A to B generate`."""
+    import glob
+    import re
+    from densha.gpu import consts as G
+    out = []
+    for path in sorted(glob.glob(os.path.join(ROOT, "src", "gpu_*.vhd"))):
+        text = open(path).read()
+        env = {}
+        for m in re.finditer(r"constant\s+(\w+)\s*:\s*(?:natural|integer|positive)\s*:=\s*([^;]+);", text):
+            env[m.group(1)] = m.group(2)
+
+        def ev(expr, depth=0):
+            expr = re.sub(r"--.*", "", expr)
+
+            def name(m):
+                n = m.group(0)
+                if n.startswith("G_") and hasattr(G, n[2:]):
+                    return str(getattr(G, n[2:]))
+                if n in env and depth < 5:
+                    return "(" + str(ev(env[n], depth + 1)) + ")"
+                raise AssertionError("cannot evaluate {} in {}".format(n, path))
+            return int(eval(re.sub(r"[A-Za-z_]\w*", name, expr)))
+        for m in re.finditer(r"entity work\.gpu_mul generic map \(AW => ([^,]+), BW => ([^,)]+)", text):
+            before = text[:m.start()]
+            g = list(re.finditer(r"for \w+ in (\d+) to (\d+) generate", before))
+            n = 1
+            if g and "end generate" not in before[g[-1].end():]:
+                n = int(g[-1].group(2)) - int(g[-1].group(1)) + 1
+            out.append((os.path.basename(path), ev(m.group(1)), ev(m.group(2)), n))
+    return out
+
+
+def test_dsp_table_counts_what_the_vhdl_instantiates():
+    """resources.DSP_BY_FILE equals the gpu_mul instances of src/gpu_*.vhd (DSP48E1 by
+    product width), and sums to consts.DSP_UNITS (ruling R68, condition a)."""
+    from densha.gpu import consts as G
+    from densha.gpu import resources as RES
+    got = {}
+    for f, aw, bw, n in _mul_instances():
+        got[f] = got.get(f, 0) + n * RES.dsp_of(aw, bw)
+    assert got == dict(RES.DSP_BY_FILE), (got, RES.DSP_BY_FILE)
+    assert sum(got.values()) == sum(n for _, n in G.DSP_UNITS) <= G.DSP_MAX

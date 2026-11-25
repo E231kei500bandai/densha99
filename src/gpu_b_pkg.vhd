@@ -132,6 +132,13 @@ package gpu_pkg is
   subtype ecnt_t is natural range 0 to 2 ** 24 - 1;
   type ecnts_t is array (0 to 12) of ecnt_t;
 
+  -- M5: scanline layers. Each takes a look-ahead beam (la_col, la_row) and shows the
+  -- pixel at la_col LAT cycles after la_col is shown to it; line setup starts at
+  -- la_col = 800 for the next row and commits at la_col = 1055.
+  constant SKY_LAT  : natural := 4;      -- gpu_sky
+  constant FACE_LAT : natural := 5;      -- gpu_face
+  constant SCAN_LAT : natural := 5;      -- gpu_scanout (its sky included)
+
   constant ACC3_ZERO : acc3_t := (others => (others => '0'));
   constant EDGE_ZERO : edge_t := (q => (others => '0'), r => (others => '0'),
                                   qs => (others => '0'), rs => (others => '0'),
