@@ -177,6 +177,7 @@ BUFFER_MM = 3_000               # e >= this: buffer collision (last leg), ATS la
 HORN_WINDOW_MM = 200_000        # a whistle sign's horn window runs this far past the sign
 # frames (game steps)
 STAND_FRAMES = 60               # standing this long with a brake applied in M_APPROACH: judged
+STAND_MAX_FRAMES = 600          # standing this long in M_APPROACH, brake or not: judged (R56)
 DEPART_FRAMES = 120             # M_DEPART: READY... GO!, the shutter opens
 WIPE_STEP = 10                  # shutter opening per M_DEPART frame (0 .. 600)
 SCORE_HOLD = 180                # M_SCORE shows the result at least this long

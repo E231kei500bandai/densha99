@@ -189,3 +189,32 @@ def test_s3_fsm_clock_cases():
     assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_TIME_OVER
     r = recs[where["timeover"][1] - 2]
     assert r[OFF + F_MODE] == Mode.M_RUN and r[OFF + F_TIME] == 0x1299
+
+
+def r56_cases():
+    """Ruling R56: a finished course, the arrival, the ten-second rule, the crash effect."""
+    cases = [("finished", R.finished_late_seq(-1500)), ("stand_brake", R.stand_then_brake_seq()),
+             ("restand", R.restand_seq()), ("last_stand", R.last_stand_seq()),
+             ("still_mixed", R.still_mixed_seq())]
+    cases += [("still%d" % n, R.still_seq(n)) for n in (599, 600)]
+    cases += [("fx%d" % k, R.crash_seq(k)) for k in (59, 60)]
+    cases += [("still_brake%d" % n, R.still_brake_seq(n)) for n in (49, 50)]
+    return cases
+
+
+@pytest.mark.nvc
+def test_s3_fsm_r56_cases():
+    seq, where = concat(r56_cases())
+    recs, max_cyc = check(seq, "s3_fsm_r56")
+    r = last(recs, where, "finished")                   # hand values, on the VHDL's records
+    assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_SHORT
+    names = [f[0] for f in FIELDS]
+    assert r[OFF + F_SCORE] == 0x012000 and r[OFF + names.index("rank")] == 2
+    assert last(recs, where, "stand_brake")[OFF + F_SCORE] == 0x015000
+    assert last(recs, where, "last_stand")[OFF + F_SCORE] == 0x012000
+    assert last(recs, where, "still599")[OFF + F_MODE] == Mode.M_APPROACH
+    assert last(recs, where, "still600")[OFF + F_MODE] == Mode.M_SCORE
+    assert last(recs, where, "still_brake49")[OFF + F_MODE] == Mode.M_APPROACH
+    assert last(recs, where, "still_brake50")[OFF + F_MODE] == Mode.M_SCORE
+    fx = names.index("fx_flash")
+    assert last(recs, where, "fx59")[OFF + fx] == 1 and last(recs, where, "fx60")[OFF + fx] == 0

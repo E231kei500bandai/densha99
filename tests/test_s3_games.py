@@ -24,13 +24,25 @@ def entries(recs, mode):
     return [b.frame for a, b in zip(recs, recs[1:]) if b.gst.mode == mode and a.gst.mode != mode]
 
 
+def arrival(recs, k):
+    """The last step before k that took the arrival snapshot: in M_APPROACH, standing,
+    and moving at the step before or the first step of the mode (R56)."""
+    for j in range(k, 0, -1):
+        a, b = recs[j - 1].gst, recs[j].gst
+        if a.mode == Mode.M_APPROACH and not b.mov and (a.mov or a.mtimer == 0):
+            return j
+    raise AssertionError("no arrival before frame {}".format(k))
+
+
 def stops(recs):
     """(frame, e mm, banner, arrival late, arrival BCD, score) per judged stop."""
     out = []
     for k in entries(recs, Mode.M_SCORE):
         r = recs[k]
         e = (r.phys.pos_q >> 16) - G.STOPS[r.gst.leg]
-        out.append((k, e, r.out.view.banner, r.gst.arr_late, r.gst.arr, r.gst.score))
+        a = recs[arrival(recs, k)].gst
+        assert a.clk == r.gst.arr
+        out.append((k, e, r.out.view.banner, a.late, r.gst.arr, r.gst.score))
     return out
 
 

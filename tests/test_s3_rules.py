@@ -284,7 +284,8 @@ def test_on_time_window(n_run, late, arr, ontime):
     s = ontime_seq(n_run)
     r = play(s)
     st = r[-1][0]
-    assert st.mode == Mode.M_SCORE and (st.arr_late, st.arr) == (late, arr)
+    assert st.mode == Mode.M_SCORE and st.arr == arr
+    assert r[s.marks["snap"]][0].late == late            # the clock's side at the snapshot
     assert st.score == 10_000 + 2_000 + (3_000 if ontime else 0)
 
 
@@ -337,6 +338,165 @@ def test_a_debit_at_the_station_can_end_the_game():
     sc = [x[0].mode for x in r].index(Mode.M_SCORE)
     assert (r[sc][0].late, r[sc][0].clk) == (1, 0x1270) and r[sc][0].tier == G.SHORT
     assert r[-1][0].mode == Mode.M_RESULT and r[-1][1].view.banner == Banner.BN_TIME_OVER
+
+
+def finished_late_seq(e1):
+    """Leg 0 PERFECT and clean, far early (12 000); leg 1 judged at STOP1 + e1 (mm) with
+    the clock at 1:27.0 late. Leg 0 ran 61 steps: 10 ticks, acc 453 248 carried. Leg 1:
+    the first k with 453 248 + k x 663 168 >= 2 330 x 4e6 is 14 054 (1460 + 870 = 2330
+    ticks); k - 59 running steps to the first standing step."""
+    s = leg1_seq()
+    s.i(14_054 - 59 - 2, sw=0, pos=STOP0)
+    s.i(sw=B1, pos=STOP1 + e1).stand(STOP1 + e1).mark("judged")
+    s.i(C.SCORE_HOLD, sw=B1, pos=STOP1 + e1).mark("end")
+    return s
+
+
+def test_a_finished_course_is_never_time_over():
+    # SHORT (-1.5 m): 0 points, -5.0 s: 1:32.0 late at the hold's end; the course is done
+    s = finished_late_seq(-1500)
+    r = play(s)
+    j = s.marks["judged"] - 1
+    assert r[j][0].mode == Mode.M_SCORE and r[j][0].tier == G.SHORT
+    assert (r[j][0].late, r[j][0].clk) == (1, 0x1270) and r[j - 1][0].mode == Mode.M_APPROACH
+    st, out = r[-1]
+    assert (st.late, st.clk) == (1, 0x1320)
+    assert st.mode == Mode.M_RESULT and r[-2][0].mode == Mode.M_SCORE
+    assert out.view.banner == Banner.BN_SHORT and st.tover == 0
+    assert st.score == 12_000 and out.view.rank == 2          # rank C keeps its band
+
+
+def stand_then_brake_seq():
+    """Rolls to a stand with no brake at running step 8686 (2.0 s early: on time),
+    applies B1 300 steps later (8986: floor(8986 x 0.165792) = 1489, 2.9 s late).
+    Not 20 s later: standing 600 steps would be judged by the ten-second rule."""
+    s = GC.Seq().to_run()
+    s.i(8686 - 3, sw=0, pos=1000)
+    s.i(sw=0, vel=1000, pos=STOP0 - 30)                  # M_APPROACH entry, rolling
+    s.i(sw=0, vel=1000, pos=STOP0 - 10)
+    s.i(sw=0, vel=0, pos=STOP0).mark("stood")            # comes to a stand: the arrival
+    s.i(299, sw=0, pos=STOP0)
+    s.i(sw=B1, pos=STOP0).mark("brake")
+    s.stand(STOP0, C.STAND_FRAMES - 1)
+    return s
+
+
+def test_arrival_is_when_the_train_stands_not_when_the_brake_goes_on():
+    s = stand_then_brake_seq()
+    r = play(s)
+    assert r[s.marks["stood"] - 1][0].arr == 0x0020 and r[s.marks["stood"] - 1][0].late == 0
+    assert r[s.marks["brake"] - 1][0].clk == 0x0029 and r[s.marks["brake"] - 1][0].late == 1
+    st = r[-1][0]
+    assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
+    assert st.arr == 0x0020 and st.score == 10_000 + 3_000 + 2_000
+
+
+def restand_seq():
+    """Stands with B1 at 5 m short at step 8686 (on time), holds 30 steps, creeps 2, and
+    stands again at the line at step 8718 (floor(8718 x 0.165792) = 1445: 1.5 s early)."""
+    s = GC.Seq().to_run()
+    s.i(8686 - 2, sw=0, pos=1000)
+    s.i(sw=B1, vel=1000, pos=STOP0 - 5000)               # entry, braking
+    s.i(sw=B1, pos=STOP0 - 5000).mark("first")           # first stand: 0x0020 early
+    s.i(29, sw=B1, pos=STOP0 - 5000)
+    s.i(sw=0, vel=2000, pos=STOP0 - 3000).i(sw=0, vel=2000, pos=STOP0 - 1000)
+    s.i(sw=B1, pos=STOP0).mark("second")
+    s.stand(STOP0, C.STAND_FRAMES - 1)
+    return s
+
+
+def test_arrival_is_taken_again_at_every_stand():
+    s = restand_seq()
+    r = play(s)
+    assert r[s.marks["first"] - 1][0].arr == 0x0020 and r[s.marks["first"] - 1][0].late == 0
+    assert r[s.marks["second"] - 1][0].arr == 0x0015 and r[s.marks["second"] - 1][0].late == 0
+    st = r[-1][0]
+    assert st.mode == Mode.M_SCORE and st.arr == 0x0015
+    assert st.score == 10_000 + 3_000 + 2_000
+
+
+def last_stand_seq():
+    """The first stand on time as above; 260 creeping steps; the second stand at step
+    8976: floor(8976 x 0.165792) = 1488, 2.8 s late: no on-time bonus."""
+    s = GC.Seq().to_run()
+    s.i(8686 - 2, sw=0, pos=1000)
+    s.i(sw=B1, vel=1000, pos=STOP0 - 5000).i(30, sw=B1, pos=STOP0 - 5000)
+    s.i(260, sw=0, vel=200, pos=STOP0 - 1000)
+    s.i(sw=B1, pos=STOP0).stand(STOP0, C.STAND_FRAMES - 1)
+    return s
+
+
+def test_arrival_on_time_needs_the_last_stand_on_time():
+    r = play(last_stand_seq())
+    st = r[-1][0]
+    assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
+    assert (st.arr, st.late, st.score) == (0x0028, 1, 12_000)
+
+
+def still_seq(n):
+    s = GC.Seq().to_run().i(sw=0, pos=STOP0 - 40)        # entry: not counted
+    return s.i(n, sw=0, pos=STOP0 - 40)
+
+
+@pytest.mark.parametrize("n,mode", [(599, Mode.M_APPROACH), (600, Mode.M_SCORE)])
+def test_ten_seconds_standing_without_a_brake_is_judged(n, mode):
+    st, out = play(still_seq(n))[-1]
+    assert st.mode == mode and st.stand == 0
+    if mode == Mode.M_SCORE:
+        assert out.view.banner == Banner.BN_PERFECT and st.score == 12_000 and st.still == 0
+    else:
+        assert st.still == 599
+
+
+def still_mixed_seq():
+    s = GC.Seq().to_run().i(sw=0, pos=STOP0 - 40)
+    s.i(300, sw=0, pos=STOP0 - 40).i(C.STAND_FRAMES - 1, sw=B1, pos=STOP0 - 40)
+    s.i(sw=0, pos=STOP0 - 40).mark("a")                  # 360 still; stand cleared by release
+    s.i(sw=0, vel=10, pos=STOP0 - 40).mark("moved")       # moving: cleared
+    s.i(599, sw=0, pos=STOP0 - 40).mark("b").i(sw=0, pos=STOP0 - 40)
+    return s
+
+
+def test_ten_seconds_counts_braked_and_released_alike_and_moving_clears_it():
+    s = still_mixed_seq()
+    r = play(s)
+    assert r[s.marks["a"] - 1][0].still == 360 and r[s.marks["a"] - 1][0].stand == 0
+    assert r[s.marks["moved"] - 1][0].still == 0
+    assert r[s.marks["b"] - 1][0].mode == Mode.M_APPROACH and r[-1][0].mode == Mode.M_SCORE
+
+
+def still_brake_seq(n_brake):
+    """550 steps standing released, then n_brake with B1: still reaches 600 at the 50th
+    braked step, while stand is only 50."""
+    s = GC.Seq().to_run().i(sw=0, pos=STOP0 - 40)
+    return s.i(550, sw=0, pos=STOP0 - 40).i(n_brake, sw=B1, pos=STOP0 - 40)
+
+
+@pytest.mark.parametrize("n_brake,mode", [(49, Mode.M_APPROACH), (50, Mode.M_SCORE)])
+def test_braked_standing_counts_toward_ten_seconds(n_brake, mode):
+    r = play(still_brake_seq(n_brake))
+    assert r[-1][0].mode == mode
+    assert r[-2][0].mode == Mode.M_APPROACH and r[-2][0].stand == n_brake - 1
+
+
+def test_the_braked_stand_judges_first():
+    st = play(judged(0))[-1][0]                          # B1 from the first standing step
+    assert st.mode == Mode.M_SCORE                       # at 60, not 600
+
+
+@pytest.mark.parametrize("k,fx", [(0, 1), (59, 1), (60, 0), (179, 0)])
+def test_the_crash_effect_lasts_sixty_frames(k, fx):
+    st, out = play(crash_seq(k))[-1]
+    assert st.mode == Mode.M_RESULT and st.mtimer == k and st.crash == 1
+    assert (out.view.fx_flash, out.view.fx_shake) == (fx, fx)
+    assert out.view.banner == Banner.BN_BUFFER_COLLISION
+
+
+def crash_seq(k):
+    s = leg1_seq()
+    s.i(sw=0, vel=5000, pos=STOP1 + 3000)                # M_APPROACH entry
+    s.i(sw=0, vel=5000, pos=STOP1 + 3000)                # crashes: M_RESULT, mtimer 0
+    return s.i(k, sw=0, pos=STOP1 + 3000)
 
 
 # --------------------------------------------------------------------- ATS

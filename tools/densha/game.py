@@ -34,6 +34,8 @@ PEND_BITS = 12                  # signed pending ticks
 SCORE_BITS = 20
 MT_MAX = 255                    # mtimer, 8 bits
 STAND_MAX = 63                  # stand, 6 bits
+STILL_MAX = 1023                # still, 10 bits
+FX_FRAMES = 60                  # the crash flash and shake: the first 60 frames of M_RESULT
 DISTM_BITS = 12                 # metres to go fed to bin2bcd (<= 2 550)
 CM_BITS = 8                     # centimetres fed to bin2bcd (<= 200)
 DISTM_PROD_BITS = 46            # 22-bit dist x 24-bit DIV1000_K
@@ -131,15 +133,15 @@ def tick_early(late, mag):
 
 # ------------------------------------------------------------------ state
 Inp = namedtuple("Inp", "sw btnc btnu p b armed dump gap vel pos speed_bcd power_cut frame_ctr")
-St = namedtuple("St", "mode leg wipe mtimer stand acc late clk pend arr_late arr score ats ovl "
+St = namedtuple("St", "mode leg wipe mtimer stand still mov acc late clk pend arr score ats ovl "
                       "tier clean horn crash tover rank btnc_q btnu_q p_prev b_prev gap_prev "
                       "ok_prev jingle")
 Ctl = namedtuple("Ctl", "run_en pos_clr ats_brake strobe_en")
 Snd = namedtuple("Snd", "horn emg_hiss overspeed power_cut gap_blip ok_chirp jingle jingle_go")
 Out = namedtuple("Out", "ctl view snd cycles")
 
-RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, acc=0, late=0, clk=0, pend=0,
-           arr_late=0, arr=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
+RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, still=0, mov=0, acc=0, late=0,
+           clk=0, pend=0, arr=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
            rank=0, btnc_q=1, btnu_q=0, p_prev=0, b_prev=0, gap_prev=0, ok_prev=0,
            jingle=Jingle.J_NONE)
 CTL_RESET = Ctl(0, 1, 0, 0)
@@ -236,8 +238,8 @@ def step(s, i):
     ovr = 1 if i.vel >= C.OVERSPEED_UV[yel] else 0
     ats_hi = 1 if i.vel >= C.ATS_UV[yel] else 0
 
-    mode, leg, wipe, stand = m, s.leg, s.wipe, s.stand
-    arr_late, arr, score = s.arr_late, s.arr, hw.u(s.score, SCORE_BITS, "score")
+    mode, leg, wipe, stand, still = m, s.leg, s.wipe, s.stand, s.still
+    arr, score = s.arr, hw.u(s.score, SCORE_BITS, "score")
     ats, ovl, tier, clean, horn = s.ats, s.ovl, s.tier, s.clean, s.horn
     crash, tover, rank, jingle = s.crash, s.tover, s.rank, s.jingle
     go = 0
@@ -252,10 +254,10 @@ def step(s, i):
     if m == Mode.M_CALIB:
         chirp = 1 if ok_now & ~s.ok_prev & 3 else 0
         if i.sw == POSTURE and btnc_rise:
-            mode, leg, wipe, stand = Mode.M_DEPART, 0, 0, 0
+            mode, leg, wipe, stand, still = Mode.M_DEPART, 0, 0, 0, 0
             acc, late, clk = 0, 0, 0
             pend = C.LEG_TENTHS[0]
-            arr_late, arr, score = 0, 0, 0
+            arr, score = 0, 0
             ats = ovl = tier = horn = crash = tover = rank = 0
             clean = 1
             jingle, go = Jingle.J_DEPART, 1
@@ -266,7 +268,7 @@ def step(s, i):
     elif m in RUNNING:
         trip = 0
         if m == Mode.M_RUN:
-            stand = 0
+            stand = still = 0
             if dist <= C.BRAKE_ZONE_MM:
                 mode = Mode.M_APPROACH
                 trip = ovr
@@ -294,12 +296,14 @@ def step(s, i):
         if i.dump and moving:
             clean = 0
         if m == Mode.M_APPROACH:
+            # the arrival: each time the train comes to a stand, brake or not (R56)
+            if not moving and (s.mov or s.mtimer == 0):
+                arr = clk
             if moving or not brake_on:
                 stand = 0
             else:
-                if stand == 0:
-                    arr_late, arr = late, clk           # the arrival snapshot
                 stand = min(stand + 1, STAND_MAX)
+            still = 0 if moving else min(still + 1, STILL_MAX)
         if e >= C.BUFFER_MM and m == Mode.M_APPROACH:
             if s.leg == LAST_LEG:
                 mode, crash, tover, rank = to_result(1, 0)
@@ -307,7 +311,7 @@ def step(s, i):
                 jingle, go = Jingle.J_FAIL, 1
             elif not ovl:
                 ovl, clean = 1, 0
-        if mode == Mode.M_APPROACH and stand == C.STAND_FRAMES:
+        if mode == Mode.M_APPROACH and (stand == C.STAND_FRAMES or still == C.STAND_MAX_FRAMES):
             t = tier_of(e)
             ok = t in TIER_OK
             score = add(C.TIER_PTS[t])
@@ -316,7 +320,7 @@ def step(s, i):
             if ok and clean:
                 score = add(C.PTS_SMOOTH)
             pend = C.TIER_TENTHS[t]
-            mode, tier, ats, ovl, stand = Mode.M_SCORE, t, 0, 0, 0
+            mode, tier, ats, ovl, stand, still = Mode.M_SCORE, t, 0, 0, 0, 0
             jingle, go = (Jingle.J_VICTORY if ok else Jingle.J_FAIL), 1
         elif mode in RUNNING and late and clk >= LATE_MAX_BCD:
             mode, crash, tover, rank = to_result(0, 1)
@@ -324,18 +328,18 @@ def step(s, i):
             jingle, go = Jingle.J_FAIL, 1
     elif m == Mode.M_SCORE:
         if s.mtimer >= C.SCORE_HOLD - 1 and pend == 0:
-            if late and clk >= LATE_MAX_BCD:
+            if s.leg == LAST_LEG:                       # a finished course is never TIME OVER
+                mode, crash, tover, rank = to_result(0, 0)
+            elif late and clk >= LATE_MAX_BCD:
                 mode, crash, tover, rank = to_result(0, 1)
                 jingle, go = Jingle.J_FAIL, 1
-            elif s.leg != LAST_LEG:
+            else:
                 mode, leg = Mode.M_DEPART, s.leg + 1
                 if not late:
                     clk = 0                             # an early train waits (R53)
                 pend = hw.rom(C.LEG_TENTHS, leg, "LEG_TENTHS")
                 clean = 1
                 jingle, go = Jingle.J_DEPART, 1
-            else:
-                mode, crash, tover, rank = to_result(0, 0)
     elif m == Mode.M_RESULT:
         if s.mtimer >= C.RESULT_HOLD - 1 and btnc_rise:
             mode, leg, wipe = Mode.M_CALIB, 0, 0
@@ -345,9 +349,10 @@ def step(s, i):
     gap_blip = 1 if (m in STROBING and i.gap & ~s.gap_prev & 0xFFFF) else 0
     mtimer = 0 if mode != m else min(s.mtimer + 1, MT_MAX)
     ns = St(mode=mode, leg=leg, wipe=hw.u(wipe, 10, "wipe"), mtimer=mtimer,
-            stand=hw.u(stand, 6, "stand"), acc=hw.u(acc, ACC_BITS, "acc"), late=late,
+            stand=hw.u(stand, 6, "stand"), still=hw.u(still, 10, "still"), mov=1 if moving else 0,
+            acc=hw.u(acc, ACC_BITS, "acc"), late=late,
             clk=hw.u(clk, CLK_BITS, "clk"), pend=hw.s(pend, PEND_BITS, "pend"),
-            arr_late=arr_late, arr=arr, score=hw.u(score, SCORE_BITS, "score"), ats=ats,
+            arr=arr, score=hw.u(score, SCORE_BITS, "score"), ats=ats,
             ovl=ovl, tier=tier, clean=clean, horn=horn, crash=crash, tover=tover, rank=rank,
             btnc_q=i.btnc, btnu_q=i.btnu, p_prev=i.p, b_prev=i.b, gap_prev=i.gap,
             ok_prev=ok_now, jingle=jingle)
@@ -401,6 +406,7 @@ def step(s, i):
     else:
         banner = Banner(Banner.BN_PERFECT + tier)
     result = mode == Mode.M_RESULT
+    fx = 1 if (result and crash and mtimer < FX_FRAMES) else 0
     view = View(
         mode=mode, frame_ctr=i.frame_ctr, pos_mm=i.pos, leg=leg, speed_bcd=i.speed_bcd,
         dist_bcd=P.bcd(dist_m, DISTM_BITS, 4), err_bcd=err_bcd,
@@ -412,7 +418,7 @@ def step(s, i):
         time_bcd=0 if calib else ns.clk, time_late=0 if calib else ns.late,
         score_bcd=0 if calib else P.bcd(ns.score, SCORE_BITS, 6), banner=banner,
         wipe=0 if calib else ns.wipe, rank=rank if result else 0,
-        fx_flash=crash if result else 0, fx_shake=crash if result else 0)
+        fx_flash=fx, fx_shake=fx)
     snd = Snd(horn=i.btnu, emg_hiss=1 if (running and (i.dump or ats_out) and moving) else 0,
               overspeed=vovr, power_cut=view.power_cut, gap_blip=gap_blip, ok_chirp=chirp,
               jingle=jingle, jingle_go=go)

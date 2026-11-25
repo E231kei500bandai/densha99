@@ -128,6 +128,7 @@ architecture rtl of game_fsm is
   constant LIM_GREEN_B : unsigned(7 downto 0) := kmh_bcd2(LIMIT_GREEN_KMH);
   constant LIM_YEL_B   : unsigned(7 downto 0) := kmh_bcd2(LIMIT_YELLOW_KMH);
   constant OPEN_WIPE   : natural := 2 * WIPE_CENTRE;
+  constant FX_FRAMES   : natural := 60;      -- the crash flash and shake (R56)
   constant POSTURE     : std_logic_vector(15 downto 0) := x"03FF";
   constant GAP_THR     : std_logic_vector(15 downto 0) := x"FC00";
   constant GAP_BRK     : std_logic_vector(15 downto 0) := x"03FC";
@@ -258,11 +259,12 @@ architecture rtl of game_fsm is
   signal wipe_r    : unsigned(9 downto 0) := (others => '0');
   signal mtimer_r  : unsigned(7 downto 0) := (others => '0');          -- max 255
   signal stand_r   : unsigned(5 downto 0) := (others => '0');          -- max 63
+  signal still_r   : unsigned(9 downto 0) := (others => '0');          -- max 1 023
+  signal mov_r     : std_logic := '0';                                 -- vel /= 0 last step
   signal acc_r     : unsigned(ACC_BITS - 1 downto 0) := (others => '0'); -- < 4 663 168
   signal late_r    : std_logic := '0';
   signal clk_r     : unsigned(15 downto 0) := (others => '0');         -- BCD M SS T
   signal pend_r    : signed(PEND_BITS - 1 downto 0) := (others => '0');
-  signal arr_late_r : std_logic := '0';
   signal arr_r     : unsigned(15 downto 0) := (others => '0');
   signal score_r   : unsigned(SCORE_BITS - 1 downto 0) := (others => '0');
   signal ats_r, ovl_r, clean_r, crash_r, tover_r : std_logic := '0';
@@ -277,7 +279,6 @@ architecture rtl of game_fsm is
   signal ok_prev   : std_logic_vector(1 downto 0) := "00";
   signal jingle_r  : jingle_t := J_NONE;
   signal go_r, chirp_r, blip_r : std_logic := '0';
-  signal old_mode  : mode_t := M_CALIB;
 
   -- geometry and the view pipeline
   signal dist_r  : signed(DIST_BITS - 1 downto 0) := (others => '0');
@@ -322,6 +323,9 @@ begin
   assert 2 * (TIER_PTS(0) + PTS_ONTIME + PTS_SMOOTH) + WHISTLE'length * PTS_HORN < 2 ** SCORE_BITS
     report "a game's score does not fit 20 bits" severity failure;
   assert DOCK_MM + 9 < 2 ** CMA_BITS report "cm operand" severity failure;
+  assert STAND_FRAMES < 63 and STAND_FRAMES < STAND_MAX_FRAMES and STAND_MAX_FRAMES < 1023
+    report "stand and still counter widths" severity failure;
+  assert FX_FRAMES <= RESULT_HOLD and RESULT_HOLD < 255 report "mtimer width" severity failure;
   assert TENTH_CYCLES + FRAME_CYCLES < 2 ** ACC_BITS report "acc width" severity failure;
   assert LEG_TENTHS'length = 2 and TIER_PTS'length = 5 and TIER_TENTHS'length = 5
     and RANK_PTS'length = 4 and OVERSPEED_UV'length = 2 and ATS_UV'length = 2
@@ -353,10 +357,10 @@ begin
     variable v_leg   : std_logic;
     variable v_wipe  : unsigned(9 downto 0);
     variable v_stand : unsigned(5 downto 0);
+    variable v_still : unsigned(9 downto 0);
     variable v_pend  : signed(PEND_BITS - 1 downto 0);
     variable v_score : unsigned(SCORE_BITS - 1 downto 0);
     variable v_ats, v_ovl, v_clean, v_crash, v_tover : std_logic;
-    variable v_arr_late : std_logic;
     variable v_arr   : unsigned(15 downto 0);
     variable v_tier  : tier_t;
     variable v_horn  : std_logic_vector(WHISTLE'length - 1 downto 0);
@@ -382,10 +386,11 @@ begin
         i_btnc <= '0'; i_btnu <= '0'; i_armed <= '0'; i_dump <= '0'; i_pc <= '0';
         i_p <= (others => '0'); i_b <= (others => '0'); i_vel <= (others => '0');
         i_pos <= (others => '0'); i_spd <= (others => '0'); i_fc <= (others => '0');
-        mode_r <= M_CALIB; old_mode <= M_CALIB; leg_r <= '0';
+        mode_r <= M_CALIB; leg_r <= '0';
         wipe_r <= (others => '0'); mtimer_r <= (others => '0'); stand_r <= (others => '0');
+        still_r <= (others => '0'); mov_r <= '0';
         acc_r <= (others => '0'); late_r <= '0'; clk_r <= (others => '0');
-        pend_r <= (others => '0'); arr_late_r <= '0'; arr_r <= (others => '0');
+        pend_r <= (others => '0'); arr_r <= (others => '0');
         score_r <= (others => '0'); ats_r <= '0'; ovl_r <= '0'; clean_r <= '0';
         crash_r <= '0'; tover_r <= '0'; tier_r <= 0; horn_r <= (others => '0');
         rank_r <= (others => '0'); btnc_q <= '1'; btnu_q <= '0';
@@ -404,7 +409,6 @@ begin
               i_sw <= sw; i_btnc <= btnc; i_btnu <= btnu; i_p <= p_notch; i_b <= b_notch;
               i_armed <= eb_armed; i_dump <= eb_dump; i_gap <= gap_mask; i_vel <= vel;
               i_pos <= pos_mm; i_spd <= speed_bcd; i_pc <= power_cut; i_fc <= frame_ctr;
-              old_mode <= mode_r;
               seq <= S_GEO;
             end if;
 
@@ -466,8 +470,9 @@ begin
           when S_RULE =>
             m := mode_r;
             v_mode := m; v_leg := leg_r; v_wipe := wipe_r; v_stand := stand_r;
+            v_still := still_r;
             v_acc := acc_r; v_late := late_r; v_clk := clk_r; v_pend := pend_r;
-            v_arr_late := arr_late_r; v_arr := arr_r; v_score := score_r;
+            v_arr := arr_r; v_score := score_r;
             v_ats := ats_r; v_ovl := ovl_r; v_tier := tier_r; v_clean := clean_r;
             v_horn := horn_r; v_crash := crash_r; v_tover := tover_r; v_rank := rank_r;
             v_jingle := jingle_r; v_go := '0'; v_chirp := '0';
@@ -494,7 +499,7 @@ begin
                   v_stand := (others => '0');
                   v_acc := (others => '0'); v_late := '0'; v_clk := (others => '0');
                   v_pend := to_signed(LEG_TENTHS(0), PEND_BITS);
-                  v_arr_late := '0'; v_arr := (others => '0'); v_score := (others => '0');
+                  v_still := (others => '0'); v_arr := (others => '0'); v_score := (others => '0');
                   v_ats := '0'; v_ovl := '0'; v_tier := 0; v_horn := (others => '0');
                   v_crash := '0'; v_tover := '0'; v_rank := (others => '0');
                   v_clean := '1';
@@ -515,6 +520,7 @@ begin
                 trip := false;
                 if m = M_RUN then
                   v_stand := (others => '0');
+                  v_still := (others => '0');
                   if dist_r <= to_signed(BRAKE_ZONE_MM, DIST_BITS) then
                     v_mode := M_APPROACH;
                     trip := ovr;
@@ -557,18 +563,21 @@ begin
                 if i_dump = '1' and moving then
                   v_clean := '0';
                 end if;
-                -- standing with a brake applied
+                -- the arrival: each time the train comes to a stand, brake or not (R56);
+                -- standing with a brake applied; standing at all
                 if m = M_APPROACH then
+                  if not moving and (mov_r = '1' or mtimer_r = 0) then
+                    v_arr := clk_r;
+                  end if;
                   if moving or not brake_on then
                     v_stand := (others => '0');
-                  else
-                    if stand_r = 0 then
-                      v_arr_late := late_r;
-                      v_arr := clk_r;
-                    end if;
-                    if stand_r /= 63 then
-                      v_stand := stand_r + 1;
-                    end if;
+                  elsif stand_r /= 63 then
+                    v_stand := stand_r + 1;
+                  end if;
+                  if moving then
+                    v_still := (others => '0');
+                  elsif still_r /= 1023 then
+                    v_still := still_r + 1;
                   end if;
                 end if;
                 -- 3 m past the line
@@ -582,7 +591,8 @@ begin
                     v_ovl := '1'; v_clean := '0';
                   end if;
                 end if;
-                if v_mode = M_APPROACH and v_stand = STAND_FRAMES then
+                if v_mode = M_APPROACH
+                   and (v_stand = STAND_FRAMES or v_still = STAND_MAX_FRAMES) then
                   t := tier_of(e_r);
                   good := t = T_PERFECT or t = T_GREAT or t = T_LATE;
                   v_score := v_score + TIER_PTS(t);
@@ -595,6 +605,7 @@ begin
                   v_pend := to_signed(TIER_TENTHS(t), PEND_BITS);
                   v_mode := M_SCORE; v_tier := t; v_ats := '0'; v_ovl := '0';
                   v_stand := (others => '0');
+                  v_still := (others => '0');
                   if good then v_jingle := J_VICTORY; else v_jingle := J_FAIL; end if;
                   v_go := '1';
                 elsif (v_mode = M_RUN or v_mode = M_APPROACH) and late_r = '1'
@@ -607,11 +618,14 @@ begin
 
               when M_SCORE =>
                 if mtimer_r >= SCORE_HOLD - 1 and pend_r = 0 then
-                  if late_r = '1' and clk_r >= LATE_MAX_B then
+                  if leg_r = '1' then                       -- a finished course (R56)
+                    v_mode := M_RESULT;
+                    v_rank := rank_of(v_score, '0', '0');
+                  elsif late_r = '1' and clk_r >= LATE_MAX_B then
                     v_mode := M_RESULT; v_tover := '1';
                     v_rank := rank_of(v_score, '0', '1');
                     v_jingle := J_FAIL; v_go := '1';
-                  elsif leg_r = '0' then
+                  else
                     v_mode := M_DEPART; v_leg := '1';
                     if late_r = '0' then
                       v_clk := (others => '0');            -- an early train waits (R53)
@@ -619,9 +633,6 @@ begin
                     v_pend := to_signed(LEG_TENTHS(1), PEND_BITS);
                     v_clean := '1';
                     v_jingle := J_DEPART; v_go := '1';
-                  else
-                    v_mode := M_RESULT;
-                    v_rank := rank_of(v_score, '0', '0');
                   end if;
                 end if;
 
@@ -635,8 +646,9 @@ begin
             end case;
 
             mode_r <= v_mode; leg_r <= v_leg; wipe_r <= v_wipe; stand_r <= v_stand;
+            still_r <= v_still; mov_r <= b(moving);
             acc_r <= v_acc; late_r <= v_late; clk_r <= v_clk; pend_r <= v_pend;
-            arr_late_r <= v_arr_late; arr_r <= v_arr; score_r <= v_score;
+            arr_r <= v_arr; score_r <= v_score;
             ats_r <= v_ats; ovl_r <= v_ovl; tier_r <= v_tier; clean_r <= v_clean;
             horn_r <= v_horn; crash_r <= v_crash; tover_r <= v_tover; rank_r <= v_rank;
             jingle_r <= v_jingle; go_r <= v_go; chirp_r <= v_chirp;
@@ -775,8 +787,10 @@ begin
               end if;
               if result then
                 v.rank := rank_r;
-                v.fx_flash := crash_r;
-                v.fx_shake := crash_r;
+                if mtimer_r < FX_FRAMES then             -- the first 60 frames (R56)
+                  v.fx_flash := crash_r;
+                  v.fx_shake := crash_r;
+                end if;
               end if;
 
               s.horn := i_btnu;
