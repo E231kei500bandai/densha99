@@ -34,10 +34,10 @@ SHUT_OPEN = 0           # the row shows the game
 SHUT_EDGE = 1           # gold leading edge
 SHUT_CLOSED = 2         # shutter colour
 
-ROW_BITS = 13           # signed screen-row values for object extents (-4096..4095)
-COL_BITS = 11           # unsigned column offsets from CX (0..2047)
+ROW_BITS = C.ROW_BITS   # widths live in consts.py (R34)
+COL_BITS = C.COL_BITS
 COL_SAT = (1 << COL_BITS) - 1
-DEPTH_BITS = 25         # signed depths relative to the camera, +-16.7 km
+DEPTH_BITS = C.DEPTH_BITS
 
 
 class Regs(object):

@@ -16,6 +16,14 @@ BANNED_MODULES = {"math", "cmath", "random", "fractions", "decimal", "statistics
 BANNED_NAMES = {"float", "round", "divmod", "pow", "__import__", "eval", "exec", "compile"}
 # numpy names the hardware path may use (N2): construction, select, integer dtypes
 NUMPY_ALLOWED = {"arange", "asarray", "full", "where", "zeros", "int64", "uint16"}
+# the 3D engine's hardware files (tools/densha/gpu/, R40 condition 7) also shift, compare,
+# and expand spans into pixel lists; its offline generators are tables.py, textures.py, meshes.py
+GPU_PKG = os.path.join(PKG, "gpu")
+GPU_HARDWARE_PATH = ["consts.py", "units.py", "geom.py", "raster.py", "engine.py", "scene.py",
+                     "scanout.py"]
+GPU_OFFLINE = ["tables.py", "textures.py", "meshes.py"]
+GPU_NUMPY_EXTRA = {"left_shift", "right_shift", "maximum", "minimum", "repeat", "cumsum", "stack",
+                   "concatenate", "uint8"}
 # attribute names that compute non-integer results or divide, on any object
 BANNED_ATTRS = {"true_divide", "floor_divide", "divide", "mod", "fmod", "remainder", "divmod",
                 "power", "float_power", "reciprocal", "mean", "average", "std", "var", "sqrt",
@@ -32,7 +40,8 @@ def _is_dunder(name):
     return name in ARITH_DUNDERS
 
 
-def violations(source):
+def violations(source, extra=frozenset()):
+    allowed = NUMPY_ALLOWED | set(extra)
     found = []
     tree = ast.parse(source)
     np_aliases = set()
@@ -57,13 +66,13 @@ def violations(source):
                 found.append((line, "from {} import".format(node.module)))
             if mod == "numpy":
                 for a in node.names:
-                    if a.name not in NUMPY_ALLOWED:
+                    if a.name not in allowed:
                         found.append((line, "from numpy import " + a.name))
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             found.append((line, node.id))
         elif isinstance(node, ast.Attribute):
             if isinstance(node.value, ast.Name) and node.value.id in np_aliases \
-                    and node.attr not in NUMPY_ALLOWED:
+                    and node.attr not in allowed:
                 found.append((line, "numpy." + node.attr))
             elif node.attr in BANNED_ATTRS:
                 found.append((line, "." + node.attr))
@@ -83,6 +92,23 @@ def test_hardware_path_is_integer_only(name):
     with open(path) as f:
         bad = violations(f.read())
     assert bad == [], "%s: %s" % (name, bad)
+
+
+@pytest.mark.parametrize("name", GPU_HARDWARE_PATH)
+def test_gpu_hardware_path_is_integer_only(name):
+    path = os.path.join(GPU_PKG, name)
+    if not os.path.exists(path):
+        pytest.skip(name + " not written yet")
+    with open(path) as f:
+        bad = violations(f.read(), GPU_NUMPY_EXTRA)
+    assert bad == [], "gpu/%s: %s" % (name, bad)
+
+
+def test_every_gpu_file_is_classified():
+    """A new file in gpu/ must be named as hardware path or offline generator."""
+    names = sorted(n for n in os.listdir(GPU_PKG) if n.endswith(".py") and n != "__init__.py")
+    unknown = [n for n in names if n not in GPU_HARDWARE_PATH + GPU_OFFLINE]
+    assert unknown == []
 
 
 def test_lint_catches_each_banned_form():

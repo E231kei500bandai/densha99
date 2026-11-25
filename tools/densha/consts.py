@@ -81,6 +81,11 @@ Z_FAR = 174_762                 # floor(2^24 / (R_OBJ_MIN << RQ_FRAC))
 Z_BITS = 18                     # an object depth that reaches the divide fits 18 bits
 DIV_REM_BITS = 19               # divider partial remainder (< 2 * Z_FAR)
 
+# register widths shared by the renderer and the VHDL (R34: moved here from render.py)
+ROW_BITS = 13                   # signed screen-row values for object extents (-4096..4095)
+COL_BITS = 11                   # unsigned column offsets from CX (0..2047)
+DEPTH_BITS = 25                 # signed depths relative to the camera, +-16.7 km
+
 PLATFORM_PLANE_SHIFT = 1        # platform top is a plane CAM_H >> 1 below the eye (h = CAM_H / 2)
 
 # track (mm from the centreline)
@@ -88,7 +93,7 @@ RAIL_HALF_GAUGE = 533           # 1067 mm gauge
 RAIL_HEAD_HALF = 32             # 64 mm rail head
 TIE_HALF_LEN = 1_000
 BALLAST_HALF = 1_700
-LATERAL_BITS = 12               # every lateral dimension above is < 4096 mm
+LATERAL_BITS = 13               # every lateral dimension above is < 8192 mm (R34: PLATFORM_BACK)
 TIE_PITCH_LOG2 = 11             # 2.048 m
 TIE_LEN_LOG2 = 9                # 512 mm tie: bits 10..9 of (ZLUT[r] + pos_mm) both 0 (R23)
 R_TIE_MIN = 45                  # below this a row spans > 512 mm and can skip a tie; draw the blend

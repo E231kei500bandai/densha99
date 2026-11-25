@@ -1,0 +1,175 @@
+"""Densha 99 3D engine: every number the engine twin and the Stage 1b VHDL share.
+
+Architecture §7b (rulings R37, R40). The flat renderer's numbers stay in
+../consts.py; this file is the 3D engine's own (R39, R40 condition 3).
+Integers only; importable with no side effects (R30). Tables that need
+division or floats are built offline in gpu/tables.py, gpu/textures.py and
+gpu/meshes.py.
+"""
+from collections import namedtuple
+
+# ------------------------------------------------------------------ buffers
+BW = 400                        # buffer columns: screen col >> 1
+BH = 210                        # buffer rows: (screen row - 80) >> 1
+VIEW_TOP = 80                   # first screen row of the 3D view
+VIEW_BOT = 499
+BUF_PIXELS = 84_000             # BW x BH
+COLOUR_BITS = 12                # RGB444 after the write dither
+KEY = 0x000                     # empty pixel: the scanline sky shows through
+KEY_SUBST = 0x001               # a drawn 0x000 is written as this
+
+# ------------------------------------------------------------------ camera
+SUB_BITS = 4                    # screen coordinates carry 4 subpixel bits
+SUB = 16
+FOCAL_LOG2 = 9                  # focal length 512 buffer px (= camera C's 1024 screen px)
+CXB = 200                       # buffer column of the optical axis
+HZB = 80                        # buffer row whose top edge is the horizon (screen row 240)
+EYE_H_DEFAULT = 1024            # mm above the rail top (R40: 1.0 m or 2.4 m from the look sheet)
+EYE_H_CHOICES = (1024, 2400)
+Z_NEAR = 2048                   # mm, near clip plane
+RZ_NUM_LOG2 = 30                # rz = floor(2^30 / z)
+RZ_BITS = 20                    # z >= Z_NEAR  ->  rz <= 2^19
+PROJ_SHIFT = RZ_NUM_LOG2 - SUB_BITS - FOCAL_LOG2     # 17: sx = CXB*16 + ((x*rz) >> 17)
+
+# ------------------------------------------------------------------ formats
+MODEL_BITS = 18                 # model vertex x, y, z: signed mm (7b said 16: ground
+                                # segments are 64 m long and the grass 98 m wide)
+UV_BITS = 16                    # model u, v: unsigned 12.4 texels
+WORLD_BITS = 25                 # world x, z: signed mm (route <= 16.7 km)
+CAM_X_BITS = 18                 # camera space x, signed mm (+-131 m)
+CAM_Y_BITS = 16                 # camera space y, signed mm (+-32 m)
+CAM_Z_BITS = 20                 # camera space z, signed mm (+-524 m)
+SCREEN_BITS = 21                # sx, sy: signed, 4 subpixel bits; |x| < 2^17 at z = Z_NEAR
+                                # projects to 2^19 subpixels, plus CXB*16: needs 21 (7b said 20)
+CLIP_T_BITS = 16                # near-clip parameter: 16-bit fraction (t = 2^16 is 1)
+UREL_BITS = 16                  # u, v after per-triangle rebasing: signed 12.4 (|u| < 2048 texels)
+TRI_UV_SPAN = 512 << SUB_BITS   # a triangle's u (or v) span, 12.4; meshes are built inside it
+IW_BITS = 20                    # interpolated 1/w after the per-triangle normalising shift
+UW_SHIFT = 14                   # u/w = (u * iw) >> 14
+UW_BITS = 23                    # signed
+GRAD_FRAC = 12                  # gradient fraction bits (per subpixel)
+GRAD_SAT = 1 << 30              # gradients saturate here (only slivers reach it)
+ACC_BITS = 56                   # attribute accumulators: start values reach a far guard-band vertex
+                                # the per-pixel value is clamped to the vertices' range (2 compares)
+AREA_REC_BITS = 22              # floor(2^40 / m), m = |area2| normalised to [2^19, 2^20)
+AREA_REC_NUM_LOG2 = 40
+
+# yaw: sine/cosine ROM, Q1.14, YAW_STEPS per full turn
+YAW_LOG2 = 12
+YAW_STEPS = 1 << YAW_LOG2
+TRIG_FRAC = 14
+TRIG_BITS = 16
+
+# route centreline (the camera pose is a function of pos_mm alone, R40)
+CL_LOG2 = 13                    # one entry per 8,192 mm of route
+
+# pixel reciprocal ROM: 2048 x 18, index = 12-bit rounded mantissa - 2048
+REC_PIX_ENTRIES = 2048
+REC_PIX_BITS = 18
+REC_PIX_NUM_LOG2 = 29           # entry = floor((2^29 - 1) / m)
+TEX_U_BOUND_Q4 = 4              # tested bound: |u - exact| <= 0.25 texel (4 in 12.4) for |u| <= 1024
+
+# depth: 12 bits, exponent 4 (of the true 1/w = rz), mantissa 8; nearer = larger; clear = 0
+DEPTH_BITS = 12
+DEPTH_E_BIAS = 11              # field = floor(log2 rz) - 10 for rz in [2^11, 2^20): 1..9;
+                                # rz below 2^11 is code 1, so 0 stays the clear value (7b's
+                                # bias 10 let a code of 0 be drawn)
+DEPTH_MANT_BITS = 8
+
+# texture sampling
+TEX_FRAC_BITS = 3               # bilinear fractions
+SHADE_BITS = 4                  # colour * (shade + 1) >> 4
+FOG_BITS = 4                    # c + (((fog - c) * f) >> 4)
+FOG_INDEX_SHIFT = 5             # fog table index = depth code >> 5 (128 entries)
+C6 = 6                          # internal channel bits (RGB666)
+HAZE = (42, 47, 53)             # RGB666, the pale blue-grey of the scanline mocks
+DRAIN_DEPTH = 16                # pixel pipeline stages between depth read and depth write
+
+# ------------------------------------------------------------------ limits (§7b, asserted)
+MAX_SETUP_TRIS = 1536
+MAX_RAST_TRIS = 1024
+FRAME_CYCLE_BUDGET = 600_000
+FRAME_CYCLES = 663_168
+
+# ------------------------------------------------------------------ cost model
+# The twin counts cycles with exactly these per-unit costs (R40 condition 6);
+# Stage 1b asserts the VHDL against the same table.
+Cost = namedtuple("Cost", "clear instance vertex vertex_latency clip setup span pixel drain")
+COST = Cost(
+    clear=1,            # per depth word: one write per cycle, 84,000 per frame
+    instance=8,         # per instance in scene build: cull test, pose, yaw pair, 4 multiplies
+    vertex=1,           # per vertex: the vertex pipeline takes one vertex per cycle
+    vertex_latency=24,  # once per frame: rotation 2, projection divider 21, multiply 1
+    clip=4,             # per extra triangle made by the near clip (divider + lerps)
+    setup=24,           # per triangle set up (area, edges, 6 divides, 12 products, normalise)
+    span=4,             # per (triangle, row): edge DDA steps and the row's start values
+    pixel=1,            # per pixel tested: one per cycle through the pixel pipeline
+    drain=DRAIN_DEPTH,  # per rasterised triangle: the depth pipeline drains between triangles
+)
+
+# ------------------------------------------------------------------ resources (§7b)
+RAMB36_BITS = 36_864
+BUFFER_RAMB36 = 90              # two colour buffers and one depth buffer, 30 each
+BUFFER_RAMB36_MAX = 90
+ROM_RAMB36_MAX = 32             # textures + meshes + tables
+DSP_MAX = 64
+# DSP multipliers by unit (a 38-bit product counts 2): the sum is asserted <= DSP_MAX
+DSP_UNITS = (
+    ("instance pose: 4 multiplies (shared with the vertex yaw in scene build)", 0),
+    ("vertex yaw: 4 multiplies", 4),
+    ("projection: x*rz, y*rz, 38-bit", 4),
+    ("near clip lerps", 2),
+    ("setup: edge products and gradients, 66-bit, time-shared", 12),
+    ("pixel: u = uw*w, v = vw*w, 41-bit", 4),
+    ("scan-out", 0),
+)
+
+# ------------------------------------------------------------------ look choices (R40 condition 4)
+Look = namedtuple("Look", "dither eye_h smooth")
+DITHERS = ("bayer4", "bayer2", "none")
+SMOOTHS = ("off", "h", "hv")     # scan-out: none, horizontal 2-tap, horizontal + vertical 2-tap
+LOOK_DEFAULT = Look(dither="bayer4", eye_h=EYE_H_DEFAULT, smooth="h")   # R41: smoothing on
+BAYER4 = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
+BAYER2 = ((0, 2), (3, 1))
+
+# ------------------------------------------------------------------ data shapes
+# A texture: levels[L] is an (h >> L, w >> L) array of 4-bit indices, palette 16 RGB666
+# triples; cut = index 0 is transparent (cut-out triangles sample nearest).
+Texture = namedtuple("Texture", "name levels palette cut")
+# A model: verts (n, 3) signed mm, uvs (n, 2) 12.4 texels, tris (m, 3) indices,
+# tex (m,) texture ids, shade (m, 2) 4-bit shades (plain, mirrored), flags (m,) bit 0
+# two-sided, bit 1 cut-out.
+Model = namedtuple("Model", "name verts uvs tris tex shade flags radius")
+# An instance: model id, world x / y / z (mm), yaw (YAW_STEPS index), mirror bit.
+Instance = namedtuple("Instance", "model wx wy wz yaw mirror")
+FLAG_TWO_SIDED = 1
+FLAG_CUT = 2
+
+# ------------------------------------------------------------------ the world (mm, rail top = 0)
+BED_Y = -200                    # ballast top
+SHOULDER_X = 1700               # ballast top edge
+TOE_X = 2500                    # foot of the ballast slope
+GRASS_Y = -600                  # embankment ground level
+RAIL_X = 533                    # rail centre (1067 mm gauge)
+RAIL_HALF = 32                  # rail head half width (near segments)
+RAIL_H = 170                    # rail top above the sleeper top
+SLEEPER_Y = -170                # sleeper top
+SLEEPER_HALF = 1000
+SLEEPER_LEN = 400               # along the track
+SLEEPER_PITCH_LOG2 = 11         # 2,048 mm
+# ground ladder: (segment length log2, first z, end z) relative to the camera
+LADDER = ((12, -4096, 65536), (14, 65536, 262144), (16, 262144, 524288))
+SLEEPER_GROUP_LOG2 = 14         # one sleeper model = 8 sleepers, 16,384 mm
+SLEEPER_END = 65536             # sleepers as geometry nearer than this
+TOWER_PITCH_LOG2 = 15           # 32,768 mm, as the flat picture's gantries
+TOWER_X = -3000                 # mast centre, left of the track
+TOWER_NEAR = 98304              # full model nearer than this, plain far model beyond
+TOWER_END = 344064              # no towers beyond this depth
+WIRE_Y = 5000                   # contact wire height
+MESS_Y = 6300                   # messenger wire height at the masts
+MESS_SAG = 900                  # messenger sag at mid-span
+WIRE_PIECE_LOG2 = 13            # wires are drawn in 8,192 mm pieces
+WIRE_END = 327680
+WIRE_W_LOG2 = (5, 6, 7, 8, 9, 10)   # width classes 32 .. 1024 mm; a piece takes the smallest
+                                    # class >= its far depth >> FOCAL_LOG2 (at least 1 px)
+SCENE_Z_FAR = 344064            # instances beyond this are not built (fog >= 13/16)
