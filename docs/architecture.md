@@ -60,7 +60,7 @@ No floating point exists anywhere, including the twin's hardware path.
 | Distance to stop line | `dist_mm` | `signed(24 downto 0)` | mm; positive = short of the line, negative = past it |
 | Game clock | `time_bcd` | `unsigned(15 downto 0)` | BCD `M SS T` (tenths) |
 
-The integration step is exactly `vel <= vel + traction − (drag + brake)`, saturating at 0, then `pos_q <= pos_q + vel` with the new `vel`, saturating at 2^40 − 1. No scaling inside the step. There is no upper clamp: the highest reachable speed is bounded by the P6 cut-out (`VEL_MAX` = 30,194,259 UV, just over 100 km/h), asserted below 2^26 at elaboration and checked every frame in the testbench. Drag is subtracted every frame, at rest too, where the clamp at 0 absorbs it. Traction is applied only with the brake at B0, no emergency or ATS brake, and `vel` below the notch's cut-out; `power_cut` is raised when a power notch is set together with any brake, emergency or ATS brake (ruling R47).
+The integration step is exactly `vel <= vel + traction − (drag + brake)`, saturating at 0, then `pos_q <= pos_q + vel` with the new `vel`, saturating at 2^40 − 1. No scaling inside the step. There is no upper clamp: the highest reachable speed is bounded by the P6 cut-out (`VEL_MAX` = `CUT(6) + DRAG_UV − 1 + POWER_UV(6) − DRAG_UV` = 30,194,509 UV, just over 100 km/h), asserted below 2^26 at elaboration and checked every frame in the testbench. Drag is subtracted every frame, at rest too, where the clamp at 0 absorbs it. Traction is applied only with the brake at B0, no emergency or ATS brake, and `vel < CUT(p) + DRAG_UV`, so that under power the speed never falls below the cut-out and the readout holds steady at it (ruling R49); `power_cut` is raised when a power notch is set together with any brake, emergency or ATS brake (ruling R47).
 
 Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
 
@@ -87,7 +87,7 @@ Conversion constants (computed offline, from `FRAME_CYCLES / CLK_PIX_HZ`):
 | B8 | 4.4 | 22 017 | | | | | |
 | EB / ATS | 5.5 | 27 521 | | | | | |
 
-Brake rates are from `docs/rules/arcade-physics.md`. Power rates were not specified anywhere; these are the orchestrator's (open-decisions §5). A power notch applies its rate while `vel` is below its cut-out and nothing above it, so the train settles at the cut-out speed. Sanity check that the numbers make a game: 45 km/h to a stand at B4 takes 137 m with drag (141 m without), inside the 150 m brake zone.
+Brake rates are from `docs/rules/arcade-physics.md`. Power rates were not specified anywhere; these are the orchestrator's (open-decisions §5). A power notch applies its rate while `vel` is below its cut-out plus one frame of drag and nothing above that, so the train settles at the cut-out speed and never dips under it. Sanity check that the numbers make a game: 45 km/h to a stand at B4 takes 137 m with drag (141 m without), inside the 150 m brake zone.
 
 ---
 
