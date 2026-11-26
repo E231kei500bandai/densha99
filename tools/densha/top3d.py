@@ -109,3 +109,34 @@ def probes(views, e0, look=G.LOOK_DEFAULT):
 
 def equal_frames(a, b):
     return bool(np.array_equal(a, b))
+
+
+def look_sheet3d(rows, path):
+    """The Look of Stage 5b: per row, the frame rebuilt from densha_top's VGA pins (3D
+    build, nvc), the twin's frame (top_drive's views through the engine twin) and their
+    difference (black where equal, magenta where not). rows: [(label, pins, twin)]."""
+    import os
+    from PIL import Image, ImageDraw
+
+    def rgb(f):
+        f = np.asarray(f).astype(np.uint16)
+        return (np.stack([(f >> 8) & 0xF, (f >> 4) & 0xF, f & 0xF], axis=-1) * 17).astype(np.uint8)
+
+    w, h, top = 400, 300, 22
+    sheet = Image.new("RGB", (3 * w + 40, len(rows) * (h + top + 8) + 30), (24, 24, 28))
+    d = ImageDraw.Draw(sheet)
+    d.text((10, 8), "VGA pins of densha_top, 3D build (nvc)            twin (game twins -> engine twin)"
+                    "                     difference", fill=(230, 230, 230))
+    for i, (label, got, want) in enumerate(rows):
+        y = 30 + i * (h + top + 8)
+        diff = np.asarray(got) != np.asarray(want)
+        n = int(diff.sum())
+        d.text((10, y), "{}: {}".format(label, "identical" if n == 0 else "{} pixels differ".format(n)),
+               fill=(230, 230, 230))
+        dim = np.zeros(diff.shape + (3,), dtype=np.uint8)
+        dim[diff] = (255, 0, 255)
+        for j, im in enumerate((rgb(got), rgb(want), dim)):
+            sheet.paste(Image.fromarray(im).resize((w, h), Image.NEAREST), (10 + j * (w + 10), y + top))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    sheet.save(path)
+    return path

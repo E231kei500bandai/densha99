@@ -132,10 +132,16 @@ def compare_probe(plan, got):
     return {"engine": (bad + held, total, first or (got["RX"][:2] or None))}
 
 
-def run3d(plan, name, files=None):
+def run3d(plan, name, files=None, rerun=True, timeout=1800):
+    """Simulate the plan in the 3D build (or, rerun False, re-compare the output a
+    previous run left in build/<name>/) and compare everything."""
     d = nvc_util.build_dir(name)
     g = dict(G3D, OUTF3D=os.path.join(d, "out3d.txt"))
-    rec, dumps, secs = S5.run_top(plan, name, files=files or S5.FILES, generics=g)
+    if rerun:
+        rec, dumps, secs = S5.run_top(plan, name, files=files or S5.FILES, generics=g, timeout=timeout)
+    else:
+        rec, dumps = S5.load_run(plan, name)
+        secs = float("nan")
     res, _ = S5.compare(plan, rec, dumps, pictures=pictures3d)
     res.update(compare_probe(plan, load_probe(name)))
     S5.report(name, plan, res, secs)
@@ -190,4 +196,49 @@ def test_s5b_lock_drop_3d():
     _, cycles, _ = T3.sequence(views[:k + 1])
     assert 0 < off < cycles[k], "the drop is not inside a job"
     res, _ = run3d(plan, "s5b_lock_drop")
+    assert_clean3d(res)
+
+
+# ------------------------------------------------------------------ M5: the full sequence in 3D
+FULL = bool(os.environ.get("S5B_FULL"))
+RECOMPARE = bool(os.environ.get("S5B_RECOMPARE"))
+LOOK3D = os.path.join(nvc_util.PROJECT, "docs", "s5b", "pins3d_vs_twin.png")
+
+
+def full3d_plan():
+    """Stage 5a's full sequence (about 149 frames) in the 3D build, dumping the departure
+    (frames 0, 3, 6, 30, 70), every whole frame while the train starts (124..140), and
+    the seven frames after CPU_RESETN (segment 1, 0..6)."""
+    p = T.full_plan()
+    p.dumps = []
+    for si, ks in ((0, [0, 3, 6, 30, 70] + list(range(124, 141))), (1, list(range(7)))):
+        for k in ks:
+            p.dumps.append((p.segs[si].e0 + k * T.F, len(p.dumps), si, k))
+    return p
+
+
+@pytest.mark.nvc
+@pytest.mark.skipif(not (FULL or RECOMPARE),
+                    reason="once, at the gate: about 2 h 20 min of nvc (S5B_FULL=1); "
+                           "S5B_RECOMPARE=1 re-compares the saved output in build/s5b_full3d")
+def test_s5b_full_sequence_3d():
+    """M5: the whole Stage 5a sequence through the pins in 3D. The train starts moving
+    at frame 126, so frames 127..140 are where a picture one frame late would differ
+    (by 7,000 to 21,000 pixels each, measured on the twin); every dumped frame, every
+    engine event, and every other pin against the twins. S5_LOOK=1 also writes
+    docs/s5b/pins3d_vs_twin.png."""
+    plan = full3d_plan()
+    # about 149 frames at 56 s: past nvc_util's 30-minute default
+    res, _ = run3d(plan, "s5b_full3d", rerun=not RECOMPARE, timeout=3 * 3600)
+    if os.environ.get("S5_LOOK"):
+        rec, dumps = S5.load_run(plan, "s5b_full3d")
+        want = pictures3d(plan)
+        rows = []
+        for si, k, label in ((0, 30, "departure, shutter opening"),
+                             (0, 130, "the train starting: picture at pos 2 mm"),
+                             (0, 136, "picture at pos 10 mm"),
+                             (1, 0, "after CPU RESET: calibration, no picture yet")):
+            n = [x[1] for x in plan.dumps if x[2] == si and x[3] == k][0]
+            rows.append(("segment {} frame {}: {}".format(si, k, label), dumps[n], want["f%d" % n]))
+        print("look:", T3.look_sheet3d(rows, LOOK3D))
     assert_clean3d(res)

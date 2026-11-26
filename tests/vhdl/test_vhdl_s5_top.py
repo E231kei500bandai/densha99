@@ -51,7 +51,7 @@ TICK = 1024
 QUARTER = T.F >> 2
 
 
-def run_top(plan, name, files=FILES, generics=None):
+def run_top(plan, name, files=FILES, generics=None, timeout=1800):
     d = nvc_util.build_dir(name)
     stim = os.path.join(d, "stim.txt")
     plan.write(stim)
@@ -61,7 +61,7 @@ def run_top(plan, name, files=FILES, generics=None):
             os.remove(os.path.join(d, f))
     g = dict(STIM=stim, OUTF=outf, DUMP_PREFIX=os.path.join(d, "dump"))
     g.update(generics or {})
-    out, secs, _ = nvc_util.simulate(files, "tb_s5_top", name, g)
+    out, secs, _ = nvc_util.simulate(files, "tb_s5_top", name, g, timeout=timeout)
     rec, dumps = load_run(plan, name)
     return rec, dumps, secs
 
