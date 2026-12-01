@@ -763,3 +763,34 @@ def test_negative_slack_pass_that_fails_puts_the_routed_bitstream_back(tmp_path)
     vo = tmp_path / "vivado_out"
     assert (vo / "densha_top.bit").read_text() == "bitstream 1\n"
     assert "the post-route pass failed" in line_of(out, "Bitstream")
+
+
+# ------------------------------------------------------------------ Stage 5b M7
+@needs_tcl
+@pytest.mark.parametrize("argv", ["flat", "flat alt"])
+def test_flat_dry_run_without_a_failure_passes(tmp_path, argv):
+    """The control of the sweep below: with nothing failing the same run says PASS, so
+    "no RESULT PASS" there is the injected failure's doing."""
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV=argv, STUB_PICTURE="flat")
+    assert rc == 0 and "RESULT          PASS" in out and "could not check (" not in out, out[-2500:]
+
+
+@needs_tcl
+@pytest.mark.parametrize("argv", ["flat", "flat alt"])
+@pytest.mark.parametrize("cmd", REPORTS + QUERIES)
+def test_flat_dry_run_survives_an_error_in_every_report_and_query(tmp_path, cmd, argv):
+    """R66 for the flat build: each report command and summary query failing in turn
+    leaves the bitstream and summary in vivado_out_flat/, never says PASS, and no line
+    both could not check and passed."""
+    rc, out = dry_run(tmp_path, "build.tcl", cmd, ARGV=argv, STUB_PICTURE="flat")
+    assert rc == 0, out[-2500:]
+    flat = tmp_path / "vivado_out_flat"
+    assert (flat / "densha_top.bit").read_text() == "bitstream 1\n"
+    assert "BUILD_DONE: summary in vivado_out_flat/summary.txt" in out
+    assert not (tmp_path / "vivado_out").exists()
+    assert "could not check" in out or "not written" in out, out[-2500:]
+    assert "FAILED AT" not in out
+    for text in (out, (flat / "summary.txt").read_text()):
+        assert "RESULT          INCOMPLETE" in text and "RESULT          PASS" not in text, text[-2500:]
+        for line in text.splitlines():
+            assert not ("could not check" in line and line.rstrip().endswith("PASS")), line
