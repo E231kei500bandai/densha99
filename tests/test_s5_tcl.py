@@ -84,22 +84,50 @@ def test_every_read_is_vhdl2008_and_the_targets():
     assert "expr {2 * $n_in + 2}" in text          # ASYNC_REG count derived, not typed
     assert re.search(r"synth_design [^\n]*-keep_equivalent_registers", text)   # R66 item 8
     with open(os.path.join(ROOT, "scripts", "program.tcl")) as f:
-        assert "vivado_out densha_top.bit" in f.read()
+        text = f.read()
+    assert "vivado_out" in text and "vivado_out_flat" in text and "densha_top.bit" in text
 
 
 # ------------------------------------------------------------------ dry runs
 STUBS = r"""
 set ::fail_at [expr {[info exists ::env(FAIL_AT)] ? $::env(FAIL_AT) : ""}]
-proc stubfail {name} { if {$::fail_at eq $name} { error "stub error in $name" } }
+proc stubfail {name} { if {[lsearch -exact $::fail_at $name] >= 0} { error "stub error in $name" } }
+# a report or checkpoint stub leaves its file, as Vivado would (-file <path>, or the last word)
+proc stub_touch {args} {
+    set i [lsearch -exact $args -file]
+    set p [expr {$i >= 0 ? [lindex $args [expr {$i + 1}]] : [lindex $args end]}]
+    if {$p ne "" && [file isdirectory [file dirname $p]]} { close [open $p w] }
+}
 proc version {args} { stubfail version; return "2099.1" }
 foreach c {read_vhdl read_xdc opt_design place_design phys_opt_design route_design
-           write_checkpoint report_timing_summary report_utilization report_drc report_methodology
-           report_io report_high_fanout_nets report_clock_utilization report_cdc report_datasheet
-           check_timing close_design open_hw_manager connect_hw_server
+           close_design open_hw_manager connect_hw_server
            open_hw_target current_hw_device refresh_hw_device set_property program_hw_devices} {
     proc $c {args} "stubfail $c; return {}"
 }
-proc write_bitstream {args} { stubfail write_bitstream; puts STUB_BITSTREAM_WRITTEN; return {} }
+foreach c {write_checkpoint report_timing_summary report_utilization report_drc report_methodology
+           report_io report_high_fanout_nets report_clock_utilization report_cdc report_datasheet
+           check_timing report_route_status} {
+    proc $c {args} "stubfail $c; stub_touch {*}\$args; return {}"
+}
+# phys_opt_design_post names the second call (the post-route pass) so it can fail alone
+set ::stub_physopt 0
+proc phys_opt_design {args} {
+    stubfail phys_opt_design
+    if {[incr ::stub_physopt] >= 2} { stubfail phys_opt_design_post }
+    return {}
+}
+# each bitstream written is a file holding its number: "bitstream 1", "bitstream 2", ...
+set ::stub_bits 0
+proc write_bitstream {args} {
+    stubfail write_bitstream
+    puts STUB_BITSTREAM_WRITTEN
+    set p [lindex $args end]
+    incr ::stub_bits
+    foreach f [list $p [file rootname $p].bin] {
+        if {[file isdirectory [file dirname $f]]} { set h [open $f w]; puts $h "bitstream $::stub_bits"; close $h }
+    }
+    return {}
+}
 # synth_design: the probe's MODE=n generic; PROBE_STUB picks how this "Vivado" behaves
 set ::probe_stub [expr {[info exists ::env(PROBE_STUB)] ? $::env(PROBE_STUB) : "asserts"}]
 proc synth_design {args} {
@@ -111,6 +139,7 @@ proc synth_design {args} {
     set i [lsearch $args -generic]
     if {$i < 0} { set ::last_generic ""; return {} }
     set ::last_generic [lindex $args [expr {$i + 1}]]
+    puts "STUB_SYNTH_GENERIC $::last_generic"
     if {![regexp {MODE=(\d)} [lindex $args [expr {$i + 1}]] -> mode]} { return {} }
     set texts {1 PROBE_CONCURRENT_ASSERT 2 PROBE_FUNCTION_ASSERT 3 PROBE_WHILE_ASSERT}
     switch -- $::probe_stub {
@@ -137,8 +166,11 @@ proc get_cells {args} { stubfail get_cells;
     set f [lindex $args end]
     set is3d [expr {$::stub_pic eq "3d"}]
     if {[string match *probe_*_q* $f]} {
-        set took [expr {![info exists ::env(PROBE_BOOL_STUB)] || $::env(PROBE_BOOL_STUB) ne "ignores"}]
-        set val [expr {($took && [string match *G_B=false* $::last_generic]) ? "false" : "true"}]
+        # PROBE_BOOL_STUB: taken (both spellings), ignores (neither), alt_only (only 1'b0)
+        set how [expr {[info exists ::env(PROBE_BOOL_STUB)] ? $::env(PROBE_BOOL_STUB) : "taken"}]
+        set took [expr {($how eq "taken" && [string match *G_B=false* $::last_generic])
+                        || ($how ne "ignores" && [string match *G_B=1'b0* $::last_generic])}]
+        set val [expr {$took ? "false" : "true"}]
         return [expr {[string match *probe_${val}_q* $f] ? "cell0" : ""}]
     }
     if {[regexp {ORIG_REF_NAME == (\w+)} $f -> ent]} {
@@ -146,7 +178,11 @@ proc get_cells {args} { stubfail get_cells;
         return [list u_render/gen_3d/i_$ent]
     }
     if {[regexp {NAME =~ u_render/gen_3d/i_(\w+)/\*} $f -> ent]} {
-        if {[string match *RAMB36* $f]} { return [stub_n [expr {[dict get $::GPU_MEM_EXPECT $ent] / 2}]] }
+        if {[string match *RAMB36* $f]} {
+            # STUB_MEM_OFF: one engine memory built one RAMB36 short
+            set off [expr {[info exists ::env(STUB_MEM_OFF)] && $ent eq "gpu_mem_fb" ? 1 : 0}]
+            return [stub_n [expr {[dict get $::GPU_MEM_EXPECT $ent] / 2 - $off}]]
+        }
         if {[string match *RAMB18* $f]} { return [stub_n [expr {[dict get $::GPU_MEM_EXPECT $ent] % 2}]] }
         if {[string match *DSP48E1* $f]} { return [stub_n [dict get $::GPU_DSP_UNIT $ent]] }
         return {}
@@ -155,9 +191,13 @@ proc get_cells {args} { stubfail get_cells;
     if {[string match *RAMB18* $f]} { return {} }
     if {[string match *DSP48E1* $f]} {
         if {[string match *u_phys* $f]} { return {} }
-        return [stub_n [expr {$is3d ? $::GPU_DSP_EXPECT : 2}]]
+        set flat_dsp [expr {[info exists ::env(STUB_FLAT_DSP)] ? $::env(STUB_FLAT_DSP) : 2}]
+        return [stub_n [expr {$is3d ? $::GPU_DSP_EXPECT : $flat_dsp}]]
     }
-    if {[string match *RAM32* $f]} { return [stub_n [expr {$is3d ? 760 : 0}]] }
+    if {[string match *RAM32* $f]} {
+        if {[info exists ::env(STUB_LUTRAM)]} { return [stub_n $::env(STUB_LUTRAM)] }
+        return [stub_n [expr {$is3d ? 760 : 0}]]
+    }
     if {[string match *MMCME2* $f]} { return mmcm0 }
     if {[string match *ASYNC_REG* $f]} { set l {}; for {set i 0} {$i < 38} {incr i} { lappend l ff_a$i }; return $l }
     if {[string match *OBUF* $f]} { return $::last_port_buf }
@@ -165,7 +205,12 @@ proc get_cells {args} { stubfail get_cells;
     if {[string match *LD* $f]} { return {} }
     return {c1 c2 c3}
 }
-proc get_nets {args} { stubfail get_nets; set o [lindex $args end]; set ::last_port_buf [expr {$o eq "AUD_PWM" ? "obuft0" : "obuf0"}]; return net0 }
+proc get_nets {args} { stubfail get_nets; set o [lindex $args end];
+    # the routed-status check: STUB_UNROUTED nets left unrouted (default none)
+    if {[string match *ROUTE_STATUS* $o]} {
+        return [stub_n [expr {[info exists ::env(STUB_UNROUTED)] ? $::env(STUB_UNROUTED) : 0}]]
+    }
+    set ::last_port_buf [expr {$o eq "AUD_PWM" ? "obuft0" : "obuf0"}]; return net0 }
 proc get_pins {args} { stubfail get_pins; return pin0 }
 proc get_clocks {args} { stubfail get_clocks; return clk0 }
 proc get_files {args} { stubfail get_files; return file0 }
@@ -186,7 +231,7 @@ proc get_property {name obj} {
     stubfail get_property
     switch -- $name {
         PERIOD { return 25.000 }
-        SLACK { return 0.512 }
+        SLACK { return [expr {[info exists ::env(STUB_SLACK)] ? $::env(STUB_SLACK) : 0.512}] }
         REF_NAME {
             if {[string match ff* $obj]} { return FDRE }
             if {$obj eq "obuft0"} { return OBUFT }
@@ -375,7 +420,8 @@ def test_build_dry_run_3d_summary_lines(tmp_path):
                  "Picture         3D (G_3D true): renderer block RAM 120",
                  "Block RAM       120 of 135 RAMB36", "renderer 120, table 120  PASS",
                  "Engine memories", "Engine DSPs", "gpu_setup 14/14",
-                 "LUT-RAM         760 primitives (table 760", "Synthesis log   memory in registers 0, latch messages 0  PASS",
+                 "LUT-RAM         760 primitives (table 760",
+                 "Synthesis log   memory in registers 0 (engine memories 0), latch messages 0  PASS",
                  "Removed logic   0 messages", "Shipped generics", "not at their defaults: none  PASS",
                  "Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design",
                  "RESULT          PASS"):
@@ -406,7 +452,7 @@ def test_flat_build_that_came_out_3d_fails_the_picture_line(tmp_path):
 def test_flat_synthesis_passes_the_generic():
     with open(BUILD) as f:
         text = f.read()
-    assert '[list -generic G_3D=false]' in text
+    assert '[list -generic $flat_value]' in text and '"G_3D=1\'b0" : "G_3D=false"' in text
     assert re.search(r"synth_design -top \$top [^\n]*\{\*\}\$synth_generic", text)
 
 
@@ -426,10 +472,10 @@ def test_memory_in_registers_in_the_log_fails_and_removed_logic_is_named(tmp_pat
     log = ("INFO: something\n"
            "WARNING: [Synth 8-3332] Sequential element (u_render/a_reg[3]) is unused and will be removed from module x.\n"
            "WARNING: [Synth 8-6014] Unused sequential element b_reg was removed.  [y.vhd:3]\n"
-           "WARNING: [Synth 8-5858] RAM vcache_reg from Abstract Data Type (record/struct) for this pattern/configuration is not supported. This will most likely be implemented in registers\n")
+           "WARNING: [Synth 8-5858] RAM cache_reg from Abstract Data Type (record/struct) for this pattern/configuration is not supported. This will most likely be implemented in registers\n")
     rc, out = dry_run(tmp_path, "build.tcl", LOG_TEXT=log)
     assert rc == 0
-    assert "Synthesis log   memory in registers 1, latch messages 0  FAIL" in out, out[-3000:]
+    assert "Synthesis log   memory in registers 1 (engine memories 1), latch messages 0  FAIL" in out, out[-3000:]
     assert "Removed logic   2 messages" in out and "u_render/a_reg[3], b_reg" in out
     assert "RESULT          FAIL (first failing line: synthesis log" in out
 
@@ -473,3 +519,247 @@ def test_probe_bool_entity_names_its_registers():
     with open(os.path.join(ROOT, "scripts", "probe", "probe_bool.vhd")) as f:
         text = f.read()
     assert "probe_true_q" in text and "probe_false_q" in text and "G_B : boolean := true" in text
+
+
+# ------------------------------------------------------------------ Stage 5b M6 (ruling R76)
+REG_FILE = ("WARNING: [Synth 8-5858] RAM f_g_reg from Abstract Data Type (record/struct) for this "
+            "pattern/configuration is not supported. This will most likely be implemented in registers\n")
+
+
+def line_of(out, key):
+    return [l for l in out.splitlines() if l.startswith(key)][0]
+
+
+@needs_tcl
+def test_register_file_outside_the_engine_is_warn_not_fail(tmp_path):
+    """R76 (1): densha_render's six-entry slot array f_g is meant to be registers. A
+    memory-in-registers message that names no engine memory, with the engine's memory
+    and LUT-RAM counts as the table, is WARN with the line printed; the build passes."""
+    rc, out = dry_run(tmp_path, "build.tcl", LOG_TEXT=REG_FILE)
+    assert rc == 0
+    line = line_of(out, "Synthesis log")
+    assert "memory in registers 1 (engine memories 0)" in line and line.endswith("WARN"), line
+    assert "   WARNING: [Synth 8-5858] RAM f_g_reg" in out
+    assert "RESULT          PASS (WARN, worth a look: synthesis log)" in out, out[-1500:]
+
+
+@needs_tcl
+@pytest.mark.parametrize("name", ["u_render/gen_3d/u_core/u_fb/u_c0/mem_reg", "cache_reg", "fla_reg",
+                                  "q_reg", "gpu_mem_texe"])
+def test_memory_in_registers_naming_an_engine_memory_fails(tmp_path, name):
+    log = "WARNING: [Synth 8-4767] Trying to implement RAM '{}' in registers. Block RAM or DRAM implementation is not possible\n".format(name)
+    rc, out = dry_run(tmp_path, "build.tcl", LOG_TEXT=log)
+    assert rc == 0
+    line = line_of(out, "Synthesis log")
+    assert "(engine memories 1)" in line and line.endswith("FAIL"), line
+    assert "RESULT          FAIL (first failing line: synthesis log" in out
+
+
+@needs_tcl
+@pytest.mark.parametrize("env", [{"STUB_LUTRAM": "100"}, {"STUB_MEM_OFF": "1"}])
+def test_memory_in_registers_with_the_engine_counts_off_fails(tmp_path, env):
+    """R76 (1): the same harmless-looking message is FAIL when the engine's memory or
+    LUT-RAM count line is also off (a memory that went to registers under another name)."""
+    rc, out = dry_run(tmp_path, "build.tcl", LOG_TEXT=REG_FILE, **env)
+    assert rc == 0
+    line = line_of(out, "Synthesis log")
+    assert "(engine memories 0)" in line and line.endswith("FAIL"), line
+    assert "RESULT          FAIL" in out
+
+
+def test_no_other_signal_shares_an_engine_memory_name():
+    """The names the log rule treats as engine memories (mem, cache, fla, q) are array
+    signals only in the engine; anything else of that name is not an array."""
+    for f in sorted(os.listdir(os.path.join(ROOT, "src"))):
+        if not f.endswith(".vhd") or f.startswith("gpu_"):
+            continue
+        with open(os.path.join(ROOT, "src", f)) as fh:
+            text = re.sub(r"--[^\n]*", "", fh.read())
+        for m in re.finditer(r"^\s*signal\s+([\w\s,]+):\s*(\w+)", text, re.M | re.I):
+            names = [n.strip().lower() for n in m.group(1).split(",")]
+            if set(names) & {"mem", "cache", "fla", "q"}:
+                assert m.group(2).lower() in ("std_logic_vector", "std_logic", "unsigned", "signed"), (f, m.group(0))
+
+
+@needs_tcl
+def test_flat_build_writes_to_its_own_folder(tmp_path):
+    """R76 (2e): the flat build cannot replace the 3D bitstream or summary."""
+    out3d = tmp_path / "vivado_out"
+    rc, out = dry_run(tmp_path, "build.tcl")
+    assert rc == 0
+    bit3d = (out3d / "densha_top.bit").read_text()
+    sum3d = (out3d / "summary.txt").read_text()
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="flat")
+    assert rc == 0, out[-2000:]
+    flat = tmp_path / "vivado_out_flat"
+    assert (flat / "densha_top.bit").exists() and (flat / "summary.txt").exists()
+    assert (flat / "timing_summary.rpt").exists()
+    assert (out3d / "densha_top.bit").read_text() == bit3d
+    assert (out3d / "summary.txt").read_text() == sum3d
+    assert "BITSTREAM_OK: vivado_out_flat/densha_top.bit" in out
+    assert "Bitstream       vivado_out_flat/densha_top.bit" in out
+    assert "BUILD_DONE: summary in vivado_out_flat/summary.txt" in out
+    assert "zip vivado_out_flat/" in out and "vivado_out/" not in out
+
+
+@needs_tcl
+def test_program_loads_the_bitstream_it_is_asked_for(tmp_path):
+    """R76 (2e): program.tcl loads vivado_out/ by default, vivado_out_flat/ with
+    -tclargs flat, and prints which bitstream it programmed."""
+    for d in ("vivado_out", "vivado_out_flat"):
+        os.makedirs(os.path.join(str(tmp_path), d))
+    open(os.path.join(str(tmp_path), "vivado_out", "densha_top.bit"), "w").close()
+    rc, out = dry_run(tmp_path, "program.tcl")
+    assert rc == 0 and "PROGRAM_OK" in out
+    assert "PROGRAMMED: the 3D picture, vivado_out/densha_top.bit" in out, out
+    rc, out = dry_run(tmp_path, "program.tcl", ARGV="flat")
+    assert rc == 1 and "PROGRAM FAILED AT: finding the bitstream" in out, out
+    assert "scripts/build.tcl -tclargs flat" in out and "PROGRAMMED" not in out
+    open(os.path.join(str(tmp_path), "vivado_out_flat", "densha_top.bit"), "w").close()
+    rc, out = dry_run(tmp_path, "program.tcl", ARGV="flat")
+    assert rc == 0 and "PROGRAMMED: the FLAT fallback picture, vivado_out_flat/densha_top.bit" in out, out
+
+
+FAIL_REPORTS = ["fail_drc.rpt", "fail_utilization.rpt", "fail_timing_summary.rpt", "fail.dcp"]
+
+
+@needs_tcl
+@pytest.mark.parametrize("cmd,step,route", [("place_design", "placement", False),
+                                            ("route_design", "routing", True),
+                                            ("write_bitstream", "bitstream", True)])
+def test_late_failure_leaves_reports_and_names_them(tmp_path, cmd, step, route):
+    """R76 (3): a step that fails after synthesis writes what reports it can before the
+    script exits, and the message names them."""
+    rc, out = dry_run(tmp_path, "build.tcl", cmd)
+    assert rc == 1 and "FAILED AT: " + step in out, out[-1500:]
+    want = FAIL_REPORTS + (["fail_route_status.rpt"] if route else [])
+    line = line_of(out, "Reports written before stopping")
+    for f in want:
+        assert f in line, (f, line)
+        assert (tmp_path / "vivado_out" / f).exists(), f
+    assert ("fail_route_status.rpt" in line) == route
+    text = (tmp_path / "vivado_out" / "summary.txt").read_text()
+    assert "FAILED AT: " + step in text and "Reports written before stopping" in text
+
+
+@needs_tcl
+def test_a_report_that_fails_while_stopping_is_named_and_the_rest_are_written(tmp_path):
+    rc, out = dry_run(tmp_path, "build.tcl", "place_design report_drc")
+    assert rc == 1 and "FAILED AT: placement" in out
+    assert "fail_drc.rpt" not in line_of(out, "Reports written before stopping")
+    assert "fail_drc.rpt" in line_of(out, "Reports not written")
+    assert (tmp_path / "vivado_out" / "fail.dcp").exists()
+
+
+@needs_tcl
+def test_early_failure_attempts_no_reports(tmp_path):
+    rc, out = dry_run(tmp_path, "build.tcl", "synth_design")
+    assert rc == 1 and "FAILED AT: synthesis" in out
+    assert "Reports written before stopping" not in out
+    assert not (tmp_path / "vivado_out" / "fail.dcp").exists()
+
+
+@needs_tcl
+def test_unrouted_nets_stop_at_routing_with_the_count(tmp_path):
+    """R76 (3): route_design can finish with nets unrouted without erroring; the build
+    stops at routing with the count instead of at write_bitstream's DRC."""
+    rc, out = dry_run(tmp_path, "build.tcl", STUB_UNROUTED="7")
+    assert rc == 1 and "FAILED AT: routing" in out, out[-1500:]
+    assert "7 nets" in out and "congestion" in out
+    assert "STUB_BITSTREAM_WRITTEN" not in out
+    assert "fail_route_status.rpt" in line_of(out, "Reports written before stopping")
+
+
+@needs_tcl
+def test_flat_picture_needs_the_renderers_two_dsps(tmp_path):
+    """R76 (5): 0 block RAM under u_render passes only with positive evidence that the
+    name filter finds the renderer: its two DSPs. A filter that silently matched nothing
+    (0 block RAM, 0 DSP) is could not check, never PASS."""
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="flat", STUB_FLAT_DSP="0")
+    assert rc == 0
+    line = line_of(out, "Picture")
+    assert "could not check" in line and not line.endswith("PASS"), line
+    assert "RESULT          INCOMPLETE" in out
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="flat")
+    assert "renderer block RAM 0, want 0; renderer DSP 2, want 2  PASS" in line_of(out, "Picture")
+
+
+@needs_tcl
+def test_flat_alt_passes_the_second_spelling(tmp_path):
+    """R76 (6): -tclargs flat alt gives the boolean as 1'b0 (both spellings from memory;
+    the probe says which this Vivado takes)."""
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat alt", STUB_PICTURE="flat")
+    assert rc == 0 and "STUB_SYNTH_GENERIC G_3D=1'b0" in out, out[:600]
+    rc, out = dry_run(tmp_path, "build.tcl", ARGV="flat", STUB_PICTURE="flat")
+    assert "STUB_SYNTH_GENERIC G_3D=false" in out
+
+
+@needs_tcl
+def test_probe_reports_the_second_spelling(tmp_path):
+    rc, out = dry_run(tmp_path, "build_probe.tcl")
+    assert "PROBE BOOL ALT: -generic G_B=1'b0 taken" in out and "PASS" in line_of(out, "PROBE BOOL ALT")
+    rc, out = dry_run(tmp_path, "build_probe.tcl", PROBE_BOOL_STUB="alt_only")
+    assert "BOOL GENERIC IGNORED" in line_of(out, "PROBE BOOL:")
+    assert "PASS" in line_of(out, "PROBE BOOL ALT") and "-tclargs flat alt" in out
+    rc, out = dry_run(tmp_path, "build_probe.tcl", PROBE_BOOL_STUB="ignores")
+    assert "BOOL GENERIC IGNORED" in line_of(out, "PROBE BOOL ALT")
+    assert "do not run the flat build" in out
+
+
+@needs_tcl
+def test_version_line_is_printed_when_the_zip_carries_one(tmp_path):
+    (tmp_path / "VERSION.txt").write_text("Densha 99, commit abc123def456 (2026-11-30)\nmore\n")
+    rc, out = dry_run(tmp_path, "build.tcl")
+    assert rc == 0 and "Version         Densha 99, commit abc123def456 (2026-11-30)" in out
+    os.remove(str(tmp_path / "VERSION.txt"))
+    rc, out = dry_run(tmp_path, "build.tcl")
+    assert rc == 0 and "Version         no VERSION.txt" in out and "RESULT          PASS" in out
+
+
+@needs_tcl
+def test_generic_map_with_a_test_value_fails_shipped_generics(tmp_path):
+    """R76 (9): a generic map that sets a test-only generic to anything but the generic
+    of the same name (G_STALL => 3, G_FLAT => true) is flagged."""
+    tmp = str(tmp_path)
+    shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(tmp, "scripts"))
+    os.symlink(os.path.join(ROOT, "constraints"), os.path.join(tmp, "constraints"))
+    shutil.copytree(os.path.join(ROOT, "src"), os.path.join(tmp, "src"))
+    p = os.path.join(tmp, "src", "gpu_j_core.vhd")
+    with open(p) as f:
+        text = f.read()
+    old = "G_LIMIT => G_LIMIT, G_STALL => G_STALL)"
+    assert text.count(old) == 1
+    with open(p, "w") as f:
+        f.write(text.replace(old, "G_LIMIT => G_LIMIT, G_STALL => 3)"))
+    rc, out = dry_run(tmp_path, "build.tcl")
+    line = line_of(out, "Shipped generics")
+    assert line.endswith("FAIL") and "gpu_j_core.vhd G_STALL => 3" in line, line
+    with open(p, "w") as f:
+        f.write(text)
+    rc, out = dry_run(tmp_path, "build.tcl")
+    assert line_of(out, "Shipped generics").endswith("PASS")
+
+
+@needs_tcl
+def test_negative_slack_keeps_both_bitstreams(tmp_path):
+    """R73 c, the reviewer's experiment (R76): slack -0.3 after routing. The routed
+    bitstream is kept as densha_top_route.bit, densha_top.bit is the second one, the
+    Bitstream line names it, RESULT is FAIL (setup timing) and the script exits 0."""
+    rc, out = dry_run(tmp_path, "build.tcl", STUB_SLACK="-0.3")
+    assert rc == 0, out[-2000:]
+    vo = tmp_path / "vivado_out"
+    assert (vo / "densha_top_route.bit").read_text() == "bitstream 1\n"
+    assert (vo / "densha_top.bit").read_text() == "bitstream 2\n"
+    assert (vo / "densha_top_route.bin").read_text() == "bitstream 1\n"
+    line = line_of(out, "Bitstream")
+    assert "after the post-route phys_opt pass" in line and "densha_top_route.bit" in line, line
+    assert "RESULT          FAIL (first failing line: setup timing" in out
+
+
+@needs_tcl
+def test_negative_slack_pass_that_fails_puts_the_routed_bitstream_back(tmp_path):
+    rc, out = dry_run(tmp_path, "build.tcl", "phys_opt_design_post", STUB_SLACK="-0.3")
+    assert rc == 0, out[-2000:]
+    vo = tmp_path / "vivado_out"
+    assert (vo / "densha_top.bit").read_text() == "bitstream 1\n"
+    assert "the post-route pass failed" in line_of(out, "Bitstream")

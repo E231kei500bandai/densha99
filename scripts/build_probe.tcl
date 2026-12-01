@@ -12,6 +12,8 @@
 # -generic G_B=false, to see whether this Vivado applies a boolean generic given that way
 # (the flat build is -tclargs flat, which passes -generic G_3D=false). The register that
 # survives synthesis names the value seen: probe_true_q or probe_false_q.
+# A third run spells it -generic G_B=1'b0 (PROBE BOOL ALT, for -tclargs flat alt; R76).
+# Both spellings are from memory. The last line says which flat command to use, if any.
 #   BOOL: false taken -> PASS; still true -> BOOL GENERIC IGNORED (do not trust a flat
 #   build; the summary's Picture line would also say FAIL); neither -> could not check.
 # Run from the project folder:   vivado -mode batch -source scripts/build_probe.tcl
@@ -77,7 +79,7 @@ if {!$zero_ok} {
 # -generic G_B=false (from memory: a register signal x becomes cell x_reg)
 set bsrc [file join $root scripts probe probe_bool.vhd]
 set seen {}
-foreach {case gen} {default {} false {-generic G_B=false}} {
+foreach {case gen} {default {} false {-generic G_B=false} alt {-generic G_B=1'b0}} {
     catch {close_design}
     if {[catch {
         read_vhdl -vhdl2008 $bsrc
@@ -93,12 +95,28 @@ foreach {case gen} {default {} false {-generic G_B=false}} {
 }
 set sd [dict get $seen default]
 set sf [dict get $seen false]
+set sa [dict get $seen alt]
 if {$sd eq "true" && $sf eq "false"} {
     lappend lines "PROBE BOOL: -generic G_B=false taken (default true, given false)  PASS"
 } elseif {$sd eq "true" && $sf eq "true"} {
     lappend lines "PROBE BOOL: -generic G_B=false IGNORED (still true): a flat build would be 3D  BOOL GENERIC IGNORED"
 } else {
     lappend lines "PROBE BOOL: could not check (default: $sd; given false: $sf)"
+}
+# the second spelling (R76; both are from memory), for -tclargs flat alt
+if {$sd eq "true" && $sa eq "false"} {
+    lappend lines "PROBE BOOL ALT: -generic G_B=1'b0 taken (default true, given 1'b0)  PASS"
+} elseif {$sd eq "true" && $sa eq "true"} {
+    lappend lines "PROBE BOOL ALT: -generic G_B=1'b0 IGNORED (still true)  BOOL GENERIC IGNORED"
+} else {
+    lappend lines "PROBE BOOL ALT: could not check (default: $sd; given 1'b0: $sa)"
+}
+if {$sd eq "true" && $sf eq "false"} {
+    lappend lines "flat build: use -tclargs flat"
+} elseif {$sd eq "true" && $sa eq "false"} {
+    lappend lines "flat build: use -tclargs flat alt (this Vivado takes only the second spelling)"
+} else {
+    lappend lines "flat build: do not run the flat build; send probe_summary.txt and vivado.log"
 }
 puts ""
 if {[catch {set vv [version -short]}]} { set vv "unknown version" }

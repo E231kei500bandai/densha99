@@ -1,10 +1,8 @@
 # Building Densha 99 and putting it on the board
 
-This page takes you from the zip file to the game running on your Nexys A7. You type two commands and wait. Nothing needs clicking in Vivado.
+This page takes you from the zip file to the game running on your Nexys A7. You type a few commands and wait. Nothing needs clicking in Vivado.
 
-Written by the Stage 5 coder (Claude Opus, generative AI) for Stage 5a. The scripts have **not been run in Vivado yet**: the machine they were written on has no Vivado, so your first run is their first test. If anything goes wrong, section 7 says what to send back.
-
-This build has the whole game with the flat picture. The 3D picture comes later (Stage 5b) and is built the same way.
+Written by the Stage 5 coders (Claude Opus, generative AI) for Stages 5a and 5b. The scripts have **not been run in Vivado yet**: the machine they were written on has no Vivado, so your first run is their first test. If anything goes wrong, section 7 says what to send back.
 
 ---
 
@@ -21,58 +19,77 @@ This build has the whole game with the flat picture. The 3D picture comes later 
 
 ## 2. Get the files
 
-The zip is named `densha99_3d_build_<date>.zip`. It sits in `dist/` in the project folder on the server and is made there by `python3 tools/s5_handoff.py`. Copy it to your PC. It builds the 3D picture, and the flat picture as a fallback (section 3).
+The zip is named `densha99_3d_build_<date>.zip`. It sits in `dist/` in the project folder on the server and is made there by `python3 tools/s5_handoff.py`. Copy it to your PC. It serves everything on this page: the synthesis check, the probe, the 3D build and the flat fallback build. Its `VERSION.txt` says which commit it was made from.
 
-Which zip is which:
-- `densha99_3d_build_<date>.zip`: the current design. The game with the 3D picture; the same files build the flat fallback.
-- `densha99_build_2026-11-25.zip` (also kept as `densha99_stage5a_flat_first_build.zip`): the flat-only design you were given for the first build. Nothing replaces or changes it; it can be made again from the tag `densha99-stage5a-handoff`. Use it only to repeat that first build.
+Which zip is which (each holds its own copy of these instructions, as old as the zip):
+- `densha99_3d_build_<date>.zip`: **the current design; use this one**, the newest date if there are several.
+- `densha99_build_2026-11-25.zip` (also kept as `densha99_stage5a_flat_first_build.zip`): the flat first build (Stage 5a), with its own older BUILD.md inside. Use it only to repeat that first build.
+- `densha99_3d_synth_check_2026-11-25.zip`: made from an earlier commit, and it holds an older `build.tcl`. It is for `scripts/synth_gpu.tcl` only. **Never run build.tcl from it.** If you have not run its check yet, use the new 3D zip for it instead.
 
 Everything in the zip is inside one folder, `densha99`. Extract it **to `C:\`** so that you get `C:\densha99`:
-- **Windows:** right-click the zip, choose **Extract All...**, change the destination box to `C:\` and press Extract. Windows suggests a folder named after the zip; if you keep that, you get `C:\densha99_3d_build_<date>\densha99` instead, which also works as long as you `cd` into the inner `densha99`. If `C:\densha99` already holds the first (flat) zip, delete that folder first, so no old file is left behind.
-- **Linux:** `unzip densha99_3d_build_<date>.zip -d ~` gives `~/densha99`.
+- **Windows:** right-click the zip, choose **Extract All...**, change the destination box to `C:\` and press Extract. Windows suggests a folder named after the zip; if you keep that, you get `C:\densha99_3d_build_<date>\densha99` instead, which also works as long as you `cd` into the inner `densha99`. **Delete any existing `C:\densha99` first**, whatever it held, so no old file is left behind (first copy out any `vivado_out` folder you have not sent yet).
+- **Linux:** delete any existing `~/densha99`, then `unzip densha99_3d_build_<date>.zip -d ~` gives `~/densha99`.
 
-Open `C:\densha99` (or `~/densha99`). Inside you should see exactly four folders: `src`, `constraints`, `scripts` and `docs`. This is the folder every command below is run from. Keep the path free of spaces, because Vivado dislikes them.
+Open `C:\densha99` (or `~/densha99`). Inside you should see exactly four folders, `src`, `constraints`, `scripts` and `docs`, and the file `VERSION.txt`. This is the folder every command below is run from. Keep the path free of spaces, because Vivado dislikes them.
 
-## 3. Build the bitstream
+## 3. The runs, in order
 
-There are two builds from the same files:
-- **The 3D picture** (the game as designed): `vivado -mode batch -source scripts/build.tcl`
-- **The flat picture** (the fallback, if the 3D build fails or does not fit): add `-tclargs flat`
+Do them in this order, in a terminal opened **in that folder** (the one holding `src` and `scripts`): `cd C:\densha99` on Windows (PowerShell), `cd ~/densha99` on Linux. Every time below is an estimate, because this design has never been through Vivado.
 
-Open a terminal **in that folder** (the one holding `src` and `scripts`).
+| | Run | Command | About |
+|---|---|---|---|
+| 1 | Synthesis check of the 3D engine, if you have not done it already | `vivado -mode batch -source scripts/synth_gpu.tcl` | 10 to 25 min |
+| 2 | Probe | `vivado -mode batch -source scripts/build_probe.tcl` | a few min |
+| 3 | The 3D build | `vivado -mode batch -source scripts/build.tcl` | 25 to 45 min |
+| 4 | The flat build, **only if asked** | `vivado -mode batch -source scripts/build.tcl -tclargs flat` | 5 to 15 min |
 
-**Windows (PowerShell):**
+### Run 1: the synthesis check
+
+It synthesises each memory of the 3D engine alone and then the engine with its picture, for this chip, and compares what they use with the design's table. It needs no board and makes no bitstream. (`-tclargs mems` runs only the memories, a few minutes.)
+
+**Send back:** the block it prints between `==== SYNTH_GPU SUMMARY` and `==== END`. Every line says PASS or CHECK. For any CHECK line, also the file it names, under `build/synth_gpu/`. A CHECK is for us to read; it does not stop you from going on.
+
+### Run 2: the probe
+
+It answers two questions about your Vivado: how it treats the design's built-in self-checks, and whether it takes the switch that turns the 3D picture off. It prints four `PROBE MODE` lines, a `PROBE BOOL` line, a `PROBE BOOL ALT` line (a second spelling of the same switch) and a last line, `flat build: ...`, and saves them in `vivado_out/probe_summary.txt`.
+
+**Send back:** `probe_summary.txt`. If `PROBE BOOL` does not say PASS, send it and **do not run the flat build** until you hear back. (If only `PROBE BOOL ALT` says PASS, the flat build's command will be the one with `-tclargs flat alt`.) The 3D build does not depend on the probe; go on with it.
+
+### Run 3: the 3D build
+
 ```
-cd C:\densha99
 vivado -mode batch -source scripts/build.tcl
 ```
 
-**Linux:**
-```
-cd ~/densha99
-vivado -mode batch -source scripts/build.tcl
-```
-
-**How long (3D build):** about 25 to 45 minutes on an ordinary PC with 16 GB of memory; Vivado may use 4 to 6 GB. Synthesis takes about 8 to 15 minutes, placing and routing 15 to 30, the bitstream 1 to 2. The flat build takes about 5 to 15 minutes. Vivado prints a lot while it works; the lines starting `===` show which step it is on. These times are estimates, because this design has never been through Vivado.
-
-**The flat fallback.** Run the one-minute probe first (section 5, "Optional"): its `PROBE BOOL` line must say PASS, which shows that your Vivado takes the switch that turns the 3D picture off. Then:
-```
-vivado -mode batch -source scripts/build.tcl -tclargs flat
-```
-The summary's `Picture` line says which picture was really built; if it says FAIL, the bitstream is the other picture.
+It wants a PC with 16 GB of memory; Vivado may use 4 to 6 GB. Synthesis takes about 8 to 15 minutes, placing and routing 15 to 30, the bitstream 1 to 2. Vivado prints a lot while it works; the lines starting `===` show which step it is on.
 
 **If timing fails.** If the design is too slow somewhere at 40 MHz (Setup timing below 0), the script on its own runs one extra optimisation pass after routing and writes the bitstream again. The first bitstream is kept beside it as `densha_top_route.bit`, and the summary's `Bitstream` line says which one `densha_top.bit` is. If timing still fails, a slower build with heavier settings can be asked for, only when we say so: `-tclargs explore`.
 
+**If a step fails after synthesis**, the script writes what reports it can before it stops, and names them: `fail_drc.rpt`, `fail_utilization.rpt`, `fail_timing_summary.rpt`, `fail.dcp` and, for routing and the bitstream, `fail_route_status.rpt`. Section 7 says what to send.
+
 If the summary says fewer than 14 VGA outputs were packed into the I/O flip-flops, that is a warning, not a fault: the picture still works, only its pixel edges may be a fraction of a nanosecond less even. Send the line back.
 
-**What success looks like:** the run ends with a summary like this (your numbers will differ; this is the 3D build):
+### Run 4: the flat build (only if asked)
+
+The flat picture is the fallback if the 3D build fails or does not fit. `PROBE BOOL` must have said PASS (run 2).
+
+```
+vivado -mode batch -source scripts/build.tcl -tclargs flat
+```
+
+It writes everything to **`vivado_out_flat`**, so it cannot replace the 3D bitstream and summary. The summary's `Picture` line says which picture was really built; if it says FAIL, the bitstream is the other picture.
+
+### What success looks like
+
+The run ends with a summary like this (your numbers will differ; this is the 3D build):
 
 ```
 =========== DENSHA 99 BUILD SUMMARY (Vivado 2023.2) ===========
+Version         Densha 99, commit 0123456789ab (2026-11-30), zip made 2026-11-30
 Pixel clock     25.000 ns = 40.000 MHz                PASS
 Setup timing    WNS 1.214 ns, failing paths 0          PASS
 Hold timing     WHS 0.051 ns                         PASS
-LUTs            24876 of 63400 (39.2 %), LUT-RAM 3040, shift registers 12
+LUTs            24876 of 63400 (39.2 %), LUT-RAM 760, shift registers 12
 Flip-flops      28321 of 126800 (22.3 %)
 Picture         3D (G_3D true): renderer block RAM 120, want at least the 90 of the frame buffers  PASS
 Block RAM       120 of 135 RAMB36 (RAMB36 118, RAMB18 4); renderer 120, table 120  PASS
@@ -86,9 +103,9 @@ AUD_PWM driver  OBUFT                              PASS
 VGA in IOB      14 of 14 outputs packed   PASS
 VGA clk-to-out  spread 0.120 ns (min 5.400, max 5.520 over 14 pins)
 VHDL-2008 files 38 of 38                         PASS
-Synthesis log   memory in registers 0, latch messages 0  PASS
+Synthesis log   memory in registers 0 (engine memories 0), latch messages 0  PASS
 Removed logic   212 messages (Synth 8-3332, 8-6014; read by eye); first: ...
-Shipped generics 24 checked, not at their defaults: none  PASS
+Shipped generics 77 checked, not at their defaults: none  PASS
 DRC errors      0                                  PASS
 Methodology     3 warnings (methodology.rpt; read by eye)
 Worst 5 setup paths (start -> end, slack ns):
@@ -105,14 +122,14 @@ What the lines mean:
 - **Latches** must be 0.
 - **Picture** says which picture was built (3D or flat), read from the block RAM the build really holds.
 - **Block RAM**, **DSP48E1**, **Engine memories**, **Engine DSPs** and **LUT-RAM** compare what Vivado built with the design's own table. WARN means "different from the table, worth a look", not a fault; send the line back.
-- **Synthesis log** must show no memory built in registers and no latch. **Removed logic** is for reading, not a fault.
-- **Shipped generics** checks that no test-only setting was left on in the files.
+- **Synthesis log** FAILs on a latch, or on a memory built in registers that is one of the 3D engine's (or when the engine's memory or LUT-RAM line above is off too). Any other memory built in registers is WARN with the messages printed: the flat renderer has a six-entry table that is meant to be registers. **Removed logic** is for reading, not a fault.
+- **Shipped generics** checks that no test-only setting was left on in the files, neither as a default nor where one block uses another.
 - **RESULT** says PASS (WARN, ...) when everything passed but some line is worth a look.
 - **ASYNC_REG** counts the flip-flops that tame the switches and buttons.
 - **AUD_PWM driver** must be OBUFT: the audio pin may only pull low, never push high.
 - A line saying "could not check" is not a failure of the design. It means the script asked Vivado something in words this Vivado version does not know. The bitstream is written before any of these checks, so it is there anyway; RESULT then says INCOMPLETE instead of PASS. Send it back.
 
-Everything the build writes is in the `vivado_out` folder: the bitstream `densha_top.bit`, `summary.txt`, and the reports named below.
+Everything the 3D build writes is in the `vivado_out` folder (the flat build: `vivado_out_flat`): the bitstream `densha_top.bit`, `summary.txt`, and the reports named below.
 
 ## 4. Put it on the board
 
@@ -122,11 +139,13 @@ Switch the board on, then run:
 vivado -mode batch -source scripts/program.tcl
 ```
 
+That loads the 3D build. For the flat build, add `-tclargs flat`. The line `PROGRAMMED:` says which of the two went onto the board.
+
 It takes about 30 seconds, most of it Vivado starting. It ends with `PROGRAM_OK`, and the board's green DONE LED lights. The FPGA forgets the game when it is switched off, so run this command again after each power-up. (Making the board start the game by itself from its flash memory comes in Stage 6.)
 
 ## 5. Check by eye (two minutes, after a successful build)
 
-Open these files in `vivado_out` with any text editor:
+Open these files in `vivado_out` (the flat build: `vivado_out_flat`) with any text editor:
 
 | Look in | Find the line | It should say |
 |---|---|---|
@@ -138,12 +157,6 @@ Open these files in `vivado_out` with any text editor:
 | `vivado.log` (in the folder you ran from) | search for `ASYNC_REG` | no warning that it was ignored or that a synchroniser was put in a shift register |
 | `vivado.log` | search for `process (all)` or `sensitivity` | no error (VHDL-2008 is on for every file) |
 | `vivado.log` | search for `start_note` or `osc_param` | no error (procedures inside the audio process) |
-
-**Optional, one minute:** a probe that answers how this Vivado version treats the design's built-in self-checks:
-```
-vivado -mode batch -source scripts/build_probe.tcl
-```
-It prints four `PROBE MODE` lines and one `PROBE BOOL` line and saves them in `vivado_out/probe_summary.txt`. Send that file back with the rest. Run it before any flat build (section 3).
 
 ## 6. How to play
 
@@ -174,7 +187,9 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 | `Setup timing ... FAIL` | the design is too slow somewhere at 40 MHz, even after the automatic extra pass | the bitstream was still written and may work; send `vivado_out` zipped; we may ask for `-tclargs explore` |
 | `Picture ... FAIL` | the build is not the picture asked for (with `-tclargs flat`: Vivado did not take the switch) | do not use that bitstream for the flat picture; send `summary.txt`, `probe_summary.txt` and `vivado.log` |
 | `Synthesis log ... FAIL` | a memory was built from flip-flops instead of block RAM, or a latch | the bitstream may still work; send `vivado_out` zipped and `vivado.log` |
-| `FAILED AT: bitstream` | a pin or I/O rule (DRC) | send `vivado_out/drc.rpt` and `vivado.log` |
+| `FAILED AT: placement` | the design does not fit, or congestion (the 3D picture uses 120 of the chip's 135 block RAMs) | send `vivado_out` zipped (the `fail_*` files are in it) and `vivado.log` |
+| `FAILED AT: routing` (with a count of nets not fully routed, or without) | unrouted nets / congestion: the wires do not all fit | the same; `fail_route_status.rpt` is the one we read first. The flat build may be asked for |
+| `FAILED AT: bitstream` | a pin or I/O rule (DRC), or unrouted nets / congestion | the same; `fail_drc.rpt` and `fail_route_status.rpt` are the ones we read first |
 | `PROGRAM FAILED AT: finding the board` | board off, cable in the wrong port, or (Linux) cable drivers missing | check power and the PROG/UART port; on Linux install the cable drivers once from the Vivado install folder |
 | `PROGRAM FAILED AT: finding the bitstream` | the build has not been run, or failed | run the build first |
 | Monitor says "no signal" / "out of range" | either the design is not running, or the monitor does not take the picture | First, with SW1 down, flip SW0 up and down: **does LED0 follow SW0?** If not, the design is held in reset: the clock did not lock or CPU RESET is stuck; say so. If it does, the clock and reset are fine and the fault is the VGA cable or the monitor: check the cable, press CPU RESET once, try another monitor. A monitor that refuses the picture may want the other sync polarity, which is one constant in the design (`SYNC_ACTIVE`): report it, do not edit it. Send a photo. |

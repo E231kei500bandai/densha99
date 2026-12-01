@@ -132,11 +132,14 @@ def compare_probe(plan, got):
     return {"engine": (bad + held, total, first or (got["RX"][:2] or None))}
 
 
-def run3d(plan, name, files=None, rerun=True, timeout=1800):
+def run3d(plan, name, files=None, rerun=True, timeout=1800, generics=None):
     """Simulate the plan in the 3D build (or, rerun False, re-compare the output a
-    previous run left in build/<name>/) and compare everything."""
+    previous run left in build/<name>/) and compare everything. The testbench's default
+    is the engine's memories in their one-array simulation form (G_FLAT true); generics
+    {"G_FLAT": "false"} asks for the block form the board is built with."""
     d = nvc_util.build_dir(name)
     g = dict(G3D, OUTF3D=os.path.join(d, "out3d.txt"))
+    g.update(generics or {})
     if rerun:
         rec, dumps, secs = S5.run_top(plan, name, files=files or S5.FILES, generics=g, timeout=timeout)
     else:
@@ -161,6 +164,19 @@ def test_s5b_early_run_3d():
     against the engine twin behind the game twins, the engine's control against
     top3d.probes, and every other pin as in Stage 5a."""
     res, _ = run3d(early3d_plan(), "s5b_early3d")
+    assert_clean3d(res)
+
+
+@pytest.mark.nvc
+@pytest.mark.skipif(not GATE, reason="gate only: the 16-frame 3D run on the block form of "
+                                     "the memories (S5_GATE=1)")
+def test_s5b_early_run_3d_block_memories():
+    """Ruling R76 (4): every other 3D pin-level run uses the memories' simulation form
+    (tb_s5_top's G_FLAT true). This one is the shipped form, G_3D true and G_FLAT false
+    (the frame buffers and ROMs as their block-RAM-shaped entities): the same 16 frames,
+    every frame, engine event and pin compared as in the Early Run."""
+    res, _ = run3d(early3d_plan(), "s5b_early3d_block", generics={"G_FLAT": "false"},
+                   timeout=3 * 3600)
     assert_clean3d(res)
 
 
@@ -220,7 +236,8 @@ def full3d_plan():
 @pytest.mark.nvc
 @pytest.mark.skipif(not (FULL or RECOMPARE),
                     reason="once, at the gate: about 2 h 20 min of nvc (S5B_FULL=1); "
-                           "S5B_RECOMPARE=1 re-compares the saved output in build/s5b_full3d")
+                           "S5B_RECOMPARE=1 re-compares the saved output in "
+                           "tests/vhdl/build/s5b_full3d")
 def test_s5b_full_sequence_3d():
     """M5: the whole Stage 5a sequence through the pins in 3D. The train starts moving
     at frame 126, so frames 127..140 are where a picture one frame late would differ

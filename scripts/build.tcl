@@ -5,7 +5,7 @@
 # mode: create_project, add_files, synth_design, opt/place/route, write_bitstream).
 # What changed: non-project flow (no project folder is created), every source read as
 # VHDL-2008 in dependency order, each step guarded so that a failure prints one line
-# saying where it stopped and why, reports written to vivado_out/, and a plain summary
+# saying where it stopped and why, reports written to the output folder, and a plain summary
 # with pass/fail lines at the end (docs/BUILD.md explains each line).
 #
 # Order (ruling R66): read, synthesise, place, route, write the bitstream; only then the
@@ -17,10 +17,18 @@
 # Run from the project folder (the one holding src/, constraints/, scripts/):
 #     vivado -mode batch -source scripts/build.tcl                     the 3D picture
 #     vivado -mode batch -source scripts/build.tcl -tclargs flat       the flat fallback
+#     vivado -mode batch -source scripts/build.tcl -tclargs flat alt   the same, the boolean
+#                                                                      spelled 1'b0 (if the
+#                                                                      probe says so)
 #     vivado -mode batch -source scripts/build.tcl -tclargs explore    3D, heavier timing
 #                                                                      directives (slower)
 # (flat and explore can be given together). Stage 5b (ruling R73): densha_top holds
 # gpu_video; G_3D true is the 3D picture, false is densha_render alone (ruling R37).
+# The 3D build writes to vivado_out/, the flat build to vivado_out_flat/, so neither can
+# replace the other's bitstream or summary (ruling R76).
+#
+# A step that fails after synthesis writes what reports it can (fail_*.rpt, fail.dcp)
+# before the script exits, and says which (ruling R76).
 #
 # NOT RUN HERE: the machine this was written on has no Vivado. Every command is from the
 # documented non-project flow (UG835 / UG894) and has been stable for many releases; a
@@ -31,8 +39,6 @@
 set part xc7a100tcsg324-1
 set top  densha_top
 set root [file dirname [file dirname [file normalize [info script]]]]
-set out  [file join $root vivado_out]
-file mkdir $out
 
 # Sources in dependency order (packages first, the top last). Stage 5b: the 3D engine
 # (src/gpu_*.vhd, in its layer-letter order) is read in both builds, because densha_top
@@ -82,17 +88,26 @@ set xdc constraints/densha_top.xdc
 # which picture, and whether the heavier timing directives are used (Stage 5b)
 set picture 3d
 set explore 0
+set alt 0
 if {![info exists argv]} { set argv {} }
 foreach a $argv {
     switch -- $a {
         flat    { set picture flat }
+        alt     { set alt 1 }
         explore { set explore 1 }
-        default { puts "note: unknown argument '$a' ignored (known: flat, explore)" }
+        default { puts "note: unknown argument '$a' ignored (known: flat, alt, explore)" }
     }
 }
-# from memory: synth_design -generic NAME=value; a VHDL boolean is given as true/false
-# (scripts/build_probe.tcl checks this on the owner's Vivado before a flat build)
-set synth_generic [expr {$picture eq "flat" ? [list -generic G_3D=false] : {}}]
+# each picture has its own output folder (ruling R76)
+set outname [expr {$picture eq "flat" ? "vivado_out_flat" : "vivado_out"}]
+set out [file join $root $outname]
+file mkdir $out
+# synth_design -generic NAME=value. How a VHDL boolean is spelled there is FROM MEMORY in
+# both forms: false (the default here) and 1'b0 (-tclargs flat alt). Neither has been run;
+# scripts/build_probe.tcl tries both on the owner's Vivado before any flat build, and the
+# summary's Picture line reads which picture was really built.
+set flat_value [expr {$alt ? "G_3D=1'b0" : "G_3D=false"}]
+set synth_generic [expr {$picture eq "flat" ? [list -generic $flat_value] : {}}]
 
 # the expectations, generated from the twin's resource table (never typed):
 # build_expect.tcl (tools/s5b_expect.py) and synth_gpu_expect.tcl (tools/gen_vhdl_gpu.py)
@@ -115,6 +130,9 @@ set verdict PASS
 set first_fail ""
 set unchecked {}
 set warned {}
+set built 0            ;# 1 once synthesis has finished: there is a design to report on
+set engine_mem_off 0   ;# the summary's engine-memory or LUT-RAM line differs from the table
+set lutram_off 0
 
 proc d99_say {line} {
     global summary
@@ -146,12 +164,33 @@ proc d99_write_summary {} {
     } err]} { puts "note: summary.txt not written ($err)" }
 }
 
+# A failed step. Once there is a design (after synthesis), what can still be reported is
+# written first, each report on its own so one that errors loses only itself (R76):
+# DRC, utilisation, timing, the route status (routing and bitstream failures) and a
+# checkpoint, as fail_* in the output folder.
 proc d99_stop_at {step err} {
+    global out outname built
     d99_say ""
     d99_say "=========== DENSHA 99 BUILD FAILED ==========="
     d99_say "FAILED AT: $step"
     foreach l [lrange [split $err "\n"] 0 19] { d99_say "  $l" }
-    d99_say "Send back: the whole vivado_out folder (zipped) and vivado.log from this folder."
+    if {$built} {
+        set jobs [list \
+            fail_drc.rpt            { report_drc -file [file join $out fail_drc.rpt] } \
+            fail_utilization.rpt    { report_utilization -file [file join $out fail_utilization.rpt] } \
+            fail_timing_summary.rpt { report_timing_summary -max_paths 20 -file [file join $out fail_timing_summary.rpt] }]
+        if {$step eq "routing" || $step eq "bitstream"} {
+            lappend jobs fail_route_status.rpt { report_route_status -file [file join $out fail_route_status.rpt] }
+        }
+        lappend jobs fail.dcp { write_checkpoint -force [file join $out fail.dcp] }
+        set wrote {}; set lost {}
+        foreach {name body} $jobs {
+            if {[catch {uplevel #0 $body} e]} { lappend lost "$name ([lindex [split $e \n] 0])" } else { lappend wrote $name }
+        }
+        d99_say "Reports written before stopping: [expr {[llength $wrote] ? [join $wrote {, }] : {none}}] (in $outname/)"
+        if {[llength $lost] > 0} { d99_say "Reports not written: [join $lost {; }]" }
+    }
+    d99_say "Send back: the whole $outname folder (zipped) and vivado.log from this folder."
     d99_write_summary
     exit 1
 }
@@ -198,6 +237,7 @@ run_step "reading sources" {
 # packed into its own I/O flip-flop (R66)
 puts "=== picture: $picture (G_3D [expr {$picture eq {flat} ? {false} : {true}}]) ==="
 run_step "synthesis" { synth_design -top $top -part $part -keep_equivalent_registers {*}$synth_generic }
+set built 1
 d99_report "post_synth.dcp" { write_checkpoint -force [file join $out post_synth.dcp] }
 d99_report "utilization_synth.rpt" { report_utilization -file [file join $out utilization_synth.rpt] }
 run_step "optimisation"   { opt_design }
@@ -211,9 +251,22 @@ if {$explore} {
     run_step "physical optimisation" { phys_opt_design }
     run_step "routing"        { route_design }
 }
+# route_design can return without an error while nets are left unrouted (congestion: the
+# 3D build uses 120 of the part's 135 block RAMs); write_bitstream would then fail on a
+# DRC error that says less. From memory: a net's ROUTE_STATUS is UNROUTED, PARTIAL or
+# CONFLICTS when it is not fully routed. A wrong name here finds nothing and the build
+# carries on to write_bitstream as before; an error in the query is "could not check".
+if {[catch {
+    set unrouted [get_nets -hierarchical -quiet -filter {ROUTE_STATUS == UNROUTED || ROUTE_STATUS == PARTIAL || ROUTE_STATUS == CONFLICTS}]
+} err]} {
+    puts "note: routed status could not be checked ([lindex [split $err \n] 0])"
+    lappend unchecked "routed status"
+} elseif {[llength $unrouted] > 0} {
+    d99_stop_at "routing" "[llength $unrouted] nets are not fully routed although route_design returned (unrouted, partly routed or in conflict): most likely congestion.\nFirst: [join [lrange $unrouted 0 4] {, }]"
+}
 # from memory: -bin_file also writes densha_top.bin, the image for the QSPI flash (Stage 6)
 run_step "bitstream" { write_bitstream -force -bin_file [file join $out densha_top.bit] }
-puts "BITSTREAM_OK: vivado_out/densha_top.bit"
+puts "BITSTREAM_OK: $outname/densha_top.bit"
 
 # negative setup slack: one automatic post-route phys_opt_design (ruling R73). The routed
 # bitstream is kept beside it as densha_top_route.bit (R73 c); if the pass or its
@@ -265,6 +318,19 @@ proc d99_count {filter} { return [llength [get_cells -hierarchical -quiet -filte
 d99_say ""
 d99_say "=========== DENSHA 99 BUILD SUMMARY (Vivado $vv) ==========="
 
+# which hand-off zip these files came from (tools/s5_handoff.py writes VERSION.txt)
+d99_line "Version" {
+    set vf [file join $root VERSION.txt]
+    if {[file exists $vf]} {
+        set fh [open $vf r]
+        set first [lindex [split [read $fh] "\n"] 0]
+        close $fh
+        d99_say "Version         $first"
+    } else {
+        d99_say "Version         no VERSION.txt (not unpacked from a hand-off zip)"
+    }
+}
+
 # the pixel clock: the MMCM's CLKOUT0 must be 25.000 ns
 d99_line "Pixel clock" {
     set mmcm [get_cells -hierarchical -filter {REF_NAME == MMCME2_ADV}]
@@ -313,8 +379,14 @@ proc d99_ramb_eq {filter} {
 d99_line "Picture" {
     set rr [d99_ramb_eq {NAME =~ u_render/*}]
     if {$picture eq "flat"} {
+        # 0 block RAM is also what a filter that matched nothing gives (get_cells -quiet),
+        # so the flat renderer's own DSPs must be found under the same name (R76)
+        set rd [d99_count {REF_NAME == DSP48E1 && NAME =~ u_render/*}]
+        if {$rr == 0 && $rd != $BUILD_DSP_FLAT} {
+            error "renderer block RAM 0 but renderer DSP $rd, want $BUILD_DSP_FLAT: no evidence the name filter finds the renderer"
+        }
         set ok [expr {$rr == 0}]
-        set what "flat fallback (G_3D false): renderer block RAM $rr, want 0"
+        set what "flat fallback (G_3D false): renderer block RAM $rr, want 0; renderer DSP $rd, want $BUILD_DSP_FLAT"
     } else {
         set ok [expr {$rr >= $BUILD_RAMB36_BUFFERS}]
         set what "3D (G_3D true): renderer block RAM $rr, want at least the $BUILD_RAMB36_BUFFERS of the frame buffers"
@@ -360,7 +432,7 @@ if {$picture eq "3d"} {
             }
         }
         if {[llength $lost] > 0} { error "no instance found for [join $lost {, }]" }
-        if {[llength $bad] == 0} { set r PASS } else { set r WARN; d99_warn "engine memories" }
+        if {[llength $bad] == 0} { set r PASS } else { set r WARN; d99_warn "engine memories"; set engine_mem_off 1 }
         d99_say [format "Engine memories %d instances as the table (RAMB18 halves); differ: %s  %s" \
             $good [expr {[llength $bad] ? [join [lrange $bad 0 4] {; }] : "none"}] $r]
     }
@@ -382,7 +454,7 @@ if {$picture eq "3d"} {
         set lr [d99_count {REF_NAME =~ RAM32* || REF_NAME =~ RAM64* || REF_NAME =~ RAM128* || REF_NAME =~ RAM256*}]
         set lo [expr {$BUILD_LUTRAM_3D * 9 / 10}]
         set hi [expr {$BUILD_LUTRAM_3D * 5 / 4}]
-        if {$lr >= $lo && $lr <= $hi} { set r PASS } else { set r WARN; d99_warn "LUT-RAM" }
+        if {$lr >= $lo && $lr <= $hi} { set r PASS } else { set r WARN; d99_warn "LUT-RAM"; set lutram_off 1 }
         d99_say [format "LUT-RAM         %d primitives (table %d, the vertex cache and flags; %d..%d)  %s" \
             $lr $BUILD_LUTRAM_3D $lo $hi $r]
     }
@@ -457,8 +529,13 @@ d99_line "VHDL-2008 files" {
     d99_say "VHDL-2008 files $n2008 of [llength $sources]                         $r"
 }
 
-# synthesis messages in the log (as scripts/synth_gpu.tcl searches them): a memory built
-# in registers or a latch is FAIL; removed logic is listed (first five names) for a look
+# synthesis messages in the log (as scripts/synth_gpu.tcl searches them). A latch is
+# FAIL. A memory built in registers is FAIL when the line names an engine memory (a
+# gpu_mem_* entity or its array mem, the vertex cache cache, its flags fla, the fetch
+# queue q; from memory: the message gives the signal as <name>_reg) or when the engine
+# memory or LUT-RAM line above also differs from the table; otherwise WARN with the lines
+# printed: a small array meant to be registers (densha_render's six slots f_g) draws the
+# same message (R76). Removed logic is listed (first five names) for a look.
 d99_line "Synthesis log" {
     if {![file exists $vlog]} { error "no Vivado log at $vlog (set D99_VIVADO_LOG)" }
     set fh [open $vlog r]
@@ -467,9 +544,14 @@ d99_line "Synthesis log" {
     close $fh
     set regs [concat [lsearch -all -inline $lines {*\[Synth 8-5858\]*}] [lsearch -all -inline $lines {*\[Synth 8-4767\]*}]]
     set latch [lsearch -all -inline $lines {*\[Synth 8-327\]*}]
-    if {[llength $regs] + [llength $latch] == 0} { set r PASS } else { set r FAIL; d99_mark FAIL "synthesis log" }
-    d99_say [format "Synthesis log   memory in registers %d, latch messages %d  %s" [llength $regs] [llength $latch] $r]
-    foreach l [lrange [concat $regs $latch] 0 4] { d99_say "   [string range [string trim $l] 0 160]" }
+    set eng {}
+    foreach l $regs { if {[regexp {gpu_mem_|\m(mem|cache|fla|q)_reg} $l]} { lappend eng $l } }
+    if {[llength $regs] + [llength $latch] == 0} { set r PASS } \
+    elseif {[llength $latch] > 0 || [llength $eng] > 0 || $engine_mem_off || $lutram_off} { set r FAIL; d99_mark FAIL "synthesis log" } \
+    else { set r WARN; d99_warn "synthesis log" }
+    d99_say [format "Synthesis log   memory in registers %d (engine memories %d), latch messages %d  %s" \
+        [llength $regs] [llength $eng] [llength $latch] $r]
+    foreach l [lrange [concat $eng $latch $regs] 0 4] { d99_say "   [string range [string trim $l] 0 160]" }
     set removed [concat [lsearch -all -inline $lines {*\[Synth 8-3332\]*}] [lsearch -all -inline $lines {*\[Synth 8-6014\]*}]]
     set names {}
     foreach l [lrange $removed 0 4] {
@@ -481,7 +563,9 @@ d99_line "Synthesis log" {
 }
 
 # the shipped generics: the top's (G_3D true, G_FLAT false) and the engine's test-only
-# ones at their defaults (the list scripts/synth_gpu.tcl checks); a text check of src/
+# ones at their defaults (the list scripts/synth_gpu.tcl checks), and every generic map
+# in src/ handing each of them on under its own name (G_STALL => G_STALL; R76); a text
+# check of src/
 d99_line "Shipped generics" {
     set bad {}; set n 0
     foreach {file name val} {
@@ -514,6 +598,15 @@ d99_line "Shipped generics" {
             if {$v ne "false"} { lappend bad "[file tail $f] G_FLAT" }
         }
     }
+    foreach f [lsort [glob -nocomplain [file join $root src *.vhd]]] {
+        set fh [open $f r]
+        set text [regsub -all -line -- {--.*$} [read $fh] {}]
+        close $fh
+        foreach {m g a} [regexp -all -inline -nocase {\m(G_(?:FLAT|LIMIT|STALL|EMPTY|HEAD_SLOW))\s*=>\s*([^,)\s]+)} $text] {
+            incr n
+            if {[string tolower $g] ne [string tolower $a]} { lappend bad "[file tail $f] $g => $a" }
+        }
+    }
     if {[llength $bad] == 0} { set r PASS } else { set r FAIL; d99_mark FAIL "shipped generics" }
     d99_say [format "Shipped generics %d checked, not at their defaults: %s  %s" $n \
         [expr {[llength $bad] ? [join $bad {, }] : "none"}] $r]
@@ -541,7 +634,7 @@ d99_line "Worst paths" {
     foreach l $lines { d99_say $l }
 }
 
-d99_say "Bitstream       vivado_out/densha_top.bit (and densha_top.bin): $bit_note"
+d99_say "Bitstream       $outname/densha_top.bit (and densha_top.bin): $bit_note"
 if {$picture eq "flat"} { d99_say "                this is the FLAT fallback picture (-tclargs flat)" }
 d99_say ""
 if {$verdict ne "PASS"} {
@@ -554,7 +647,7 @@ if {$verdict ne "PASS"} {
     d99_say "RESULT          PASS"
 }
 d99_say "CHECK BY EYE:   docs/BUILD.md, section 5"
-d99_say "If anything says FAIL or could not check: zip vivado_out/ with vivado.log and send it."
+d99_say "If anything says FAIL or could not check: zip $outname/ with vivado.log and send it."
 d99_write_summary
-puts "BUILD_DONE: summary in vivado_out/summary.txt"
+puts "BUILD_DONE: summary in $outname/summary.txt"
 exit 0
