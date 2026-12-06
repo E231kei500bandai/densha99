@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Stage 5c look sheets (ruling R79): the new HUD face rendered by the twin.
+
+    python3 tools/s5c_look.py [--round N]      writes docs/s5c/look_rN_*.png
+
+Every picture is a composed 800 x 600 frame from the real path: the 3D
+engine's buffer (engine.render_view), hud2.compose (scanout.compose with the new face) and the
+HUD state from hud2.step. Sequences (the needle's sweep, the banners
+entering, the start sweep, the stop and the result page) come from a whole
+game flown by the Stage 3 twin (game_drive.perfect_game), stepped frame by
+frame through hud2.step; the other moments are the Stage 0 fixtures or
+views edited from game frames, held until every animation has settled.
+
+Drafted with generative AI (Claude Opus, Stage 5c coder session); starting
+point: none.
+"""
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJECT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+import numpy as np                                      # noqa: E402
+from PIL import Image, ImageDraw                        # noqa: E402
+
+from densha import game_drive                           # noqa: E402
+from densha.fixtures import CRUISING, STATION_STOP, PERFECT_STOP, CALIBRATION   # noqa: E402
+from densha.gpu import consts as G, engine, hud2, hudart2 as A, scanout       # noqa: E402
+from densha.view import Aspect, Banner, Mode            # noqa: E402
+
+OUT = os.path.join(PROJECT, "docs", "s5c")
+_BUF = {}
+
+
+def rgb8(frame):
+    f = np.asarray(frame, dtype=np.int64)
+    return (np.stack([(f >> 8) & 15, (f >> 4) & 15, f & 15], axis=-1) * 17).astype(np.uint8)
+
+
+def buf_of(view):
+    key = view.pos_mm
+    if key not in _BUF:
+        _BUF[key] = engine.render_view(view)[1]
+    return _BUF[key]
+
+
+def frame(view, st=None):
+    return hud2.compose(buf_of(view), view, G.LOOK_DEFAULT, hud_state=st)
+
+
+def save(img, name, rnd):
+    path = os.path.join(OUT, "look_r{}_{}.png".format(rnd, name))
+    Image.fromarray(img).save(path, optimize=True)
+    print(path)
+    return path
+
+
+# ------------------------------------------------------------------ the game
+def game():
+    """Views of a whole perfect game, and the HUD state after each frame."""
+    _, recs = game_drive.perfect_game()
+    views = [r.out.view for r in recs]
+    sts = []
+    st = hud2.RESET
+    for v in views:
+        st = hud2.step(st, v)
+        sts.append(st)
+    return views, sts
+
+
+def first(views, pred, start=0):
+    for k in range(start, len(views)):
+        if pred(views[k]):
+            return k
+    raise ValueError("no such frame")
+
+
+# ------------------------------------------------------------------ moments
+def moments(views, sts):
+    """(name, caption, view, state) of every full-frame picture."""
+    out = []
+    out.append(("cruising", "cruising, 85 km/h, P5", CRUISING, None))
+    k = first(views, lambda v: v.mode == Mode.M_RUN and v.speed_bcd == 0x052 and v.p_notch == 5)
+    out.append(("accelerating", "accelerating through 52 km/h (game frame {})".format(k), views[k],
+                sts[k]))
+    ky = first(views, lambda v: v.mode == Mode.M_RUN and v.aspect == Aspect.A_YELLOW)
+    vo = views[ky + 60].replace(speed_bcd=0x053, overspeed=1, b_notch=0, p_notch=3,
+                                sw=0b1110_0000_0000_0000, frame_ctr=0x04)
+    out.append(("overspeed", "overspeed: 53 km/h under the yellow, limit 45", vo, None))
+    out.append(("brake_zone", "brake zone, 12 km/h, B3", STATION_STOP, None))
+    ve = CRUISING.replace(speed_bcd=0x061, p_notch=0, b_notch=8, eb_dump=1, eb_armed=0,
+                          sw=0b0000_0011_1111_1111, banner=Banner.BN_EMERGENCY, frame_ctr=0x2C)
+    out.append(("emergency", "emergency brake, 61 km/h, both EB switches up", ve, None))
+    va = CRUISING.replace(speed_bcd=0x101, overspeed=1, ats=1, banner=Banner.BN_ATS, p_notch=6,
+                          sw=0b1111_1100_0000_0000, frame_ctr=0x24)
+    out.append(("ats", "ATS brake at 101 km/h", va, None))
+    out.append(("perfect_stop", "perfect stop, 4 cm short", PERFECT_STOP, None))
+    vg = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=1)
+    out.append(("great", "great stop, 72 cm over", vg, None))
+    vl = PERFECT_STOP.replace(banner=Banner.BN_LATE, err_bcd=0x150, err_over=1)
+    out.append(("late", "late stop", vl, None))
+    vs = PERFECT_STOP.replace(banner=Banner.BN_SHORT, dock=0, err_bcd=0x999)
+    out.append(("short", "short stop", vs, None))
+    vov = PERFECT_STOP.replace(banner=Banner.BN_OVERRUN, mode=Mode.M_SCORE, err_bcd=0x999, dock=0)
+    out.append(("overrun", "overrun", vov, None))
+    vb = PERFECT_STOP.replace(banner=Banner.BN_BUFFER_COLLISION, mode=Mode.M_RESULT, rank=4, fx_shake=0)
+    out.append(("buffer", "buffer collision (result page, rank E)", vb, None))
+    vt = CRUISING.replace(banner=Banner.BN_TIME_OVER, mode=Mode.M_RESULT, rank=4, speed_bcd=0,
+                          p_notch=0, time_late=1, time_bcd=0x1300)
+    out.append(("time_over", "time over (result page)", vt, None))
+    kr = first(views, lambda v: v.mode == Mode.M_DEPART and v.wipe >= 340)
+    out.append(("ready_go", "READY... GO!, the shutter opening (game frame {})".format(kr), views[kr],
+                sts[kr]))
+    kq = len(views) - 1
+    out.append(("result", "result page, rank {} (last game frame)".format("ABCDE"[views[kq].rank]),
+                views[kq], sts[kq]))
+    out.append(("calibration", "calibration, SW5 still down", CALIBRATION, None))
+    vc = CALIBRATION.replace(sw=0x03FF, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04)
+    out.append(("calib_ready", "calibration, both banks right: CONTROLLER READY!", vc, None))
+    vn = STATION_STOP.replace(speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)
+    out.append(("stand_nobrake", "standing in the brake zone with the brakes off: the prompt", vn, None))
+    return out
+
+
+# ------------------------------------------------------------------ strips
+def label(img, text, xy=(8, 6)):
+    im = Image.fromarray(img)
+    d = ImageDraw.Draw(im)
+    d.text((xy[0] + 1, xy[1] + 1), text, fill=(0, 0, 0))
+    d.text(xy, text, fill=(255, 255, 0))
+    return np.asarray(im)
+
+
+def sweep_strip(views, sts, rnd):
+    """The gauge, cropped, every 6 frames from the departure (the self-test
+    sweep, then the climb), and a trace of the needle against whole km/h."""
+    k0 = first(views, lambda v: v.mode == Mode.M_DEPART)
+    ks = list(range(k0 + 56, k0 + 56 + 4 * 24, 4)) + list(range(k0 + 240, k0 + 240 + 8 * 40, 40))
+    crops = []
+    for k in ks:
+        f = rgb8(frame(views[k], sts[k]))
+        c = f[400:600, 600:800]
+        crops.append(label(c.copy(), "f{} {}km/h".format(k - k0, _kmh(views[k]))))
+    rows = []
+    for i in range(0, len(crops), 8):
+        r = crops[i:i + 8]
+        while len(r) < 8:
+            r.append(np.zeros_like(crops[0]))
+        rows.append(np.concatenate(r, axis=1))
+    save(np.concatenate(rows, axis=0), "needle_sweep", rnd)
+    # trace: 0 .. 900 frames from the departure
+    n = 900
+    W, H = 900, 320
+    im = Image.new("RGB", (W, H), (8, 16, 32))
+    d = ImageDraw.Draw(im)
+    for kmh in range(0, 121, 20):
+        y = H - 20 - kmh * 2
+        d.line([(0, y), (W, y)], fill=(30, 45, 70))
+        d.text((4, y - 12), str(kmh), fill=(120, 140, 170))
+    pts_s, pts_n = [], []
+    for i in range(n):
+        k = k0 + i
+        pts_s.append((i, H - 20 - _kmh(views[k]) * 2))
+        pts_n.append((i, H - 20 - (sts[k].nd * 2) / (16 * 24)))
+    d.line(pts_s, fill=(255, 200, 40), width=1)
+    d.line(pts_n, fill=(255, 80, 60), width=2)
+    d.text((40, 8), "needle (red, 1/16 of 1/24 km/h) and speed_bcd (yellow, whole km/h), "
+                    "frames from departure", fill=(220, 220, 220))
+    save(np.asarray(im), "needle_trace", rnd)
+    # zoom: 120 frames of the climb at 2 px a frame
+    im = Image.new("RGB", (480, 240), (8, 16, 32))
+    d = ImageDraw.Draw(im)
+    a = k0 + 400
+    lo = min(_kmh(views[a + i]) for i in range(240)) - 1
+    for i in range(240):
+        k = a + i
+        ys = 220 - (_kmh(views[k]) - lo) * 20
+        yn = 220 - ((sts[k].nd / 384.0) - lo) * 20
+        d.point((2 * i, ys), fill=(255, 200, 40))
+        d.ellipse((2 * i - 1, yn - 1, 2 * i + 1, yn + 1), fill=(255, 80, 60))
+    d.text((8, 6), "240 frames of the climb, 20 px a km/h: whole km/h steps vs the needle",
+           fill=(220, 220, 220))
+    save(np.asarray(im), "needle_trace_zoom", rnd)
+
+
+def _kmh(v):
+    return hud2.bcd3(v.speed_bcd)
+
+
+def entry_strip(name, views_seq, rows, rnd):
+    """A banner entering: the band of rows `rows` of each frame, stacked."""
+    st = hud2.RESET
+    out = []
+    for i, v in enumerate(views_seq):
+        st = hud2.step(st, v)
+        if i < 2:
+            continue
+        f = rgb8(frame(v, st))[rows[0]:rows[1]]
+        out.append(label(f.copy(), "frame {} (bt {}, lt {})".format(i - 2, st.bt, st.lt)))
+    save(np.concatenate(out, axis=0), name, rnd)
+
+
+def entries(views, rnd):
+    base = STATION_STOP.replace(banner=Banner.BN_NONE)
+    seq = [base, base] + [STATION_STOP.replace(frame_ctr=(0x51 + i) & 0xFF) for i in range(10)]
+    entry_strip("enter_warning", seq, (120, 240), rnd)
+    seq = [base, base] + [STATION_STOP.replace(frame_ctr=(0x51 + 10 + i) & 0xFF) for i in range(4)] \
+        + [base.replace(frame_ctr=(0x60 + i) & 0xFF) for i in range(8)]
+    entry_strip("exit_warning", seq, (120, 240), rnd)
+    b0 = PERFECT_STOP.replace(banner=Banner.BN_NONE, mode=Mode.M_APPROACH)
+    seq = [b0, b0] + [PERFECT_STOP.replace(frame_ctr=(0x90 + i) & 0xFF) for i in range(12)]
+    entry_strip("enter_badge", seq, (150, 250), rnd)
+    d0 = first(views, lambda v: v.mode == Mode.M_DEPART)
+    seq = [views[d0 - 2], views[d0 - 1]] + views[d0:d0 + 10]
+    seq = [v.replace(wipe=600) for v in seq]
+    entry_strip("enter_start", seq, (270, 330), rnd)
+
+
+# ------------------------------------------------------------------ type
+def type_sheet(rnd):
+    """Every glyph of each size at 1:1 on the HUD's navy and on a sky tone,
+    then the same at 3x."""
+    rows = []
+    for n in ("L", "M", "D"):
+        f = A.FONTS[n]
+        names = [A.NAMES[c] for c in range(64) if c < len(A.NAMES) and f.slots[c] >= 0]
+        lines = [[]]
+        width = 0
+        for nm in names:
+            a = f.adv[A.CODES[nm]]
+            if width + a > 380:
+                lines.append([])
+                width = 0
+            lines[-1].append(nm)
+            width += a
+        for bg in (0x124, 0x5AF):
+            for ln in lines:
+                it = hud2.item(n, 8, 4, "".join(("{" + c + "}") if len(c) > 1 else c for c in ln))
+                runs = hud2.lay_out([it], lambda _: 0, 1)
+                h = f.size.rows + f.size.shadow + 8
+                img = np.zeros((h, 400), dtype=np.int64)
+                for y in range(h):
+                    row = np.full(800, bg, dtype=np.int64)
+                    row = hud2.text_row(y, runs, n, row)
+                    img[y] = row[:400]
+                rows.append(img)
+    sheet = np.concatenate(rows, axis=0)
+    save(rgb8(sheet), "type_1x", rnd)
+    big = rgb8(sheet).repeat(3, axis=0).repeat(3, axis=1)
+    save(big, "type_3x", rnd)
+
+
+# ------------------------------------------------------------------ sheet
+def contact(pics, rnd, cols=3):
+    h, w = 300, 400
+    n = len(pics)
+    r = (n + cols - 1) // cols
+    sheet = np.zeros((r * (h + 22), cols * (w + 6), 3), dtype=np.uint8)
+    for i, (cap, img) in enumerate(pics):
+        y, x = (i // cols) * (h + 22), (i % cols) * (w + 6)
+        small = np.asarray(Image.fromarray(img).resize((w, h), Image.LANCZOS))
+        sheet[y + 22:y + 22 + h, x:x + w] = small
+        im = Image.fromarray(sheet)
+        ImageDraw.Draw(im).text((x + 4, y + 5), cap, fill=(230, 230, 230))
+        sheet = np.asarray(im).copy()
+    save(sheet, "sheet", rnd)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--round", type=int, default=1)
+    ap.add_argument("--only", default=None)
+    a = ap.parse_args(argv)
+    os.makedirs(OUT, exist_ok=True)
+    views, sts = game()
+    pics = []
+    for name, cap, v, st in moments(views, sts):
+        if a.only and a.only != name:
+            continue
+        img = rgb8(frame(v, st))
+        save(img, name, a.round)
+        pics.append((cap, img))
+    if a.only:
+        return 0
+    contact(pics, a.round)
+    type_sheet(a.round)
+    sweep_strip(views, sts, a.round)
+    entries(views, a.round)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
