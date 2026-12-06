@@ -97,8 +97,8 @@ def moments(views, sts):
                           sw=0b1111_1100_0000_0000, frame_ctr=0x24)
     out.append(("ats", "ATS brake at 101 km/h", va, None))
     out.append(("perfect_stop", "perfect stop, 4 cm short", PERFECT_STOP, None))
-    vg = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=1)
-    out.append(("great", "great stop, 72 cm over", vg, None))
+    vg = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=0)
+    out.append(("great", "great stop, 72 cm short", vg, None))
     vl = PERFECT_STOP.replace(banner=Banner.BN_LATE, err_bcd=0x150, err_over=1)
     out.append(("late", "late stop", vl, None))
     vs = PERFECT_STOP.replace(banner=Banner.BN_SHORT, dock=0, err_bcd=0x999)
@@ -121,6 +121,9 @@ def moments(views, sts):
     out.append(("calib_ready", "calibration, both banks right: CONTROLLER READY!", vc, None))
     vn = STATION_STOP.replace(speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)
     out.append(("stand_nobrake", "standing in the brake zone with the brakes off: the prompt", vn, None))
+    kd = first(views, lambda v: v.mode == Mode.M_DEPART and v.wipe >= 60)
+    out.append(("departure", "the departure card on the doors (game frame {}, wipe {})".format(
+        kd, views[kd].wipe), views[kd], sts[kd]))
     return out
 
 
@@ -218,6 +221,56 @@ def entries(views, rnd):
     entry_strip("enter_start", seq, (270, 330), rnd)
 
 
+def grid(crops, cols):
+    rows = []
+    for i in range(0, len(crops), cols):
+        r = list(crops[i:i + cols])
+        while len(r) < cols:
+            r.append(np.zeros_like(crops[0]))
+        rows.append(np.concatenate(r, axis=1))
+    return np.concatenate(rows, axis=0)
+
+
+def needle_angles(rnd):
+    """The needle at 16 speeds, 0 .. 120 km/h, settled, at 3x."""
+    crops = []
+    for k in range(16):
+        kmh = k * 8
+        v = CRUISING.replace(speed_bcd=int(str(kmh), 16), limit_bcd=0x95, overspeed=0)
+        f = rgb8(frame(v, hud2.settle(v, 200)))
+        c = f[hud2.GY - 56:hud2.GY + 40, hud2.GX - 56:hud2.GX + 56].repeat(3, axis=0).repeat(3, axis=1)
+        crops.append(label(c.copy(), "{} km/h".format(kmh)))
+    save(grid(crops, 4), "needle_angles", rnd)
+    f = rgb8(frame(CRUISING))
+    save(f[400:600, 600:800].repeat(3, axis=0).repeat(3, axis=1), "gauge_3x", rnd)
+
+
+def result_strip(views, sts, rnd):
+    """The result page arriving: every frame from M_RESULT's first, then a
+    frame once BTNC is accepted."""
+    k0 = first(views, lambda v: v.mode == Mode.M_RESULT)
+    ks = list(range(k0, min(k0 + 18, len(views))))
+    st = sts[k0 - 1]
+    crops = []
+    v = views[k0]
+    for i in range(200):
+        st = hud2.step(st, v)
+        if i < 18 or i == 199:
+            f = rgb8(frame(v, st))[250:490, 200:600]
+            crops.append(label(f.copy(), "rt {}".format(st.rt)))
+    save(grid(crops, 4), "result_entry", rnd)
+
+
+def departure_strip(views, sts, rnd):
+    """The doors opening with the card, every 6 frames of M_DEPART."""
+    k0 = first(views, lambda v: v.mode == Mode.M_DEPART)
+    crops = []
+    for k in range(k0, k0 + 72, 6):
+        f = rgb8(frame(views[k], sts[k]))[::2, ::2]
+        crops.append(label(f.copy(), "f{} wipe {}".format(k - k0, views[k].wipe)))
+    save(grid(crops, 4), "departure_strip", rnd)
+
+
 # ------------------------------------------------------------------ type
 def type_sheet(rnd):
     """Every glyph of each size at 1:1 on the HUD's navy and on a sky tone,
@@ -252,6 +305,43 @@ def type_sheet(rnd):
     save(big, "type_3x", rnd)
 
 
+PAIRS = ("G6", "VU", "O0", "B8", "S5", "MN", "AR", "QO", "I1", "Z2", "DO")
+SPECIMEN = ("READY... GO! GREAT STOP! OVERRUN! 1:32.4", "OVERSPEED B0 SW0 GO 60 N6 MN AR")
+
+
+def text_img(size, text, bg=0x124, width=800, pad=6):
+    """One line of text rendered by hud2.text_row on a flat background."""
+    f = A.FONTS[size]
+    it = hud2.item(size, 8, pad, text)
+    runs = hud2.lay_out([it], lambda _: 0, 1)
+    h = f.size.rows + f.size.shadow + 2 * pad
+    img = np.zeros((h, width), dtype=np.int64)
+    for y in range(h):
+        img[y] = hud2.text_row(y, runs, size, np.full(800, bg, dtype=np.int64))[:width]
+    return img
+
+
+def confusion_sheet(rnd):
+    """The pairs the round-1 critique found confusable, side by side in each
+    size, at 1:1 and 3x, with the specimen lines that failed."""
+    rows = []
+    for n in ("L", "M", "D"):
+        rows.append(text_img(n, "  ".join(PAIRS), width=800))
+        for t in SPECIMEN:
+            rows.append(text_img(n, t, width=800))
+    sheet = np.concatenate(rows, axis=0)
+    save(rgb8(sheet), "confusion_1x", rnd)
+    rows3 = []
+    for n in ("L", "M", "D"):
+        w = {"L": 260, "M": 400, "D": 560}[n]
+        for part in (PAIRS[:6], PAIRS[6:]):
+            img = text_img(n, " ".join(part), width=w)
+            rows3.append(rgb8(img).repeat(3, axis=0).repeat(3, axis=1))
+    wmax = max(r.shape[1] for r in rows3)
+    rows3 = [np.pad(r, ((0, 0), (0, wmax - r.shape[1]), (0, 0)), mode="edge") for r in rows3]
+    save(np.concatenate(rows3, axis=0), "confusion_3x", rnd)
+
+
 # ------------------------------------------------------------------ sheet
 def contact(pics, rnd, cols=3):
     h, w = 300, 400
@@ -282,10 +372,24 @@ def main(argv):
         img = rgb8(frame(v, st))
         save(img, name, a.round)
         pics.append((cap, img))
+    if a.only == "strips":
+        needle_angles(a.round)
+        result_strip(views, sts, a.round)
+        departure_strip(views, sts, a.round)
+        entries(views, a.round)
+        return 0
+    if a.only == "type":
+        type_sheet(a.round)
+        confusion_sheet(a.round)
+        return 0
     if a.only:
         return 0
     contact(pics, a.round)
     type_sheet(a.round)
+    confusion_sheet(a.round)
+    needle_angles(a.round)
+    result_strip(views, sts, a.round)
+    departure_strip(views, sts, a.round)
     sweep_strip(views, sts, a.round)
     entries(views, a.round)
     return 0
