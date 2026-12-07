@@ -140,17 +140,17 @@ def test_b_has_a_notch_at_its_right_waist_and_8_has_none_on_its_left():
     assert right[mid] < max(right)
 
 
+def _strokes(row):
+    return int(row[0]) + int((row[1:] & ~row[:-1]).sum())
+
+
 def test_m_and_w_show_their_v_and_peak():
-    """M's V reaches the cap's middle row, W's peak rises to the upper
-    half: on those rows they cross three strokes (N at its middle two)."""
-    cap = A.ARC_H.size.cap
-    for ch, row in (("M", cap >> 1), ("W", (2 * cap) // 5), ("N", -1)):
-        if ch == "N":
-            v = _glyph("H", "N")[cap >> 1] >= 2
-            assert int(v[0]) + int((v[1:] & ~v[:-1]).sum()) == 2
-            continue
-        v = _glyph("H", ch)[row] >= 2
-        assert int(v[0]) + int((v[1:] & ~v[:-1]).sum()) >= 3, ch
+    """M's V comes down clear of its stems, W's peak rises clear of its
+    stems: each has rows crossing three strokes; N never has three."""
+    for ch in "MW":
+        g = _glyph("H", ch) >= 2
+        assert max(_strokes(r) for r in g) >= 3, ch
+    assert max(_strokes(r) for r in _glyph("H", "N") >= 2) == 2
 
 
 def _outline_ok(g, r):
@@ -187,13 +187,64 @@ def test_the_pictograms_are_solid_and_upright():
     assert A.ARC_H.upright[A.CODES["A"]] == 0
 
 
+def _old_cap():
+    """The old 8 x 8 face's cap height on screen (rows of ink in H, drawn 2x)."""
+    rows = tables.FONT[tables.CODES["H"]]
+    return 2 * sum(1 for r in rows if r)
+
+
+def test_h_is_bold_at_the_old_cap_height():
+    """R86 round 6: the cap height equals the old text's; stems (verticals
+    and diagonals) at least 3 px across, bars 2 px; the saving is in width
+    only (advance under the old 16 px cell)."""
+    f = A.ARC_H
+    assert f.size.cap == _old_cap() == 14
+    h = _glyph("H", "H") >= 2
+    rows = [r for r in range(h.shape[0]) if h[r].any()]
+    assert len(rows) == _old_cap()
+    left = h[rows[2]]
+    run = 0
+    for x in range(len(left)):
+        if left[x]:
+            run += 1
+        elif run:
+            break
+    assert run >= 3, run
+    for ch in "VW":
+        g = _glyph("H", ch) >= 2
+        r = g[f.size.cap >> 2]
+        starts = np.nonzero(r & ~np.concatenate(([False], r[:-1])))[0]
+        ends = np.nonzero(r & ~np.concatenate((r[1:], [False])))[0]
+        assert min(e - s0 + 1 for s0, e in zip(starts, ends)) >= 3, ch
+    assert all(f.adv[A.CODES[c]] < 16 for c in "ABCDEFGHIJKLNOPQRSTUVXYZ0123456789")
+
+
+def test_digits_are_tabular():
+    """The clock does not jitter: every digit advances the same."""
+    for size in ("H",):
+        f = A.ARCADE[size]
+        assert len({f.adv[A.CODES[d]] for d in "0123456789"}) == 1
+
+
+def test_b_and_8_are_apart_at_1x():
+    """On the shelf B0 .. B8 must never read 80 .. 88: B square with a flat
+    left stem, 8 round; at 1x at least 20 pixels differ, and B's top-left
+    corner pixel is ink where 8's is not."""
+    b, e = _glyph("H", "B") >= 2, _glyph("H", "8") >= 2
+    assert int((b != e).sum()) >= 20
+    rb = [r for r in range(b.shape[0]) if b[r].any()]
+    x0 = np.nonzero(b[rb[0]])[0][0]
+    assert b[rb[0], x0] and np.nonzero(b[rb[3]])[0][0] == x0          # the stem is flat from the top
+    assert np.nonzero(e[rb[0]])[0][0] > np.nonzero(e[rb[6]])[0][0]    # 8's top is round (set in)
+
+
 def test_rom_budget():
     """The old banner font (2 RAMB18) goes; the HUD numerals stay; the two
     faces are added. The design stays well under 126 RAMB36."""
     new = sum(resources.lanes(d, w, p)[0] for _, d, w, p, _ in A.roms())
     old = sum(r[4] for r in resources.table()[0] if r[0] == "banner font")
     assert old == 2
-    assert new - old <= 4, (new, old)
+    assert new - old <= 4, (new, old)            # 120 + 2 = 122 RAMB36
 
 
 def test_nothing_of_the_overruled_cab_remains():
@@ -310,13 +361,19 @@ def test_a_stamp_punches_in_flashes_and_holds():
     assert all(_stamp(v, s)[0].fill == A.STAMP_FILL[C.BANNERS[Banner.BN_PERFECT].attr] for s in sts[3:])
 
 
-@pytest.mark.parametrize("b", hud2.DRIVING)
-def test_a_driving_warning_is_gone_in_a_second(b):
-    v = (STATION_STOP if b == Banner.BN_BRAKE_ZONE else CRUISING).replace(banner=b)
-    shown = [bool(_stamp(v, s)) for s in _life(v, 120)]
-    assert all(shown[:A.STAMP_BLINK]) and not any(shown[A.STAMP_LIFE:])
-    blink = shown[A.STAMP_BLINK:A.STAMP_LIFE]
-    assert True in blink and False in blink
+@pytest.mark.parametrize("b", range(1, len(C.BANNERS)))
+def test_a_stamp_stays_up_while_its_banner_is_set(b):
+    """R86 round 6: as the pill did. A banner with the blink flag is drawn on
+    the frame counter's blink phase (after its punch-in and flash), the
+    others on every frame, for as long as the banner is set."""
+    assert A.STAMP_HOLD is None
+    for blink in (0, 1):
+        for bt in list(range(0, 10)) + [60, 120, 254, 255]:
+            shown = bool(hud2.stamp_runs(hud2.State(b, bt), blink))
+            want = blink == 1 or not C.BANNERS[b].blink or bt <= A.STAMP_FLASH
+            assert shown == want, (b, blink, bt)
+    v = (STATION_STOP if b == Banner.BN_BRAKE_ZONE else PERFECT_STOP).replace(banner=Banner(b), frame_ctr=0x04)
+    assert all(_stamp(v, s) for s in _life(v, 300))
 
 
 def test_a_new_banner_restarts_the_clock():

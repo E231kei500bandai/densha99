@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 5c look sheets, round 5 (rulings R85, R86: the restoration).
+"""Stage 5c look sheets, rounds 5 and 6 (rulings R85, R86: the restoration).
 
     python3 tools/s5c_look.py [--round N] [--only frames|strips|type]
         writes docs/s5c/look_rN_*.png
@@ -104,8 +104,8 @@ def moments(views, sts):
     vo = CRUISING.replace(speed_bcd=0x101, overspeed=1, limit_bcd=0x95, frame_ctr=0x04)
     out.append(("overspeed", "overspeed: 101 km/h against 95", vo, None))
     out.append(("brake_zone", "brake zone: the stamp held (frame {})".format(HELD), STATION_STOP, None))
-    out.append(("brake_zone_after", "brake zone after the stamp (1 s): the view clear", STATION_STOP,
-                at(STATION_STOP, A.STAMP_LIFE + 4)))
+    out.append(("brake_zone_after", "brake zone, 4 s on: the stamp held while the banner is set", STATION_STOP,
+                at(STATION_STOP, 240)))
     ve = CRUISING.replace(speed_bcd=0x061, p_notch=0, b_notch=8, eb_dump=1, eb_armed=0,
                           sw=0b0000_0011_1111_1111, banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
     out.append(("emergency", "emergency brake, 61 km/h", ve, None))
@@ -192,23 +192,25 @@ def contact(pics, rnd, cols=4):
     save(sheet, "sheet", rnd)
 
 
-def life_strip(name, v, frames_, rnd):
-    """A stamp's life: rows 80 .. 200, left half, at the named clock frames."""
+def life_strip(name, v, frames_, rnd, ctr=False):
+    """A stamp's life: rows 80 .. 200, left half, at the named clock frames
+    (ctr: the frame counter runs with it, for a blinking banner)."""
     st = hud2.RESET
     crops = []
     for k in range(max(frames_) + 1):
         st = hud2.step(st, v)
         if k in frames_:
-            f = rgb8(new(v, st))[80:200, 0:400]
+            vv = v.replace(frame_ctr=(4 * k) & 0xFF) if ctr else v
+            f = rgb8(new(vv, st))[80:200, 0:400]
             crops.append(label(f.copy(), "frame {}".format(k)))
     save(grid(crops, 4), name, rnd)
 
 
 def strips(rnd):
-    life_strip("warning_life", STATION_STOP, (0, 1, 2, 3, 29, 30, 38, 46, 54, 59, 60, 61), rnd)
+    life_strip("warning_life", STATION_STOP, (0, 1, 2, 3, 30, 60, 120, 240), rnd)
     life_strip("result_life", PERFECT_STOP, (0, 1, 2, 3, 60, 200, 254, 255), rnd)
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, eb_dump=1, b_notch=8)
-    life_strip("emergency_life", v, (0, 1, 2, 3, 30, 38, 59, 60), rnd)
+    life_strip("emergency_life", v, (0, 1, 2, 3, 4, 5, 6, 7), rnd, ctr=True)
 
 
 def _toks(t):
@@ -228,7 +230,8 @@ def type_sheet(rnd):
     """The H face at 1x on the shelf colour (its set, the confusable pairs,
     the HUD's own words) and at 3x; the stamps at 1x and 3x on sky blue."""
     lines = ("ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789", "!()+,-./:<=>?[] {BLOCK}{BLOCK}{BOX} {LAMP}",
-             "G6 B8 O0 D0 S5 Z2 I1 MN WN VU OQ CG", "B3 EB 83 B8 EMERGENCY WEEHAWKEN TIME SCORE NEXT")
+             "G6 B8 O0 D0 S5 Z2 I1 MN WN VU OQ CG P0 PO", "B3 EB 83 B8 B0 80 B4 84 1:32.4 001250",
+             "WEEHAWKEN STEVENS OVERSPEED POWER EMERGENCY TIME SCORE NEXT")
     rows = []
     for t in lines:
         codes = [(A.CODES[c], 0xEFF) for c in _toks(t)]
@@ -239,7 +242,7 @@ def type_sheet(rnd):
         rows.append(img)
     one = rgb8(np.concatenate(rows, axis=0))
     save(one, "type_1x", rnd)
-    save(one[:, :420].repeat(3, 0).repeat(3, 1), "type_3x", rnd)
+    save(one[:, :480].repeat(3, 0).repeat(3, 1), "type_3x", rnd)
     rows = []
     for b in range(1, len(C.BANNERS)):
         run = hud2.stamp_runs(hud2.State(b, 10))[0]._replace(y=5)
@@ -252,9 +255,52 @@ def type_sheet(rnd):
     save(st[:44 * 4].repeat(3, 0).repeat(3, 1), "stamps_3x", rnd)
 
 
+R5 = "fd222bdd"
+
+
+def _r5():
+    """Round 5's hud2 (face H of fd222bdd), loaded from git beside this round's."""
+    import subprocess
+    import types
+    if "r5" in _BUF:
+        return _BUF["r5"]
+    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=PROJECT, text=True).strip()
+    rel = os.path.relpath(os.path.join(PROJECT, "tools", "densha", "gpu"), root) + "/"
+
+    def src(name):
+        return subprocess.check_output(["git", "show", "{}:{}{}".format(R5, rel, name)], cwd=root, text=True)
+    ma = types.ModuleType("densha.gpu.hudart2_r5")
+    ma.__package__ = "densha.gpu"
+    exec(compile(src("hudart2.py"), "hudart2_r5", "exec"), ma.__dict__)
+    mh = types.ModuleType("densha.gpu.hud2_r5")
+    mh.__package__ = "densha.gpu"
+    mh._R5A = ma
+    exec(compile(src("hud2.py").replace("from . import hudart2 as A", "A = _R5A"), "hud2_r5", "exec"), mh.__dict__)
+    _BUF["r5"] = mh
+    return mh
+
+
+def type_compare(rnd):
+    """The top band and the shelf at 2x, three rows each: the old 8 x 8 face,
+    round 5's H, round 6's H; for cruising and the perfect stop."""
+    r5 = _r5()
+    blocks = []
+    for v in (CRUISING, PERFECT_STOP):
+        st = hud2.settle(v, 10)
+        faces = (("old 8x8", old(v)),
+                 ("round 5", r5.compose(buf_of(v), v, G.LOOK_DEFAULT, hud_state=r5.settle(v, 10))),
+                 ("round 6", new(v, st)))
+        for band in ((0, 80), (500, 600)):
+            for cap, f in faces:
+                img = rgb8(f)[band[0]:band[1]].repeat(2, 0).repeat(2, 1)
+                blocks.append(label(img.copy(), cap))
+    sheet = np.concatenate(blocks, axis=0)
+    save(sheet[:, :1600], "type_compare", rnd)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--round", type=int, default=5)
+    ap.add_argument("--round", type=int, default=6)
     ap.add_argument("--only", default=None)
     a = ap.parse_args(argv)
     os.makedirs(OUT, exist_ok=True)
@@ -265,6 +311,7 @@ def main(argv):
         strips(a.round)
     if a.only in (None, "type"):
         type_sheet(a.round)
+        type_compare(a.round)
     return 0
 
 

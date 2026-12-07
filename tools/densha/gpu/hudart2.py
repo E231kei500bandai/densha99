@@ -13,7 +13,7 @@ black outline (X). The big numerals (hudart.NUMERALS) are the old ones.
 THE FACES (drawn for this project)
 ----------------------------------
 Every glyph is a skeleton of polylines on a grid 4 units wide (the wide
-letters 5.5) and 8 units tall (y down; 0 the cap line, 8 the baseline; Q and
+letters up to 6.5) and 8 units tall (y down; 0 the cap line, 8 the baseline; Q and
 the comma descend). A point written "x,y*" is a chamfered corner, cut by the
 size's CHAMFER px along both edges ("**" twice that). The skeleton is stroked
 with a rectangular pen (STEM px wide, BAR px tall) whose own corners are cut
@@ -45,7 +45,7 @@ import numpy as np
 # (char, width units, strokes); a stroke is a string of points "x,y" or "x,y*"
 SKELETONS = (
     ("A", 4, ("0,8 0,2.6 1.5,0 2.5,0 4,2.6 4,8", "0,5.2 4,5.2")),
-    ("B", 4, ("0,8 0,0 3,0 3,3.9 0,3.9", "0,3.9 2.6,3.9 4,5.3 4,8 0,8")),     # square left, a notch at the right waist: not an 8
+    ("B", 4.4, ("0,8 0,0 3.2,0 3.2,3.9 0,3.9", "0,3.9 2.6,3.9 4.4,5.4 4.4,8 0,8")),     # flat square left stem, square corners, a deep notch at the right waist: not an 8
     ("C", 4, ("4,0 0,0* 0,8* 4,8",)),
     ("D", 4, ("0,8 0,0 2.5,0 4,1.8 4,6.2 2.5,8 0,8",)),
     ("E", 4, ("4,0 0,0 0,8 4,8", "0,3.9 3,3.9")),
@@ -56,7 +56,7 @@ SKELETONS = (
     ("J", 4, ("1,0 4,0 4,8* 0,8* 0,5.6",)),
     ("K", 4, ("0,0 0,8", "4,0 0,4.6", "1.5,3.3 4,8")),
     ("L", 4, ("0,0 0,8 4,8",)),
-    ("M", 5.5, ("0,8 0,0 2.75,5.6 5.5,0 5.5,8",)),
+    ("M", 6, ("0,8 0,0 3,5.8 6,0 6,8",)),                    # a deep V (round 6: wider for 3 px stems)
     ("N", 4, ("0,8 0,0 4,8 4,0",)),
     ("O", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4",)),
     ("P", 4, ("0,8 0,0 4,0* 4,4.3* 0,4.3",)),
@@ -65,8 +65,8 @@ SKELETONS = (
     ("S", 4, ("4,0 0,0** 0,3.9** 4,3.9** 4,8** 0,8",)),    # round: not a 5
     ("T", 4, ("0,0 4,0", "2,0 2,8")),
     ("U", 4, ("0,0 0,8* 4,8* 4,0",)),
-    ("V", 4, ("0,0 2,8 4,0",)),
-    ("W", 5.5, ("0,0 0,8 2.75,2.6 5.5,8 5.5,0",)),          # round 4: straight sides, a deep centre peak
+    ("V", 5, ("0,0 0,2 2.5,8 5,2 5,0",)),              # round 6: two diagonals meeting in a point
+    ("W", 6.5, ("0,0 0,8 3.25,2.6 6.5,8 6.5,0",)),          # straight sides, a deep centre peak (round 6: wider)
     ("X", 4, ("0,0 4,8", "4,0 0,8")),
     ("Y", 4, ("0,0 2,4.4 4,0", "2,4.4 2,8")),
     ("Z", 4, ("0,0 4,0 0,8 4,8",)),
@@ -78,7 +78,7 @@ SKELETONS = (
     ("5", 3.4, ("3.4,0 0,0 0,3.8 3.4,3.8* 3.4,8* 0,8",)),
     ("6", 3.4, ("2.6,0 0,4", "0,4 0,8* 3.4,8* 3.4,4* 0,4")),
     ("7", 3.4, ("0,0 3.4,0 3.4,1.4 1.2,8",)),
-    ("8", 3.4, ("0.6,3.9 0.6,0** 2.8,0** 2.8,3.9", "0.6,3.9 2.8,3.9 3.4,4.9 3.4,8** 0,8** 0,4.9 0.6,3.9")),   # round corners: not a B
+    ("8", 3.4, ("1.7,3.9 0.6,3.9** 0.6,0** 2.8,0** 2.8,3.9** 1.7,3.9", "1.7,3.9 0,3.9** 0,8** 3.4,8** 3.4,3.9** 1.7,3.9")),   # round bowls, pinched at the waist both sides: not a B
     ("9", 3.4, ("3.4,4 0,4* 0,0* 3.4,0* 3.4,4", "3.4,4 0.8,8")),
     (".", 0, ("0,8 0,8",)),
     (":", 0, ("0,2.8 0,2.8", "0,8 0,8")),
@@ -317,7 +317,7 @@ def _dilate(b, r):
     return out
 
 
-def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None):
+def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None, override=()):
     """The arcade face (round 4: stored upright). Each glyph is stroked as the
     printed face is, then given an `outline` px black ring and a hard black
     block `shadow` px down and right; the codes are categories, so the ROM
@@ -327,10 +327,12 @@ def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None):
     advance); a pixel takes the later cell's code where it is not 0 (two ROM
     reads a pixel: this cell and the one before)."""
     sk = {s[0]: s for s in SKELETONS}
+    sk.update({s[0]: s for s in override})              # a face's own forms of some letters
     chars = size.chars if chars is None else chars
     top = outline                               # rows above the cap line
     rows = size.cap + 2 * outline + shadow + 1
-    cell = MARGIN + outline + int(math.ceil(5.5 * size.sx)) + size.stem + outline + shadow + 2
+    wide = max([sk[c][1] for c in chars if c in sk] + [0])           # the widest skeleton in the set
+    cell = MARGIN + outline + int(math.ceil(wide * size.sx)) + size.stem + outline + shadow + 2
     if set(chars) & set(ICONS):
         cell = max(cell, MARGIN + size.cap - 2 + shadow + 2)
     slots = [-1] * 64
@@ -389,8 +391,10 @@ def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None):
 # X: the letters of consts.BANNERS
 H_CHARS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!()+,-./:<=>?[]") + ICONS
 X_CHARS = tuple("ABCDEFGHIKLMNOPRSTUVYZ!.")
-ARC_H = build_arcade(_fit(Size("H", 14, 2, 2, 1.5, 0.4, 1.0, 2, 0, 0, 0, (), ())), 0, 1, chars=H_CHARS)
-ARC_X = build_arcade(_fit(Size("X", 26, 5, 4, 2.6, 1.0, 3.0, 1, 0, 0, 0, (), ())), 2, 3, chars=X_CHARS)
+ARC_H = build_arcade(_fit(Size("H", 14, 3, 2, 1.75, 0.4, 1.0, 2, 0, 0, 0, (), ())), 0, 1, chars=H_CHARS)
+X_FORMS = (("M", 5.5, ("0,8 0,0 2.75,5.6 5.5,0 5.5,8",)),)     # X keeps round 5's M: its cell (and ROM) as before
+ARC_X = build_arcade(_fit(Size("X", 26, 5, 4, 2.6, 1.0, 3.0, 1, 0, 0, 0, (), ())), 2, 3, chars=X_CHARS,
+                     override=X_FORMS)
 ARCADE = {"H": ARC_H, "X": ARC_X}
 
 
@@ -432,8 +436,7 @@ FLASH_FILL = (0xFFF,) * 26
 # ----------------------------------------------------------------- the stamp's clock
 STAMP_SLAM = 2                  # frames at double height (bt 0, 1): the punch-in
 STAMP_FLASH = 2                 # the white flash frame
-STAMP_BLINK = 30                # a driving warning blinks from here (8 frames on, 8 off) ...
-STAMP_LIFE = 60                 # ... and is gone here (1 s)
+STAMP_HOLD = None               # frames a stamp stays up; None: while its banner is set (as the pill)
 
 
 def roms():

@@ -15,9 +15,9 @@ and nothing added. Design: docs/s5c/design.md §14.
      is a stamp in the heavy face X with a hard black outline, set where
      the pill's text was (STAMP_XY, clear of the stop marker and the
      sight). Its clock: punched in at double height (2 frames), a white
-     flash frame, then held; a driving warning (BRAKE ZONE!, EMERGENCY
-     BRAKE!, ATS BRAKE!) blinks hard from STAMP_BLINK and is gone at
-     STAMP_LIFE (1 s); the shelf's old tags keep saying EB and ATS.
+     flash frame, then held for as long as the game sets the banner (R86
+     round 6: as the pill was); EMERGENCY BRAKE! and ATS BRAKE! (the blink
+     flag) blink on the frame counter's phase, as the pill did.
 
 Everything else is the old picture: the bands and rules, the 3D view, the
 sight, the shutter, the big numerals (gpu/hud.py: hudart.NUMERALS, FACE,
@@ -46,7 +46,7 @@ from .. import consts as C
 from .. import hw
 from .. import render
 from .. import tables
-from ..view import Mode, Banner
+from ..view import Mode
 from . import hud
 from . import hudart2 as A
 
@@ -59,7 +59,6 @@ SHIFT = {1: 0, 2: 1}
 State = namedtuple("State", "ban bt")
 RESET = State(0, 0)
 BT_MAX = 255
-DRIVING = (Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS)   # gone in a second
 
 
 def step(st, view):
@@ -78,15 +77,18 @@ def settle(view, frames=96, st=RESET):
     return st
 
 
-def stamp_phase(st):
-    """(shown, vscale, flash) of the stamp at its clock."""
+def stamp_phase(st, blink=1):
+    """(shown, vscale, flash) of the stamp at its clock. It stays up while
+    the game sets its banner (A.STAMP_HOLD None, as the pill did; a number
+    there would take it down after that many frames); a banner with the
+    blink flag (consts.BANNERS) is drawn on the frame counter's blink phase,
+    as the pill was."""
     if st.ban == 0:
         return False, 1, False
-    if st.ban in DRIVING:
-        if st.bt >= A.STAMP_LIFE:
-            return False, 1, False
-        if st.bt >= A.STAMP_BLINK and ((st.bt - A.STAMP_BLINK) >> 3) & 1:
-            return False, 1, False
+    if A.STAMP_HOLD is not None and st.bt >= A.STAMP_HOLD:
+        return False, 1, False
+    if C.BANNERS[st.ban].blink and not blink and st.bt > A.STAMP_FLASH:
+        return False, 1, False
     return True, (2 if st.bt < A.STAMP_SLAM else 1), st.bt == A.STAMP_FLASH
 
 
@@ -156,9 +158,9 @@ def label_runs():
     return out
 
 
-def stamp_runs(st):
+def stamp_runs(st, blink=1):
     b = C.BANNERS[st.ban] if st.ban else None
-    shown, v, flash = stamp_phase(st)
+    shown, v, flash = stamp_phase(st, blink)
     if b is None or not shown:
         return []
     f = A.ARC_X
@@ -179,7 +181,7 @@ def frame_setup(view, st, fr):
     neither there)."""
     runs = field_runs(fr, fr.screen)
     if view.mode != Mode.M_CALIB:
-        runs += label_runs() + stamp_runs(st)
+        runs += label_runs() + stamp_runs(st, fr.blink)
     return FrameSetup(view, st, tuple(runs))
 
 
