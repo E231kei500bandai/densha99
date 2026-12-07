@@ -128,18 +128,6 @@ def test_every_pair_of_letters_and_digits_differs():
     assert worst[0] >= 6, worst
 
 
-def test_b_has_a_notch_at_its_right_waist_and_8_has_none_on_its_left():
-    """B: a straight left stem and a notch at the right waist; 8: rounded,
-    pinched on the left."""
-    b, e = _glyph("H", "B") >= 2, _glyph("H", "8") >= 2
-    right = [np.nonzero(r)[0].max() if r.any() else -1 for r in b]
-    left_b = [np.nonzero(r)[0].min() for r in b if r.any()]
-    left_8 = [np.nonzero(r)[0].min() for r in e if r.any()]
-    assert len(set(left_b)) == 1 and len(set(left_8)) > 1
-    mid = A.ARC_H.size.cap >> 1
-    assert right[mid] < max(right)
-
-
 def _strokes(row):
     return int(row[0]) + int((row[1:] & ~row[:-1]).sum())
 
@@ -236,6 +224,55 @@ def test_b_and_8_are_apart_at_1x():
     x0 = np.nonzero(b[rb[0]])[0][0]
     assert b[rb[0], x0] and np.nonzero(b[rb[3]])[0][0] == x0          # the stem is flat from the top
     assert np.nonzero(e[rb[0]])[0][0] > np.nonzero(e[rb[6]])[0][0]    # 8's top is round (set in)
+
+
+def _left_profiles(text, rgb):
+    """Render text at 1x in rgb on the shelf colour (hud2.text_row, as on
+    screen) and return each non-space glyph's left ink edge by row, with the
+    row's lean taken out: (char, [left column - lean, ...] over its ink rows)."""
+    f = A.ARC_H
+    codes = [(A.CODES[c], rgb) for c in text]
+    run = hud2.Run("H", 0, hud2._cells(8, codes, f, 1), 1, 1, None)
+    img = np.stack([hud2.text_row(y, [run], np.full(C.H_ACTIVE, C.COL_SHELF, dtype=np.int64))
+                    for y in range(f.rows)])
+    out = []
+    for (x, c, _), ch in zip(run.cells, text):
+        if ch == " ":
+            continue
+        prof = []
+        for r in range(f.size.cap):
+            o = x + f.off[r]
+            seg = img[r, o:o + f.adv[c]] == rgb
+            if seg.any():
+                prof.append(int(np.nonzero(seg)[0][0]))
+        out.append((ch, prof))
+    return out
+
+
+@pytest.mark.parametrize("rgb", [C.HUD_PALETTE[C.A_RED], C.HUD_PALETTE[C.A_GREEN]])
+def test_b_has_a_spine_and_8_has_none_at_1x(rgb):
+    """R86 round 6b, as the eye reads the shelf: in "B4 84 B0 80 B8" each B's
+    left edge is one straight run the cap's height; each 8's is set in at
+    both ends and at the waist (round loops, pinched)."""
+    seen = set()
+    for ch, prof in _left_profiles("B4 84 B0 80 B8", rgb):
+        if ch == "B":
+            assert len(prof) == A.ARC_H.size.cap and len(set(prof)) == 1, prof
+        elif ch == "8":
+            edge = min(prof)
+            mid = len(prof) >> 1
+            assert prof[0] > edge and prof[-1] > edge, prof
+            assert max(prof[mid - 2:mid + 2]) > edge, prof
+        seen.add(ch)
+    assert {"B", "8"} <= seen
+
+
+def test_b_steps_out_two_px_below_its_waist():
+    """B's upper bowl is at least 2 px narrower than its lower one."""
+    g = _glyph("H", "B") >= 2
+    rows = [r for r in range(g.shape[0]) if g[r].any()]
+    right = [int(np.nonzero(g[r])[0].max()) for r in rows]
+    assert min(right[-4:]) - max(right[1:4]) >= 2, right
 
 
 def test_rom_budget():
