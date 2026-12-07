@@ -50,7 +50,7 @@ SKELETONS = (
     ("A", 4, ("0,8 0,2.6 1.5,0 2.5,0 4,2.6 4,8", "0,5.2 4,5.2")),
     ("B", 4, ("0,8 0,0 3.1,0* 3.1,3.9* 0,3.9", "0,3.9 4,3.9* 4,8* 0,8")),
     ("C", 4, ("4,0 0,0* 0,8* 4,8",)),
-    ("D", 4, ("0,8 0,0 4,0** 4,8** 0,8",)),
+    ("D", 4, ("0,8 0,0 2.5,0 4,1.8 4,6.2 2.5,8 0,8",)),
     ("E", 4, ("4,0 0,0 0,8 4,8", "0,3.9 3,3.9")),
     ("F", 4, ("4,0 0,0 0,8", "0,3.9 3,3.9")),
     ("G", 4, ("4,0 0,0* 0,8* 4,8 4,4.2 2,4.2",)),
@@ -61,9 +61,9 @@ SKELETONS = (
     ("L", 4, ("0,0 0,8 4,8",)),
     ("M", 5.5, ("0,8 0,0 2.75,5.6 5.5,0 5.5,8",)),
     ("N", 4, ("0,8 0,0 4,8 4,0",)),
-    ("O", 4.4, ("0,4 0,0** 4.4,0** 4.4,8** 0,8** 0,4",)),
+    ("O", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4",)),
     ("P", 4, ("0,8 0,0 4,0* 4,4.3* 0,4.3",)),
-    ("Q", 4.4, ("0,4 0,0** 4.4,0** 4.4,8** 0,8** 0,4", "2.6,5.6 4.8,9.4")),
+    ("Q", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4", "3,5.6 5.5,9.4")),
     ("R", 4, ("0,8 0,0 4,0* 4,4.1* 0,4.1", "2,4.1 4,8")),
     ("S", 4, ("4,0 0,0* 0,3.9** 4,3.9** 4,8* 0,8",)),
     ("T", 4, ("0,0 4,0", "2,0 2,8")),
@@ -81,7 +81,7 @@ SKELETONS = (
     ("5", 3.4, ("3.4,0 0,0 0,3.8 3.4,3.8* 3.4,8* 0,8",)),
     ("6", 3.4, ("2.6,0 0,4", "0,4 0,8* 3.4,8* 3.4,4* 0,4")),
     ("7", 3.4, ("0,0 3.4,0 3.4,1.4 1.2,8",)),
-    ("8", 3.4, ("0.5,3.9 0.5,0* 2.9,0* 2.9,3.9", "0,3.9 3.4,3.9* 3.4,8* 0,8* 0,3.9")),
+    ("8", 3.4, ("0.6,3.9 0.6,0* 2.8,0* 2.8,3.9", "0.6,3.9 2.8,3.9 3.4,4.9 3.4,8* 0,8* 0,4.9 0.6,3.9")),
     ("9", 3.4, ("3.4,4 0,4* 0,0* 3.4,0* 3.4,4", "3.4,4 0.8,8")),
     (".", 0, ("0,8 0,8",)),
     (":", 0, ("0,2.8 0,2.8", "0,8 0,8")),
@@ -100,6 +100,22 @@ SKELETONS = (
     ("<", 3, ("3,0 0,4 3,8",)),
     ("=", 3.4, ("0,2.6 3.4,2.6", "0,5.6 3.4,5.6")),
 )
+DIGIT_UNITS = 4.0               # digits are drawn 3.4 units wide and stretched to this (round 3)
+
+
+def _stretch_digits(sk):
+    out = []
+    for name, units, strokes in sk:
+        if name in "0123456789":
+            k = DIGIT_UNITS / units
+            strokes = tuple(" ".join("{:g},{}".format(float(t.split(",")[0]) * k, t.split(",")[1])
+                                     for t in st.split()) for st in strokes)
+            units = DIGIT_UNITS
+        out.append((name, units, strokes))
+    return tuple(out)
+
+
+SKELETONS = _stretch_digits(SKELETONS)
 SPACE_UNITS = 2                 # a space advances this many units plus the gap
 # icons (drawn by functions below, not by the pen): code names
 ICONS = ("SWUP", "SWDN", "TRI")
@@ -114,19 +130,54 @@ assert len(NAMES) <= 64
 # across; cut: the pen's own corner cut px; chamfer: px of a "*" corner; gap:
 # px after the ink (one of them takes the italic's phase); rows, cell: the ROM
 # window; shadow: offset px (down and right); shadow alpha by code
-Size = namedtuple("Size", "name cap stem bar sx cut chamfer gap rows cell shadow shadow_a8 chars")
-_ALL = tuple(s[0] for s in SKELETONS) + ICONS
-SLANT = 0.125                   # the italic: 1/8 px a row (7.1 degrees)
-SIZES = (
-    Size("L", 10, 2, 2, 1.25, 0.5, 1.5, 3, 12, 10, 1, (0, 1, 2, 3), _ALL),
-    Size("M", 18, 3, 3, 2.0, 0.8, 3.0, 4, 21, 15, 2, (0, 2, 4, 5), _ALL),
-    Size("D", 28, 5, 4, 3.0, 1.0, 5.0, 5, 32, 22, 2, (0, 3, 5, 7), _ALL),
-)
-SIZE = {s.name: s for s in SIZES}
 SS = 8                          # supersamples per pixel per axis
 ALPHA8 = (0, 3, 5, 8)           # coverage code -> alpha in eighths
 THRESH = (12, 32, 52)           # of SS * SS samples
 MARGIN = 1                      # px left of the ink in a cell
+Size = namedtuple("Size", "name cap stem bar sx cut chamfer gap rows cell shadow shadow_a8 chars")
+_ALL = tuple(s[0] for s in SKELETONS) + ICONS
+# Round 3 (R81 ruling 6): candidate proportions and slants, compared side by
+# side on docs/s5c/look_r3_type_candidates.png; CHOICE is the one the face uses.
+# A letter's ink is 4 * sx + stem px (the width ratio is that over the cap);
+# letter spacing (MARGIN + gap) is cut by about a third from round 2's 4 / 5 / 6.
+Cand = namedtuple("Cand", "name slant sizes note")
+CANDIDATES = (
+    Cand("R2", 0.125, (
+        Size("L", 10, 2, 2, 1.25, 0.5, 1.5, 3, 12, 10, 1, (0, 1, 2, 3), _ALL),
+        Size("M", 18, 3, 3, 2.0, 0.8, 3.0, 4, 21, 15, 2, (0, 2, 4, 5), _ALL),
+        Size("D", 28, 5, 4, 3.0, 1.0, 5.0, 5, 32, 22, 2, (0, 3, 5, 7), _ALL)),
+        "round 2 (reference): width 0.70 / 0.61 / 0.61 of cap"),
+    Cand("C1", 0.125, (
+        Size("L", 10, 2, 1, 0.9, 0.5, 1.0, 2, 12, 9, 1, (0, 1, 2, 3), _ALL),
+        Size("M", 18, 3, 2, 1.75, 0.6, 2.0, 2, 21, 13, 2, (0, 2, 4, 5), _ALL),
+        Size("D", 28, 4, 3, 2.85, 0.8, 3.5, 3, 32, 20, 2, (0, 3, 5, 7), _ALL)),
+        "condensed 0.56: heavy stems, thin bars; slant 1/8"),
+    Cand("C2", 0.1875, (
+        Size("L", 10, 2, 1, 0.75, 0.5, 1.0, 2, 12, 9, 1, (0, 1, 2, 3), _ALL),
+        Size("M", 18, 3, 2, 1.5, 0.6, 2.0, 2, 21, 13, 2, (0, 2, 4, 5), _ALL),
+        Size("D", 28, 4, 3, 2.5, 0.8, 3.5, 3, 32, 19, 2, (0, 3, 5, 7), _ALL)),
+        "narrow 0.50, steeper slant 3/16"),
+    Cand("C3", 0.125, (
+        Size("L", 10, 1, 1, 1.0, 0.25, 1.0, 2, 12, 9, 1, (0, 2, 3, 4), _ALL),
+        Size("M", 18, 3, 2, 1.75, 0.6, 2.0, 2, 21, 13, 2, (0, 2, 4, 5), _ALL),
+        Size("D", 28, 4, 3, 2.85, 0.8, 3.5, 3, 32, 20, 2, (0, 3, 5, 7), _ALL)),
+        "C1 with 1-px strokes at L: open counters in 0, 8, B; slant 1/8"),
+)
+
+
+def _fit(size):
+    """The ROM window: wide enough for the widest skeleton (5.5 units) and
+    the Q's tail."""
+    return size._replace(cell=MARGIN + int(math.ceil(5.5 * size.sx)) + size.stem + 1)
+
+
+CANDIDATES = tuple(c._replace(sizes=tuple(_fit(z) for z in c.sizes)) if c.name != "R2" else c
+                   for c in CANDIDATES)
+CAND = {c.name: c for c in CANDIDATES}
+CHOICE = "C3"
+SLANT = CAND[CHOICE].slant      # the italic: px a row
+SIZES = CAND[CHOICE].sizes
+SIZE = {s.name: s for s in SIZES}
 
 
 def _parse(stroke):
@@ -220,11 +271,12 @@ def _hulls(size, ch):
     return out
 
 
-def shear(size):
+def shear(size, slant=None):
     """(OFF, PH): the italic per row, an integer px and a phase in eighths."""
+    slant = SLANT if slant is None else slant
     off, ph = [], []
     for r in range(size.rows):
-        e = int(math.floor(SLANT * (size.cap - (r + 0.5)) * 8 + 0.5))   # eighths of a px
+        e = int(math.floor(slant * (size.cap - (r + 0.5)) * 8 + 0.5))   # eighths of a px
         off.append(e >> 3)
         ph.append(e & 7)
     return tuple(off), tuple(ph)
@@ -301,7 +353,7 @@ def _icon_inside(size, name):
 Font = namedtuple("Font", "size slots rom adv off ph")
 
 
-def build_font(size):
+def build_font(size, slant=None):
     """The ROM of one size: slots (code -> slot or -1), rom (n, rows, cell) codes,
     adv (per code, px; 0 for codes not stored), off and ph (per row)."""
     sk = {s[0]: s for s in SKELETONS}
@@ -324,7 +376,7 @@ def build_font(size):
         glyphs.append(g)
         adv[code] = a
     rom = np.stack(glyphs)
-    off, ph = shear(size)
+    off, ph = shear(size, slant)
     return Font(size, tuple(slots), rom, tuple(adv), off, ph)
 
 
@@ -364,12 +416,17 @@ R_BEZEL = 91                    # the bezel's outer edge
 R_TICK_OUT = 79                 # ticks run inward from here
 R_TICK_MINOR = 74
 R_TICK_MAJOR = 70
-R_ZONE_IN = 80                  # the overspeed zone and the track: R_ZONE_IN .. R_FACE
+R_ZONE_IN = 80                  # the track and the overspeed zone: a thin arc R_ZONE_IN .. R_ZONE_OUT
+R_ZONE_OUT = 83
 R_HUB = 9
-R_NEEDLE = 43                   # tip: inside the figures' ring (R80 item 11)
-R_TAIL = 12
-R_FIG_IN = 48                   # every figure's nearest pixel to the hub: the needle never reaches them
-FIG_TRACK = 2                   # the figures' digits are set this much tighter than the type's advance
+R_NEEDLE = 70                   # tip: into the tick ring (R81 ruling 1); it crosses the figures
+R_TAIL = 17                     # the counterweight's end behind the hub
+TAIL_NECK = 6                   # the tail is the needle's own width this far, then the weight
+TAIL_HW = 30                    # the counterweight's half width, eighths of a px
+R_FIG_IN = 47                   # every figure's nearest pixel to the hub
+FIG_TRACK = 1                   # the figures' digits are set this much tighter than the type's advance
+FIG_NUDGE = 5                   # 0 and 120 move this far (px, each axis) off their rays, into the
+                                # dial: the needle at rest misses the 0 and the readout has air
 # ticks every 5 km/h; folded into one octant, k = 0 and 4 are the 20 km/h ticks
 # (45-degree multiples), k = 2 the 10 km/h ticks, k = 1, 3 the 5 km/h ticks
 TICK_CLASS = (0, 2, 1, 2)       # by k mod 4: 0 major, 1 medium, 2 minor
@@ -425,8 +482,38 @@ END_C = SINE[ANG_QUARTER >> 1]
 SHEEN_DX, SHEEN_DY, SHEEN_R = 9, 13, 84
 MARK_TIP, MARK_BASE, MARK_K = 82, 91, 36      # limit marker, seated in the bezel: px along its ray; half width K/64 a px
 NEEDLE_SHADOW = (2, 3)          # px, down and right
-NEEDLE_HW0 = 26                 # half width at the hub, eighths of a px
-NEEDLE_TAPER = 48               # loses TAPER/1024 px of half width a px towards the tip
+NEEDLE_HW0 = 22                 # half width at the hub, eighths of a px
+NEEDLE_TAPER = 34               # loses TAPER/1024 px of half width a px towards the tip (0.43 px at r 70)
+NEEDLE_LIGHT, NEEDLE_DARK = 0xF96, 0xB21      # the bevel's two faces
+FACE_DY = 46                    # the face's light: a radial ramp about a point this far above the hub
+FACE_SHIFT = 8                  # ramp index = (X^2 + (Y + 2 FACE_DY)^2) >> FACE_SHIFT
+
+
+# ----------------------------------------------------------------- dithered ramps
+# R81 ruling 7: inside HUD panels a ramp may step between adjacent 12-bit
+# colours in a 2 x 2 ordered pattern. A ramp entry holds each channel in
+# quarter steps (6 bits); the pixel adds the pattern's threshold (0 .. 3) and
+# keeps the top 4 bits: (v4 + BAYER[y & 1][x & 1]) >> 2 per channel.
+BAYER = ((0, 2), (3, 1))
+
+
+def dramp(stops, n):
+    """n entries through stops ((t, rgb12), ...), channels in quarter steps,
+    packed 6:6:6 (r << 12 | g << 6 | b)."""
+    out = []
+    for i in range(n):
+        t = i / max(n - 1, 1)
+        k = 0
+        while k + 1 < len(stops) - 1 and t >= stops[k + 1][0]:
+            k += 1
+        (t0, a), (t1, b) = stops[k], stops[k + 1]
+        f = 0.0 if t1 == t0 else min(max((t - t0) / (t1 - t0), 0.0), 1.0)
+        v = 0
+        for sh, sh4 in ((8, 12), (4, 6), (0, 0)):
+            ca, cb = (a >> sh) & 15, (b >> sh) & 15
+            v |= min(int(round(4 * (ca + (cb - ca) * f))), 60) << sh4
+        out.append(v)
+    return tuple(out)
 
 # ----------------------------------------------------------------- colour tables
 def grad(stops, n):
@@ -495,19 +582,31 @@ def _styles():
 STYLES = _styles()
 SHADOW_RGB = 0x001
 
-# the rank letter's faces (RANK_H rows): chrome with a horizon
+# the rank letter's faces (RANK_H rows): one smooth ramp, light at the top (R81 item 16)
 RANK_FACE = {
-    "gold": chrome(0xFFE, 0xFD5, 0xFFF, 0x940, 0xFC4, 96),
-    "cyan": chrome(0xEFF, 0x6DF, 0xFFF, 0x036, 0x5CE, 96),
-    "silver": chrome(0xFFF, 0xBCD, 0xFFF, 0x456, 0xCDE, 96),
-    "red": chrome(0xFCC, 0xF55, 0xFDD, 0x700, 0xE44, 96),
+    "gold": grad(((0, 0xFFD), (0.45, 0xFD5), (1, 0xD80)), 96),
+    "cyan": grad(((0, 0xEFF), (0.45, 0x7EF), (1, 0x29C)), 96),
+    "silver": grad(((0, 0xFFF), (0.45, 0xCDE), (1, 0x79A)), 96),
+    "red": grad(((0, 0xFDD), (0.45, 0xF76), (1, 0xC22)), 96),
 }
 
-# panels
-VISOR_TONE = 0x124                                                       # visor and shelf: one tone
+# panels (R81 item 12): a top highlight, an inner bevel, a dithered ramp
+VISOR_TONE = 0x124                                                       # the tab's mid tone
 VISOR_TRIM = (0x0AE, 0x7EF, 0x09C, 0x013)                                # rows 76 .. 79
 SHELF_TRIM = (0x013, 0x7EF, 0x0AE, 0x057)                                # rows 500 .. 503
-CHROME = (0xCDF, 0xFFF, 0xDEF, 0x9AC, 0x678, 0x456, 0x345, 0x567, 0x789)  # bezel by (X + Y)
+VISOR_TOP = (0x47A, 0x013)                                               # rows 0, 1: highlight, bevel
+VISOR_RAMP = dramp(((0, 0x236), (0.5, 0x124), (1, 0x013)), 74)          # rows 2 .. 75
+SHELF_TOP_ROWS = (0x012, 0x246)                                          # rows 504, 505
+SHELF_RAMP = dramp(((0, 0x235), (0.35, 0x124), (1, 0x012)), 94)         # rows 506 .. 599
+TAB_RAMP = dramp(((0, 0x124), (1, 0x013)), 26)                           # the visor tab, rows 76 ..
+# the bezel: chrome by (X + Y) (light from the top left), 64 dithered steps,
+# split by a groove into an inner and an outer band
+CHROME_RAMP = dramp(((0, 0xFFF), (0.18, 0xDEF), (0.36, 0x9AB), (0.52, 0x567), (0.66, 0x345),
+                     (0.8, 0x456), (0.9, 0x89A), (1, 0x567)), 64)
+CHROME_INNER = dramp(((0, 0xBCD), (0.3, 0x89A), (0.55, 0x456), (0.75, 0x234), (1, 0x456)), 64)
+R_GROOVE = 88                   # the groove between the bezel's bands (px)
+FACE_RAMP = dramp(((0, 0x358), (0.25, 0x246), (0.6, 0x124), (1, 0x012)),
+                  ((2 * (R_FACE + FACE_DY + 1)) ** 2 >> FACE_SHIFT) + 1)
 HUB = grad(((0, 0xEEF), (0.4, 0xABC), (1, 0x345)), 10)
 PLATE = {                        # badge plates by result class: rim, plate rows (54)
     "gold": (0xFFD, chrome(0xFFC, 0xFD4, 0xFFF, 0xA50, 0xFC3, 54)),
@@ -519,6 +618,9 @@ METER_ON_B = tuple(grad(((0, c0), (1, c1)), 40) for c0, c1 in (
     (0xFF8, 0xDA0), (0xFE7, 0xD90), (0xFD6, 0xD70), (0xFC6, 0xD50),
     (0xFB6, 0xD40), (0xF96, 0xC30), (0xF86, 0xC20), (0xF76, 0xB11)))
 METER_OFF = grad(((0, 0x245), (1, 0x123)), 40)
+METER_OFF_D = dramp(((0, 0x245), (1, 0x123)), 40)                        # dithered: the EB plate
+EB_LIT_D = dramp(((0, 0xF66), (1, 0xA00)), 40)
+EB_SET_D = dramp(((0, 0x833), (1, 0x400)), 40)
 LAMP_LIT = (grad(((0, 0xCFD), (0.5, 0x3F7), (1, 0x0A4)), 20),
             grad(((0, 0xFFC), (0.5, 0xFD3), (1, 0xC80)), 20),
             grad(((0, 0xFCC), (0.5, 0xF54), (1, 0xB11)), 20))
@@ -526,9 +628,32 @@ CALIB_BG = 0x012
 CALIB_GRID = 0x024
 
 # ----------------------------------------------------------------- animation tables
-BAND_OPEN = (0, 34, 66, 88, 100)                     # warning band height by entry frame (open by SWAP_BT)
-BAND_TEXT_DX = (0, 0, 0, 0, 220, 90, 30, 8, 0)       # its text, px from the right, by frame
-BAND_SCROLL = (0, 40, 74, 102, 124, 140, 150, 156, 160)   # stripes rush left while the band opens
+def _ease(n, a, b, kind="io"):
+    """n frames from a to b: "io" ease in and out (smoothstep), "out" fast
+    then settling, "in" slow then fast; the last entry is b."""
+    out = []
+    for i in range(1, n + 1):
+        t = i / float(n)
+        e = t * t * (3 - 2 * t) if kind == "io" else (1 - (1 - t) ** 2 if kind == "out" else t * t)
+        out.append(int(round(a + (b - a) * e)))
+    return tuple(out)
+
+
+# warning band (R81 item 9): the band, its stripes and its text move as one
+# gesture. Entry: the height opens and the stripes and text travel BAND_TRAVEL
+# px leftwards together, eased; exit: the band closes while stripes and text
+# accelerate on to the left. Text is clipped to the band's body.
+BAND_TRAVEL = 160
+BAND_OPEN = _ease(7, 0, 100, "out")                  # height by entry frame (bt 0 ..); open by SWAP_BT
+BAND_SCROLL = _ease(7, 0, BAND_TRAVEL, "out")        # stripes' and text's travel by entry frame
+BAND_CLOSE = (96, 82, 58, 26, 0)                     # height by exit frame (lt 1 .. EXIT_FRAMES)
+EXIT_SCROLL = _ease(5, 0, 150, "in")                 # travel on by exit frame
+# the slim strip (R81 item 8): a persistent band retracts after SLIM_BT
+# frames to one line above the shelf, left of the gauge: (centre row, height,
+# stripe rows a side, right end) by retract frame, eased in and out
+FULL_GEOM = (176, 100, 12, 900)
+SLIM_GEOM = (485, 26, 4, 600)
+RETRACT = tuple(zip(*(_ease(10, a, b, "io") for a, b in zip(FULL_GEOM, SLIM_GEOM))))
 BAND_BODY = {                                        # the band body's ramp (76 rows), added to scene / 8
     "red": grad(((0, 0x613), (0.5, 0x402), (1, 0x201)), 76),
     "navy": grad(((0, 0x235), (0.5, 0x124), (1, 0x012)), 76),
@@ -537,8 +662,60 @@ BADGE_SCALE = (0, 5, 10, 15, 18, 16)                 # result badge size (sixtee
 START_WIPE = (0, 90, 200, 330, 470, 610, 740, 800)   # start band's wipe front by frame
 EXIT_FRAMES = 5
 RANK_SCALE = (0, 0, 0, 0, 0, 0, 20, 18, 17, 15, 16)  # rank letter (sixteenths) by rt: stamped in
+RANK_SIZE = Size("R", 96, 18, 14, 11.25, 2.0, 12.0, 0, 96, 64, 0, (), ())   # the rank letter's pen
+RANK_GROW = 3                                        # its outline, px beyond the face
 RANK_FLASH = 10                                      # the frame the rank letter lands, white
 PANEL_OPEN = (0, 20, 50, 90, 140, 180, 200, 210)     # result panel half height by rt
+
+
+def _chains(h):
+    """A convex polygon as its left and right chains: ((y16 top, y16 bottom),
+    [(ya16, yb16, x16 at ya, slope 1/16 px a row), ...] left, ... right)."""
+    pts = [(int(round(x * 16)), int(round(y * 16))) for x, y in h]
+    n = len(pts)
+    top = min(range(n), key=lambda i: (pts[i][1], pts[i][0]))
+    bot = max(range(n), key=lambda i: (pts[i][1], -pts[i][0]))
+
+    def walk(step):
+        out = []
+        i = top
+        while i != bot:
+            j = (i + step) % n
+            (xa, ya), (xb, yb) = pts[i], pts[j]
+            if yb > ya:
+                out.append((ya, yb, xa, int(round((xb - xa) * 16.0 / (yb - ya)))))
+            i = j
+        return out
+    a, b = walk(1), walk(-1)
+    # the left chain is the one whose first segment's midpoint is further left
+    def mid(c):
+        ya, yb, xa, sl = c[0]
+        return xa + sl * (yb - ya) / 32.0
+    if a and b and mid(a) > mid(b):
+        a, b = b, a
+    return (pts[top][1], pts[bot][1]), a, b
+
+
+def rank_polys(ch, grow=0):
+    """The rank letter (R81 item 16): the typeface's own skeleton stroked
+    with RANK_SIZE's pen, sheared by the italic, centred on (0, 0), each pen
+    hull grown by `grow` px (the outline); as chains for frame setup."""
+    sk = {s[0]: s for s in SKELETONS}[ch]
+    size = RANK_SIZE
+    hulls = _hulls(size, sk)
+    xs = [x for h in hulls for x, _ in h]
+    ys = [y for h in hulls for _, y in h]
+    xc = (min(xs) + max(xs)) / 2.0
+    yc = (min(ys) + max(ys)) / 2.0
+    out = []
+    for h in hulls:
+        pts = [(x + gx, y + gy) for x, y in h for gx in (-grow, grow) for gy in (-grow, grow)]
+        pts = _hull([(x - xc + SLANT * (yc - y), y - yc) for x, y in pts])
+        out.append(_chains(pts))
+    return tuple(out)
+
+
+RANK_POLYS = {ch: (rank_polys(ch), rank_polys(ch, RANK_GROW)) for ch in "ABCDE"}
 
 
 def roms():

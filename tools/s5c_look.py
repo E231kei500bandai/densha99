@@ -342,6 +342,95 @@ def confusion_sheet(rnd):
     save(np.concatenate(rows3, axis=0), "confusion_3x", rnd)
 
 
+WORDS = ("BRAKE ZONE!", "EMERGENCY BRAKE!", "PERFECT STOP!", "STEVENS EXPRESS", "WEEHAWKEN",
+         "OVERSPEED", "0123456789", "B8 B0 SW0")
+HARD = "B8 BB 0O QO D0 8B SW0 AV WX /"
+
+
+class font_of(object):
+    """Swap the face's fonts for a candidate's while rendering a specimen."""
+    def __init__(self, cand):
+        self.c = A.CAND[cand]
+
+    def __enter__(self):
+        self.saved = (dict(A.FONTS), dict(hud2.ROMS), dict(hud2.SA8))
+        for z in self.c.sizes:
+            f = A.build_font(z, self.c.slant)
+            A.FONTS[z.name] = f
+            hud2.ROMS[z.name] = (np.asarray(f.rom, dtype=np.int64), f)
+            hud2.SA8[z.name] = np.asarray(z.shadow_a8, dtype=np.int64)
+        return self
+
+    def __exit__(self, *a):
+        for d, old in zip((A.FONTS, hud2.ROMS, hud2.SA8), self.saved):
+            d.clear()
+            d.update(old)
+
+
+def _scenery():
+    """A strip of real scenery (the cruising frame's view, rows 120 .. 300)."""
+    if "scenery" not in _BUF:
+        _BUF["scenery"] = np.asarray(frame(CRUISING), dtype=np.int64)[120:300]
+    return _BUF["scenery"]
+
+
+def words_img(size, words, bg, width=800, pad=5):
+    """Words in one size, one line, over a flat tone (an int) or scenery rows."""
+    f = A.FONTS[size]
+    it = hud2.item(size, 8, pad, "  ".join(words))
+    runs = hud2.lay_out([it], lambda _: 0, 1)
+    h = f.size.rows + f.size.shadow + 2 * pad
+    img = np.zeros((h, width), dtype=np.int64)
+    for y in range(h):
+        base = np.full(800, bg, dtype=np.int64) if isinstance(bg, int) else \
+            np.asarray(bg[(y * 7) % len(bg)], dtype=np.int64)
+        img[y] = hud2.text_row(y, runs, size, base)[:width]
+    return img
+
+
+def _caption(img8, text):
+    return label(img8, text, (6, 2))
+
+
+def type_words(rnd):
+    """R81 item 7: the game's words at each size, on dark and on scenery, 1x and 3x."""
+    rows = []
+    for n in ("L", "M", "D"):
+        for bg in (0x124, _scenery()):
+            for part in (WORDS[:4], WORDS[4:]):
+                rows.append(words_img(n, part, bg))
+    sheet = rgb8(np.concatenate(rows, axis=0))
+    save(sheet, "type_words_1x", rnd)
+    rows3 = []
+    for n, w in (("L", 270), ("M", 270), ("D", 270)):
+        for bg in (0x124, _scenery()):
+            for part in (WORDS[:2], WORDS[2:4], WORDS[4:6], WORDS[6:]):
+                rows3.append(rgb8(words_img(n, part, bg, width=w)).repeat(3, 0).repeat(3, 1))
+    save(np.concatenate(rows3, axis=0), "type_words_3x", rnd)
+
+
+def type_candidates(rnd):
+    """R81 item 7: the candidates side by side: each one's words at 1x on dark
+    and scenery, then its hard pairs at 3x."""
+    blocks = []
+    for c in A.CANDIDATES:
+        with font_of(c.name):
+            rows = [np.zeros((14, 800), dtype=np.int64)]
+            for n in ("L", "M", "D"):
+                rows.append(words_img(n, WORDS[:4], 0x124))
+                rows.append(words_img(n, WORDS[4:], _scenery()))
+            one = rgb8(np.concatenate(rows, axis=0))
+            one = _caption(one, c.name + ": " + c.note)
+            hard = []
+            for n, w in (("L", 266), ("M", 266), ("D", 266)):
+                hard.append(rgb8(words_img(n, (HARD,), 0x124, width=w)).repeat(3, 0).repeat(3, 1))
+            h = max(x.shape[0] for x in hard)
+            hard = [np.pad(x, ((0, h - x.shape[0]), (0, 0), (0, 0))) for x in hard]
+            blocks.append(one)
+            blocks.append(np.concatenate(hard, axis=1)[:, :800])
+    save(np.concatenate(blocks, axis=0), "type_candidates", rnd)
+
+
 # ------------------------------------------------------------------ sheet
 def contact(pics, rnd, cols=3):
     h, w = 300, 400
@@ -379,12 +468,16 @@ def main(argv):
         entries(views, a.round)
         return 0
     if a.only == "type":
+        type_candidates(a.round)
+        type_words(a.round)
         type_sheet(a.round)
         confusion_sheet(a.round)
         return 0
     if a.only:
         return 0
     contact(pics, a.round)
+    type_candidates(a.round)
+    type_words(a.round)
     type_sheet(a.round)
     confusion_sheet(a.round)
     needle_angles(a.round)

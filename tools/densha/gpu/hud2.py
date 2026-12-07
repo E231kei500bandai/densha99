@@ -72,6 +72,21 @@ def lighten(b):
     return ((b >> 1) & 0x777) + 0x888
 
 
+# the 2 x 2 ordered pattern's threshold per column, on even and odd rows
+BAYER_ROW = (np.where((COLS & 1) == 1, A.BAYER[0][1], A.BAYER[0][0]),
+             np.where((COLS & 1) == 1, A.BAYER[1][1], A.BAYER[1][0]))
+
+
+def dither(v4, y):
+    """A dithered ramp entry (channels in quarter steps, 6:6:6) to 12-bit
+    colour on row y: per channel (v4 + threshold) >> 2 (R81 ruling 7)."""
+    b = BAYER_ROW[y & 1]
+    r = (((v4 >> 12) & 63) + b) >> 2
+    g = (((v4 >> 6) & 63) + b) >> 2
+    bl = ((v4 & 63) + b) >> 2
+    return (r << 8) | (g << 4) | bl
+
+
 # ================================================================ shapes
 # A shape spans rows y0 .. y1 - 1; its left and right edges are at xl, xr
 # (1/16 px) on row y0's centre line and move by sl, sr each row. A pixel's
@@ -80,6 +95,7 @@ def lighten(b):
 Shape = namedtuple("Shape", "y0 y1 xl sl xr sr fill")
 # fills: ("solid", rgb) | ("grad", first row, table) | ("glass", level, tint) | ("shade", k)
 #        | ("mix", rgb, a8): the pixel under it moved a8 eighths of the way to rgb
+#        | ("dgrad", first row, dithered table): a ramp stepped by the 2 x 2 pattern
 
 
 def rect(x0, y0, x1, y1, fill):
@@ -141,10 +157,11 @@ def _fill_rgb(fill, y, bg):
     kind = fill[0]
     if kind == "solid":
         return fill[1]
-    if kind == "grad":
+    if kind == "grad" or kind == "dgrad":
         i = y - fill[1]
         t = fill[2]
-        return t[0 if i < 0 else (len(t) - 1 if i >= len(t) else i)]
+        v = t[0 if i < 0 else (len(t) - 1 if i >= len(t) else i)]
+        return v if kind == "grad" else dither(v, y)
     if kind == "glass":
         return glass(bg, fill[1], fill[2])
     if kind == "mix":
@@ -182,16 +199,20 @@ def shapes_row(y, shapes, out, clip=None):
 Txt = namedtuple("Txt", "text")
 Dig = namedtuple("Dig", "field nibble top")       # BCD nibble; omitted while it and all above to top are 0
 Sel = namedtuple("Sel", "field texts")
-Item = namedtuple("Item", "size x y toks style align en blink clip")
+Item = namedtuple("Item", "size x y toks style align en blink clip whole")
 # style: a style name, or ("sel", field, (names...)); en: None or (field, mask);
-# align: "l", "c", "r" about x; clip: None or (x0, x1, y0, y1), the window the
-# run may draw in (two column and two row compares in the pixel stage)
+# align: "l", "c", "r" about x, or ("g", n): one of a line of items (any
+# sizes) laid out left to right from x and then centred as a whole on the
+# line's x (frame setup: a sum of advances and a subtract); clip: None or
+# (x0, x1, y0, y1), the window the run may draw in (two column and two row
+# compares in the pixel stage); whole: the run is drawn only while every one
+# of its rows is inside the window (a line appears or goes whole, R81 item 15)
 
 
-def item(size, x, y, toks, style="white", align="l", en=None, blink=0, clip=None):
+def item(size, x, y, toks, style="white", align="l", en=None, blink=0, clip=None, whole=False):
     if isinstance(toks, str):
         toks = (Txt(toks),)
-    return Item(size, x, y, tuple(toks), style, align, en, blink, clip)
+    return Item(size, x, y, tuple(toks), style, align, en, blink, clip, whole)
 
 
 def _codes(it, val):
@@ -233,15 +254,19 @@ Run = namedtuple("Run", "size y cells style clip")    # cells: ((x, code), ...)
 def lay_out(items, val, blink):
     """Frame setup: each enabled item as a run of (x, code) cells."""
     runs = []
+    groups = []
     for it in items:
         if it.en is not None and (val(it.en[0]) & it.en[1]) == 0:
             continue
         if it.blink and not blink:
             continue
         f = A.FONTS[it.size]
-        if it.clip is not None and (it.y + f.size.rows + f.size.shadow <= it.clip[2] or it.y >= it.clip[3]
+        span = f.size.rows + f.size.shadow
+        if it.clip is not None and (it.y + span <= it.clip[2] or it.y >= it.clip[3]
                                     or it.clip[3] <= it.clip[2]):
             continue                              # wholly outside its window: never emitted
+        if it.clip is not None and it.whole and (it.y < it.clip[2] or it.y + span > it.clip[3]):
+            continue
         codes = _codes(it, val)
         for c in codes:
             if c and f.slots[c] < 0:
@@ -262,7 +287,56 @@ def lay_out(items, val, blink):
         if isinstance(st, tuple):
             st = st[2][val(st[1])]
         runs.append(Run(it.size, it.y, tuple(cells), st, it.clip))
+        groups.append(it.align[1] if isinstance(it.align, tuple) else None)
+    return _centre_groups(runs, groups, items)
+
+
+def ink_span(run):
+    """A run's ink from its first cell to its last glyph's ink end (upright)."""
+    f = A.FONTS[run.size]
+    return run.cells[0][0], run.cells[-1][0] + f.adv[run.cells[-1][1]] - f.size.gap - A.MARGIN
+
+
+def _centre_groups(runs, groups, items):
+    """Items aligned ("g", n) form a line: laid end to end from the first
+    one's x (each next run starts where the previous one's advance ends, plus
+    the next item's x as a gap), then the line's ink centred on x = the first
+    item's x."""
+    done = {}
+    for i, g in enumerate(groups):
+        if g is None or g in done:
+            continue
+        idx = [j for j, h in enumerate(groups) if h == g]
+        done[g] = 1
+        x = 0
+        moved = []
+        for k, j in enumerate(idx):
+            r = runs[j]
+            f = A.FONTS[r.size]
+            gap = 0 if k == 0 else _group_gap(items, g, k)
+            d = x + gap - r.cells[0][0]
+            r = r._replace(cells=tuple((cx + d, c) for cx, c in r.cells))
+            x = r.cells[-1][0] + f.adv[r.cells[-1][1]] - f.size.gap - A.MARGIN
+            moved.append((j, r))
+        x0 = min(ink_span(r)[0] for _, r in moved)
+        x1 = max(ink_span(r)[1] for _, r in moved)
+        centre = _group_x(items, g)
+        d = centre - ((x0 + x1) >> 1)
+        for j, r in moved:
+            runs[j] = r._replace(cells=tuple((cx + d, c) for cx, c in r.cells))
     return runs
+
+
+def _group_items(items, g):
+    return [it for it in items if isinstance(it.align, tuple) and it.align[1] == g]
+
+
+def _group_gap(items, g, k):
+    return _group_items(items, g)[k].x
+
+
+def _group_x(items, g):
+    return _group_items(items, g)[0].x
 
 
 ROMS = {n: (np.asarray(f.rom, dtype=np.int64), f) for n, f in A.FONTS.items()}
@@ -335,8 +409,9 @@ def text_row(y, runs, size, out):
 # needle: two cascaded first-order followers in 1/16 HUD angle units (24 units
 # a km/h); ban: the banner on screen, bt its age in frames, lt the frames into
 # its exit (0 = not leaving)
-State = namedtuple("State", "m nd ban bt lt rt")      # rt: frames in M_RESULT (saturating)
-RESET = State(0, 0, 0, 0, 0, 0)
+State = namedtuple("State", "m nd ban bt lt rt sl")   # rt: frames in M_RESULT (saturating)
+# sl: the warning band's retract phase, 0 (full) .. len(RETRACT) (the slim strip)
+RESET = State(0, 0, 0, 0, 0, 0, 0)
 FINE = 4                        # fine bits below a HUD angle unit
 NEEDLE_K = 3                    # each stage moves 1/8 of the way a frame
 PEG_KMH = 124                   # the needle's stop pin past full scale
@@ -351,7 +426,10 @@ CLASS = {Banner.BN_NONE: 0, Banner.BN_CONTROLLER_READY: START, Banner.BN_READY_G
          Banner.BN_BUFFER_COLLISION: WARN, Banner.BN_EMERGENCY: WARN, Banner.BN_ATS: WARN,
          Banner.BN_TIME_OVER: WARN}
 BT_MAX = 255
-SWAP_BT = 4                     # a same-class change restarts the clock here (band stays open)
+SWAP_BT = 7                     # a same-class change restarts the clock here (band stays open)
+PERSIST = (Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS)   # these retract to the slim strip
+SLIM_BT = 90                    # 1.5 s after the band opens (R81 ruling 5)
+LAMP_BT = 100                   # READY... GO!'s clock below this: the lamp test (R81 ruling 4)
 
 
 def bcd3(v):
@@ -390,6 +468,7 @@ def step(st, view):
         lt += 1
         if lt > A.EXIT_FRAMES:
             ban, bt, lt = want, 0, 0
+            st = st._replace(sl=0)
     elif want != ban:
         if ban == 0:
             ban, bt = want, 0
@@ -403,7 +482,17 @@ def step(st, view):
         rt = st.rt + 1 if st.rt < BT_MAX else BT_MAX
     else:
         rt = 0
-    return State(m, nd, ban, bt, lt, rt)
+    # the retract phase: up to the slim strip while a persistent band has been
+    # up SLIM_BT frames, back down to full otherwise (a changed banner restarts
+    # bt); held while the band leaves; 0 once it has gone
+    sl = st.sl
+    if lt == 0 and ban == 0:
+        sl = 0
+    elif lt == 0 and ban in PERSIST and bt >= SLIM_BT:
+        sl = sl + 1 if sl < len(A.RETRACT) else sl
+    elif lt == 0:
+        sl = sl - 1 if sl > 0 else 0
+    return State(m, nd, ban, bt, lt, rt, sl)
 
 
 def settle(view, frames=96, st=RESET):
@@ -558,10 +647,10 @@ def _drive_items():
                    style="gold", align="r"))
     # shelf: notch readouts and labels
     it.append(item("L", 18, 512, "POWER", style="grey"))
-    it.append(item("D", 16, 532, (Txt("P"), Dig("p_notch", 0, -1)), style="green"))
+    it.append(item("D", 16, 532, (Txt("P"), Dig("p_notch", 0, -1)), style=("sel", "p_on", ("dim", "green"))))
     it.append(item("L", 244, 512, "BRAKE", style="grey"))
     it.append(item("D", 242, 532, (Txt("B"), Dig("b_notch", 0, -1)),
-                   style=("sel", "b_hot", ("amber", "red"))))
+                   style=("sel", "b_style", ("dim", "amber", "red"))))
     it.append(item("L", (EB_BOX[0] + EB_BOX[1]) >> 1, 512, "EMERGENCY", style="grey", align="c"))
     # gauge: figures, readout, unit
     return it
@@ -570,7 +659,8 @@ def _drive_items():
 def _figure_runs():
     """The dial's figures (static layout): each set FIG_TRACK px tighter than
     the type and placed along its ray so that its nearest pixel to the hub is
-    at R_FIG_IN (half its extent along the ray beyond that)."""
+    at R_FIG_IN (half its extent along the ray beyond that); 0 and 120 are
+    moved FIG_NUDGE px off their rays into the dial (R81 items 1, 3)."""
     f = A.FONTS["L"]
     out = []
     for k in range(0, A.FULL_KMH + 1, 20):
@@ -585,6 +675,10 @@ def _figure_runs():
         r = A.R_FIG_IN + d
         fx = GX + ((c * r) >> A.TRIG_BITS)
         fy = GY - ((s * r) >> A.TRIG_BITS)
+        if k == 0:
+            fx, fy = fx - A.FIG_NUDGE, fy - A.FIG_NUDGE
+        elif k == A.FULL_KMH:
+            fx, fy = fx + A.FIG_NUDGE, fy - A.FIG_NUDGE
         x0 = fx - (w >> 1) - 1
         cells = tuple((x0 + i * (f.adv[A.CODES["0"]] - A.FIG_TRACK), A.CODES[ch]) for i, ch in enumerate(txt))
         out.append((k, Run("L", fy - (h >> 1), cells, "white", None)))
@@ -594,12 +688,16 @@ def _figure_runs():
 FIG_RUNS = _figure_runs()
 
 
+READOUT_Y = GY + 38             # the readout's top row: below the 0 and 120 figures (R81 item 3)
+
+
 def _drive_items_rest():
     it = []
-    it.append(item("D", GX + 1, GY + 32, (Dig("speed_bcd", 2, 2), Dig("speed_bcd", 1, 2),
-                                          Dig("speed_bcd", 0, -1)),
-                   style=("sel", "overspeed", ("white", "red")), align="c"))
-    it.append(item("L", GX + 1, GY + 66, "KM/H", style="grey", align="c"))
+    it.append(item("D", GX + 1, READOUT_Y, (Dig("speed_bcd", 2, 2), Dig("speed_bcd", 1, 2),
+                                            Dig("speed_bcd", 0, -1)),
+                   style=("sel", "overspeed", ("white", "red")), align="c", en=("nolamp", 1)))
+    it.append(item("D", GX + 1, READOUT_Y, "---", style="amber", align="c", en=("lamp", 1)))
+    it.append(item("L", GX + 1, READOUT_Y + 33, "KM/H", style="grey", align="c"))
     return it
 
 
@@ -612,7 +710,7 @@ TILES = (
     (242, 574, 288, "GAP", "gap_b", 0xFB0, 1),
     (294, 574, 346, "ATS", "ats", 0xE22, 1),
     (352, 574, 456, "OVERSPEED", "overspeed", 0xE22, 1),
-    (EB_BOX[0], 574, EB_BOX[1], "ARMED", "eb_armed", 0xFB0, 1),
+    (EB_BOX[0], 574, EB_BOX[1], "ARMED", "eb_armed", 0xFB0, 0),     # steady: lit whenever armed
 )
 TILE_H = 14
 
@@ -620,7 +718,7 @@ TILE_H = 14
 def _tiles(val, blink):
     s, it = [], []
     for x0, y0, x1, label, flag, lit, bl in TILES:
-        on = val(flag) == 1 and (blink or not bl)
+        on = (val(flag) == 1 and (blink or not bl)) or val("lamp") == 1
         s += box(x0, y0, x1, y0 + TILE_H, 3, ("solid", 0xBDF if on else 0x469), lean=2)
         s += box(x0 + 1, y0 + 1, x1 - 1, y0 + TILE_H - 1, 2, ("solid", lit if on else 0x124), lean=2)
         it.append(item("L", (x0 + x1) >> 1, y0 + 2, label, style="ink" if on else "legend", align="c"))
@@ -647,9 +745,9 @@ def _meters(view, val, blink):
     top = METER_BOT - 40
     rim = 0xF44 if dump else (0xFB0 if armed and blink else 0x346)
     s += box(x0 - 1, top - 1, x1 + 1, METER_BOT + 1, 5, ("solid", rim), lean=METER_LEAN)
-    body = A.grad(((0, 0xF66), (1, 0xA00)), 40) if (dump and blink) else \
-        (A.grad(((0, 0x833), (1, 0x400)), 40) if dump else A.METER_OFF)
-    s += box(x0, top, x1, METER_BOT, 4, ("grad", top, body), lean=METER_LEAN)
+    body = A.EB_LIT_D if (dump and blink) else (A.EB_SET_D if dump else A.METER_OFF_D)
+    s += box(x0, top, x1, METER_BOT, 4, ("dgrad", top, body), lean=METER_LEAN)
+    s += box(x0 + 4, top, x1 - 4, top + 1, 0, ("mix", 0xFFF, 2), lean=METER_LEAN)     # its top highlight
     return s
 
 
@@ -715,12 +813,71 @@ def _run_width(it, val):
 
 
 def _subtitle_plate(it, val, yc, pad=16):
-    """A dark glass plate sized to its text plus pad px each side (R80 item 6)."""
+    """A dark plate sized to its text plus pad px each side (R80 item 6),
+    opaque, rimmed and with a drop shadow where it overlaps the scene (R81 item 10)."""
     w2 = (_run_width(it, val) >> 1) + pad
     h = A.FONTS[it.size].size.cap + 12
     y0 = yc - (h >> 1)
-    return (box(400 - w2 - 1, y0 - 1, 400 + w2 + 1, y0 + h + 1, 6, ("solid", 0x013))
-            + box(400 - w2, y0, 400 + w2, y0 + h, 5, ("glass", 3, 0x012)))
+    return (box(400 - w2 + 3, y0 + 3, 400 + w2 + 4, y0 + h + 4, 6, ("mix", 0x000, 5))   # its shadow
+            + box(400 - w2 - 1, y0 - 1, 400 + w2 + 1, y0 + h + 1, 6, ("solid", 0x0AE))
+            + box(400 - w2, y0, 400 + w2, y0 + h, 5, ("dgrad", y0, A.dramp(((0, 0x135), (1, 0x012)), h))))
+
+
+def _pct(v, p):
+    """v * p / 100 for p in 0 .. 100: x 41 >> 12 (frame setup, a constant multiply)."""
+    return (v * p * 41) >> 12
+
+
+def _warn_band(view, st, val, blink, b):
+    """The hazard band's geometry, stripes' travel and text this frame. The
+    geometry (centre row, height, stripe rows a side, right end) is the full
+    band's or, while a persistent band retracts, RETRACT's; entry and exit
+    scale its height. Text moves with the stripes and is clipped to the body."""
+    bt, lt, sl = st.bt, st.lt, st.sl
+    yc, h, sr, xr = A.FULL_GEOM if sl == 0 else A.RETRACT[sl - 1]
+    T = A.BAND_TRAVEL
+    if lt:
+        k = A.BAND_CLOSE[lt - 1] if lt <= len(A.BAND_CLOSE) else 0
+        h, sr = _pct(h, k), _pct(sr, k)
+        scroll = T + A.EXIT_SCROLL[lt - 1 if lt <= len(A.EXIT_SCROLL) else -1]
+    elif bt < len(A.BAND_OPEN) and sl == 0:
+        k = A.BAND_OPEN[bt]
+        h, sr = _pct(h, k), _pct(sr, k)
+        scroll = A.BAND_SCROLL[bt]
+    else:
+        scroll = T
+    dx = T - scroll                                  # the text rides with the stripes
+    sr = sr if sr > 1 else (1 if h > 2 else 0)
+    y0 = yc - (h >> 1)
+    y1 = y0 + h
+    hot = b in (Banner.BN_EMERGENCY, Banner.BN_ATS)
+    body = A.BAND_BODY["navy" if b == Banner.BN_BRAKE_ZONE else "red"]
+    pulse = 0x200 if (hot and blink) else 0
+    xc = (xr if xr < C.H_ACTIVE else C.H_ACTIVE) >> 1
+    clip = (0, xr - 4 if xr < C.H_ACTIVE else C.H_ACTIVE, y0 + sr, y1 - sr)
+    items = []
+    if h > 0:
+        st_main = "yellow" if b == Banner.BN_BRAKE_ZONE else "white"
+        prompt = b == Banner.BN_BRAKE_ZONE and val("stand_nobrake")
+        if sl == 0:
+            items.append(item("D", xc + dx, A.FULL_GEOM[0] - 28, BANNER_TEXT[b], style=st_main, align="c",
+                              clip=clip))
+            sub = SUBTITLE.get(b)
+            if prompt:
+                if blink:
+                    items.append(item("M", xc + dx, A.FULL_GEOM[0] + 10, PROMPT_NOBRAKE, style="amber",
+                                      align="c", clip=clip))
+            elif sub:
+                items.append(item("M", xc + dx, A.FULL_GEOM[0] + 10, sub, style="white", align="c",
+                                  clip=clip))
+        elif h - 2 * sr >= 30:
+            items.append(item("D", xc + dx, yc - 15, BANNER_TEXT[b], style=st_main, align="c", clip=clip))
+        elif prompt:
+            if blink:
+                items.append(item("M", xc + dx, yc - 9, PROMPT_NOBRAKE, style="amber", align="c", clip=clip))
+        else:
+            items.append(item("M", xc + dx, yc - 9, BANNER_TEXT[b], style=st_main, align="c", clip=clip))
+    return ("warn", (y0, y1, body, pulse, view.frame_ctr, scroll, sr, xr), items)
 
 
 def _banner(view, st, val, blink):
@@ -732,28 +889,7 @@ def _banner(view, st, val, blink):
     bt, lt = st.bt, st.lt
     fc = view.frame_ctr
     if cls == WARN:
-        n = len(A.BAND_OPEN)
-        h = (A.BAND_OPEN[n - 1 - lt] if lt < n else 0) if lt else _at(A.BAND_OPEN, bt)
-        dx = _at(A.BAND_TEXT_DX, bt)
-        text_on = lt == 0 and bt >= 4
-        hot = b in (Banner.BN_EMERGENCY, Banner.BN_ATS)
-        body = A.BAND_BODY["navy" if b == Banner.BN_BRAKE_ZONE else "red"]
-        pulse = 0x200 if (hot and blink) else 0
-        scroll = _at(A.BAND_SCROLL, bt + lt)
-        y0 = WARN_YC - (h >> 1)
-        y1 = y0 + h
-        items = []
-        if text_on:
-            st_main = "yellow" if b == Banner.BN_BRAKE_ZONE else "white"
-            items.append(item("D", 400 + dx, WARN_YC - 28, BANNER_TEXT[b], style=st_main, align="c"))
-            sub = SUBTITLE.get(b)
-            if b == Banner.BN_BRAKE_ZONE and val("stand_nobrake"):
-                if blink:
-                    items.append(item("M", 400 + dx, WARN_YC + 10, PROMPT_NOBRAKE, style="amber",
-                                      align="c"))
-            elif sub:
-                items.append(item("M", 400 + dx, WARN_YC + 10, sub, style="white", align="c"))
-        return ("warn", (y0, y1, body, pulse, fc, scroll), items)
+        return _warn_band(view, st, val, blink, b)
     if cls == START:
         if lt:
             left = _at(A.START_WIPE, lt)
@@ -764,7 +900,7 @@ def _banner(view, st, val, blink):
         items = []
         if lt == 0 and bt >= 2:
             items.append(item("D", 400, START_YC - 14, BANNER_TEXT[b], style="white", align="c",
-                              clip=(left, right - 6 if right < 800 else right, 0, C.V_ACTIVE)))
+                              clip=(left, right, 0, C.V_ACTIVE)))
         return ("start", (left, right, fc), items)
     # result badge: the hexagon grows from its centre, overshoots, settles
     hw_full = _badge_hw(b)
@@ -878,6 +1014,15 @@ def rank_shapes(rank, cx, cy, sc, flash):
     return out
 
 
+# the third row: how the run ended, from view.banner (in M_RESULT the stop
+# error is not judged: game.py sets dock 0 there)
+FINISH_LABEL = "FINISH"
+FINISH = {Banner.BN_PERFECT: "PERFECT STOP", Banner.BN_GREAT: "GREAT STOP", Banner.BN_LATE: "LATE STOP",
+          Banner.BN_SHORT: "SHORT STOP", Banner.BN_OVERRUN: "OVERRUN", Banner.BN_BUFFER_COLLISION: "BUFFER STOP",
+          Banner.BN_TIME_OVER: "TIME OVER"}
+FINISH_T = tuple(FINISH.get(b, "") for b in range(len(Banner)))
+
+
 def _result_panel(view, st):
     rt = st.rt
     x0, x1, y0, y1 = PANEL
@@ -916,12 +1061,11 @@ def _result_panel(view, st):
                                 Dig("time_bcd", 2, -1), Dig("time_bcd", 1, -1), Txt("."),
                                 Dig("time_bcd", 0, -1)),
                 style=("sel", "time_late", ("white", "red")), align="r"),
-           item("L", 394, 386, "LAST STOP", style="grey", en=("dock", 1)),
-           item("M", 566, 400, (Dig("err_bcd", 2, 2), Dig("err_bcd", 1, 2), Dig("err_bcd", 0, -1),
-                                Txt(" CM "), Sel("err_over", ("SHORT", "OVER"))),
-                style="white", align="r", en=("dock", 1)),
-           item("M", 400, 436, "{TRI} PRESS START", style="cyan", align="c", en=("start_ok", 1),
-                blink=1),
+           item("L", 394, 386, FINISH_LABEL, style="grey"),
+           item("M", 566, 400, (Sel("banner", FINISH_T),), style="white", align="r"),
+           # steady while BTNC is accepted; its colour alternates on the blink phase
+           item("M", 400, 436, "{TRI} PRESS START", style=("sel", "blink", ("white", "cyan")), align="c",
+                en=("start_ok", 1)),
            item("L", 400, 432, "PLEASE WAIT", style="grey", align="c", en=("start_wait", 1))]
     return s, it
 
@@ -1051,17 +1195,14 @@ def _departure_card(view):
         if DOOR_TOP <= y < DOOR_BOT and (y < lo - 4 or y >= hi + 4):
             s += box(150, y, 650, y + 2, 0, ("solid", 0x09C), lean=2)
     ya = lo - DOOR_SEAM
-    it = [item("M", 400, ya - 104, TRAIN, style="cyan", align="c", clip=top),
-          item("L", 400, ya - 68, "NEXT STOP", style="grey", align="c", clip=top),
-          item("D", 400, ya - 52, (Sel("leg", STATIONS),), style="white", align="c", clip=top)]
+    # true values only (R81 item 15): the clock is still being credited and
+    # the distance is on the visor; each line is drawn whole or not at all
+    it = [item("M", 400, ya - 104, TRAIN, style="cyan", align="c", clip=top, whole=True),
+          item("L", 400, ya - 68, "NEXT STOP", style="grey", align="c", clip=top, whole=True),
+          item("D", 400, ya - 52, (Sel("leg", STATIONS),), style="white", align="c", clip=top, whole=True)]
     yb = hi + DOOR_SEAM
-    it += [item("L", 300, yb + 4, "DISTANCE", style="grey", align="c", clip=bot),
-           item("D", 300, yb + 20, (Dig("dist_bcd", 3, 3), Dig("dist_bcd", 2, 3), Dig("dist_bcd", 1, 3),
-                                    Dig("dist_bcd", 0, -1), Txt(" M")), style="gold", align="c", clip=bot),
-           item("L", 500, yb + 4, "TIME ALLOWED", style="grey", align="c", clip=bot),
-           item("D", 500, yb + 20, (Dig("time_bcd", 3, -1), Txt(":"), Dig("time_bcd", 2, -1),
-                                    Dig("time_bcd", 1, -1), Txt("."), Dig("time_bcd", 0, -1)),
-                style="white", align="c", clip=bot)]
+    it += [item("M", 400, yb + 8, (Sel("leg", ("STOP 1 OF 2", "STOP 2 OF 2")),), style="white", align="c",
+                clip=bot, whole=True)]
     return s, it
 
 
@@ -1070,6 +1211,20 @@ SIGHT_RGB, SIGHT_KEY = 0xFE4, 0x110
 SIGHT_ARM = 12                  # px inward at the top and bottom
 SIGHT_W = 2                     # stroke px
 SIGHT_LEAD = 22                 # the leader line, px outward at mid-height
+
+
+def sight_geom(look):
+    """The sight's rows from the 3D camera (scene.sight: the arms are where
+    the bar's edges fall at +-STOP_TOL) and its inner columns at the stop
+    bar's own ends at its stop depth, so bar and brackets read as one
+    instrument (R81 item 14). Constants of the build (VHDL generics)."""
+    from . import geom as GM, scene
+    from . import units as U
+    far, near, _, _ = scene.sight(look.eye_h)
+    rz = U.rz_of(scene.stop_mark_z(look.eye_h))
+    xl = GM.project(-G.STOP_BAR_X, 0, rz)[0] >> G.SUB_BITS
+    xr = GM.project(G.STOP_BAR_X, 0, rz)[0] >> G.SUB_BITS
+    return (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2)
 
 
 def sight_shapes(geom):
@@ -1094,7 +1249,7 @@ def sight_shapes(geom):
 
 # ================================================================ frame setup
 FrameSetup = namedtuple("FrameSetup", "view st calib shapes runs gauge banner calib_gold")
-Gauge = namedtuple("Gauge", "nc ns lc ls lim_on wide")
+Gauge = namedtuple("Gauge", "nc ns lc ls lim_on wide ovr")
 
 
 def frame_setup(view, st, sight=None):
@@ -1110,11 +1265,13 @@ def frame_setup(view, st, sight=None):
     fr.derived = derived
     val = _val_fn(fr, derived)
     kmh, lim = derived["kmh"], derived["lim"]
-    for k in range(0, A.FULL_KMH + 1, 20):
-        derived["fig" + str(k)] = int(0 < lim < k)
     for i in range(3):
         derived["lamp" + str(i)] = int(int(view.aspect) == i)
-    derived["b_hot"] = int(view.b_notch >= 7)
+    derived["p_on"] = int(view.p_notch != 0)
+    derived["b_style"] = 0 if view.b_notch == 0 else (2 if view.b_notch >= 7 else 1)
+    derived["lamp"] = int(st.ban == Banner.BN_READY_GO and st.lt == 0 and st.bt < LAMP_BT)
+    derived["nolamp"] = 1 - derived["lamp"]
+    derived["blink"] = blink
     derived["eb_style"] = 1 if view.eb_dump else (2 if view.eb_armed else 0)
     derived["calib_msg"] = int(not (derived["all_ok"] and st.ban == Banner.BN_CONTROLLER_READY
                                     and st.lt == 0))
@@ -1144,7 +1301,7 @@ def frame_setup(view, st, sight=None):
         lim_on = 0 < lim < A.FULL_KMH
         lth = A.ANG_ZERO - lim * A.ANG_PER_KMH
         ls, lc = sincos(lth if lth >= 0 else lth + A.ANG_TURN)
-        gauge = Gauge(nc, ns, lc, ls, lim_on, lim < 40)
+        gauge = Gauge(nc, ns, lc, ls, lim_on, lim < 40, view.overspeed == 1)
         if view.mode == Mode.M_RESULT:
             s, it = _result_panel(view, st)
             shapes += s
@@ -1154,7 +1311,7 @@ def frame_setup(view, st, sight=None):
         items += ban[2]
     runs = lay_out(items, val, blink)
     if gauge is not None:
-        runs += [r._replace(style="red" if derived["fig" + str(k)] else "white") for k, r in FIG_RUNS]
+        runs += [r for k, r in FIG_RUNS]
     gold = bool(derived["all_ok"] and blink)
     return FrameSetup(view, st, calib, shapes, runs, gauge, ban, gold)
 
@@ -1171,9 +1328,14 @@ def _disc_a(r2, radius):
 TICK = np.asarray(A.TICK_ROM, dtype=np.int64)
 
 
+FACE_RAMP = np.asarray(A.FACE_RAMP, dtype=np.int64)
+CHROME_RAMP = np.asarray(A.CHROME_RAMP, dtype=np.int64)
+CHROME_INNER = np.asarray(A.CHROME_INNER, dtype=np.int64)
+
+
 def gauge_row(y, g, out):
-    """The dial over row y: glass face, sheen, bezel, track and overspeed zone,
-    ticks, limit marker."""
+    """The dial over row y: bezel, the opaque face with its own light and
+    glare, the track and the overspeed arc, ticks, limit marker."""
     if not (GY - A.R_BEZEL - 1 <= y <= GY + A.R_BEZEL):
         return out
     Y = 2 * (y - GY) + 1
@@ -1183,15 +1345,26 @@ def gauge_row(y, g, out):
     if not a_bez.any():
         return out
     a_face = _disc_a(r2, A.R_FACE)
-    # bezel (chrome by X + Y, the light from the top left), then the face's glass
-    ci = (X + Y + 288) >> 6
-    ci = np.where(ci < 0, 0, np.where(ci > 8, 8, ci))
-    chrome = np.asarray(A.CHROME, dtype=np.int64)[ci]
-    face = glass(out, 3, 0x013)                      # the face darkens the picture, not the chrome
-    out = lerp8(out, chrome, a_bez - a_face)
-    out = lerp8(out, 0x001, _disc_a(r2, A.R_FACE + 1) - a_face)       # the lip
-    out = lerp8(out, face, a_face)
-    # sheen: the face outside a disc moved down-right
+    # bezel: two chrome bands by X + Y (light from the top left), 64 dithered
+    # steps each, the groove between them, a dark lip at each edge
+    ci = (X + Y + 258) >> 3                              # |X + Y| < 258 on the ring
+    ci = np.where(ci < 0, 0, np.where(ci > 63, 63, ci))
+    a_out = a_bez - _disc_a(r2, A.R_GROOVE)
+    a_out = np.where(a_out > 0, a_out, 0)
+    out = lerp8(out, dither(CHROME_RAMP[ci], y), a_out)
+    a_in = _disc_a(r2, A.R_GROOVE) - a_face
+    a_in = np.where(a_in > 0, a_in, 0)
+    out = lerp8(out, dither(CHROME_INNER[63 - ci], y), a_in)
+    groove = _disc_a(r2, A.R_GROOVE) - _disc_a(r2, A.R_GROOVE - 1)
+    out = lerp8(out, 0x123, groove >> 1)
+    out = lerp8(out, 0x001, (a_bez - _disc_a(r2, A.R_BEZEL - 1)) >> 1)     # the outer lip
+    # the face: opaque, a radial ramp lit from above the hub (R81 item 2)
+    Yl = Y + 2 * A.FACE_DY
+    fi = (X * X + Yl * Yl) >> A.FACE_SHIFT
+    fi = np.where(fi >= len(FACE_RAMP), len(FACE_RAMP) - 1, fi)
+    out = lerp8(out, 0x001, _disc_a(r2, A.R_FACE + 1) - a_face)       # the inner lip
+    out = lerp8(out, dither(FACE_RAMP[fi], y), a_face)
+    # glare: the face outside a disc moved down-right
     Xs = X - 2 * A.SHEEN_DX
     Ys = Y - 2 * A.SHEEN_DY
     a_sh = a_face - _disc_a(Xs * Xs + Ys * Ys, A.SHEEN_R)
@@ -1201,22 +1374,20 @@ def gauge_row(y, g, out):
     ax = np.where(X < 0, -X, X)
     d = Y - ax
     dial = d < A.GAP_D
-    # beyond the limit: right of the limit ray and left of the end ray
+    # the track: a thin arc R_ZONE_IN .. R_ZONE_OUT, cut square at the end rays;
+    # from the limit to full scale it is the overspeed arc: dark red, bright
+    # only while overspeed (R81 ruling 3)
+    a_end = 4 - ((d * 45) >> 4)
+    a_end = np.where(a_end < 0, 0, np.where(a_end > 8, 8, a_end))
+    a_trk = _disc_a(r2, A.R_ZONE_OUT) - _disc_a(r2, A.R_ZONE_IN)
+    a_trk = np.where(a_trk < a_end, a_trk, a_end)
+    a_trk = np.where(a_trk > 0, a_trk, 0)
     lim = None
+    a_red = np.zeros(C.H_ACTIVE, dtype=np.int64)
     if g.lim_on:
         e_lim = g.lc * Y + g.ls * X                              # cross(d_lim, p), half px << 14
         e_end = A.END_C * Y + A.END_S * X
-        if g.wide:
-            beyond = (e_lim > -(1 << 15)) | (e_end < 0)
-        else:
-            beyond = (e_lim > -(1 << 15)) & (e_end < 0)
-        lim = (e_lim, beyond)
-        # the track and zone: R_ZONE_IN .. R_FACE, cut square at the end rays
-        a_end = 4 - ((d * 45) >> 4)
-        a_end = np.where(a_end < 0, 0, np.where(a_end > 8, 8, a_end))
-        a_zone = a_face - _disc_a(r2, A.R_ZONE_IN)
-        a_zone = np.where(a_zone < a_end, a_zone, a_end)
-        a_zone = np.where(a_zone > 0, a_zone, 0)
+        lim = e_lim
         az = (e_lim >> 12) + 4
         az = np.where(az < 0, 0, np.where(az > 8, 8, az))
         end_side = e_end < 0
@@ -1224,10 +1395,10 @@ def gauge_row(y, g, out):
             sel = np.where(end_side, 8, az)
         else:
             sel = np.where(end_side, az, 0)
-        a_red = (a_zone * sel) >> 3
-        out = lerp8(out, 0x9AB, (a_zone - a_red) >> 1)
-        out = lerp8(out, 0xE12, a_red)
-    # ticks: the octant ROM at (|X| >> 1, |Y| >> 1), the larger first
+        a_red = (a_trk * sel) >> 3
+    out = lerp8(out, 0x9AB, (a_trk - a_red) >> 1)
+    out = lerp8(out, 0xF32 if g.ovr else 0x711, a_red)
+    # ticks: the octant ROM at (|X| >> 1, |Y| >> 1), the larger first; one colour
     u = ax >> 1
     v = np.where(Y < 0, -Y, Y) >> 1
     hi_ = np.where(u >= v, u, v)
@@ -1235,20 +1406,10 @@ def gauge_row(y, g, out):
     ui = hi_ - A.OCT_U0
     ok = (ui >= 0) & (ui < A.OCT_N) & (lo_ < A.OCT_N) & dial
     t = np.where(ok, TICK[np.where(ok, ui, 0), np.where(ok, lo_, 0)], 0)
-    tick_rgb = np.full(C.H_ACTIVE, 0xEEF, dtype=np.int64)
-    if lim is not None:
-        # a tick is red when its ray is past the limit; the end ray's own tick
-        # (120) counts as inside the zone: 3 px of tolerance on that side
-        e_l, _ = lim
-        e_e = A.END_C * Y + A.END_S * X
-        past = e_l > -(1 << 15)
-        stop = e_e < (3 << 15)
-        red_t = (past | stop) if g.wide else (past & stop)
-        tick_rgb = np.where(red_t, 0xF54, tick_rgb)
-    out = lerp8(out, tick_rgb, A8[t])
+    out = lerp8(out, 0xEEF, A8[t])
     # the limit marker: a triangle on the bezel pointing in at the limit
     if lim is not None:
-        e_lim = lim[0]
+        e_lim = lim
         f_lim = g.lc * X - g.ls * Y                              # along the ray, half px << 14
         half = ((f_lim - (A.MARK_TIP << 15)) * A.MARK_K) >> 6
         ae = np.where(e_lim < 0, -e_lim, e_lim)
@@ -1260,30 +1421,37 @@ def gauge_row(y, g, out):
     return out
 
 
+def _needle_a(g, X, Y, grow, soft):
+    """The needle's coverage (eighths) and its across-distance: tapered from
+    NEEDLE_HW0 at the hub to the tip at R_NEEDLE, its own width TAIL_NECK px
+    behind the hub, then the counterweight to R_TAIL. grow (eighths) widens
+    it (the shadow); soft spreads its edge over 2 px."""
+    f = g.nc * X - g.ns * Y                                  # along, half px << 14
+    e = g.nc * Y + g.ns * X                                  # across
+    ae = np.where(e < 0, -e, e)
+    half = (A.NEEDLE_HW0 << 12) - ((f * A.NEEDLE_TAPER) >> 10)
+    half = np.where(f < -(A.TAIL_NECK << 15), A.TAIL_HW << 12, np.where(f < 0, A.NEEDLE_HW0 << 12, half))
+    a = ((half + (grow << 12) - ae) >> (12 + soft)) + 4
+    a = np.where(a < 0, 0, np.where(a > 8, 8, a))
+    a = np.where((f >= -(A.R_TAIL << 15)) & (f <= (A.R_NEEDLE << 15)), a, 0)
+    return a, e
+
+
 def needle_row(y, g, out):
-    """The needle (its shadow, then the needle, then the hub) over row y."""
+    """The needle (its soft shadow, then the two-faced needle, then the hub)
+    over row y."""
     if not (GY - A.R_NEEDLE - 8 <= y <= GY + A.R_NEEDLE + 8):
         return out
     Y = 2 * (y - GY) + 1
     X = 2 * (COLS - GX) + 1
-    for sh in (1, 0):
-        Xo = X - 2 * A.NEEDLE_SHADOW[0] * sh
-        Yo = Y - 2 * A.NEEDLE_SHADOW[1] * sh
-        f = g.nc * Xo - g.ns * Yo                                # along, half px << 14
-        e = g.nc * Yo + g.ns * Xo                                # across
-        ae = np.where(e < 0, -e, e)
-        half = (A.NEEDLE_HW0 << 12) - ((f * A.NEEDLE_TAPER) >> 10)
-        a = ((half - ae) >> 12) + 4
-        a = np.where(a < 0, 0, np.where(a > 8, 8, a))
-        a = np.where((f >= -(A.R_TAIL << 15)) & (f <= (A.R_NEEDLE << 15)), a, 0)
-        if sh:
-            out = lerp8(out, 0x000, (a * 5) >> 3)
-        else:
-            # two tones across the needle, blended over a px at the ridge
-            t = (e >> 12) + 4
-            t = np.where(t < 0, 0, np.where(t > 8, 8, t))
-            col = lerp8(np.full(C.H_ACTIVE, 0xD32, dtype=np.int64), 0xF96, t)
-            out = lerp8(out, col, a)
+    a, _ = _needle_a(g, X - 2 * A.NEEDLE_SHADOW[0], Y - 2 * A.NEEDLE_SHADOW[1], 6, 1)
+    out = lerp8(out, 0x000, a >> 1)
+    a, e = _needle_a(g, X, Y, 0, 0)
+    # two faces across the needle (the bevel), blended over a px at the ridge
+    t = (e >> 12) + 4
+    t = np.where(t < 0, 0, np.where(t > 8, 8, t))
+    col = lerp8(np.full(C.H_ACTIVE, A.NEEDLE_DARK, dtype=np.int64), A.NEEDLE_LIGHT, t)
+    out = lerp8(out, col, a)
     r2 = X * X + Y * Y
     a_hub = _disc_a(r2, A.R_HUB)
     hi = (Y + 2 * A.R_HUB) >> 2
@@ -1300,24 +1468,29 @@ def banner_row(y, fs, out):
         return out
     kind, p, _ = b
     if kind == "warn":
-        y0, y1, body, pulse, fc, scroll = p
+        y0, y1, body, pulse, fc, scroll, sr, xr = p
         if not (y0 <= y < y1):
             return out
         r = y - y0
         rb = y1 - 1 - y
-        if r == 0 or rb == 0 or r == STRIPE_ROWS - 1 or rb == STRIPE_ROWS - 1:
-            return np.full(C.H_ACTIVE, 0x100, dtype=np.int64)          # keylines
-        if r >= STRIPE_ROWS and rb >= STRIPE_ROWS:
+        if r == 0 or rb == 0 or r == sr - 1 or rb == sr - 1:
+            res = np.full(C.H_ACTIVE, 0x100, dtype=np.int64)            # keylines
+        elif r >= sr and rb >= sr:
             # the body: the scene at 1/8 (its dither recedes) plus the class's ramp
-            k = y - (WARN_YC - (WARN_H >> 1)) - STRIPE_ROWS
-            k = 0 if k < 0 else (len(body) - 1 if k >= len(body) else k)
-            return ((out >> 3) & 0x111) + body[k] + pulse
-        k = COLS + y + (((fc << 1) + scroll) & 0xFF)
-        red = ((k >> 4) & 1) == 1
-        stripe = np.where(red, 0xE12, 0xEEE)
-        other = np.where(red, 0xEEE, 0xE12)
-        bound = (k & 15) == 0
-        return np.where(bound, lerp8(stripe, other, 4), stripe)
+            k = r - sr
+            k = len(body) - 1 if k >= len(body) else k
+            res = ((out >> 3) & 0x111) + body[k] + pulse
+        else:
+            k = COLS + y + (((fc << 1) + scroll) & 0xFF)
+            red = ((k >> 4) & 1) == 1
+            stripe = np.where(red, 0xE12, 0xEEE)
+            other = np.where(red, 0xEEE, 0xE12)
+            bound = (k & 15) == 0
+            res = np.where(bound, lerp8(stripe, other, 4), stripe)
+        # the right end leans with the type; a keyline closes it
+        e = COLS + r - xr
+        res = np.where(e >= -2, 0x100, res)
+        return np.where(e < 0, res, out)
     if kind == "start":
         left, right, fc = p
         h = START_H >> 1
@@ -1339,8 +1512,6 @@ def banner_row(y, fs, out):
             a = (d * 6) >> 5
             a = np.where(a < 0, 0, np.where(a > 6, 6, a))
             res = lerp8(res, 0x3DF, np.where(chev, a, 0))
-        lead = (COLS >= right - 6) & (COLS < right) & (right < 800)
-        res = np.where(lead, 0xFFF, res)
         return np.where(inside, res, out)
     # badge
     s, sub_s, glint, hwf = p
@@ -1397,7 +1568,7 @@ def compose(buf, view, look, p=None, hud_state=None):
     state after the view has been held long enough for every animation to
     settle."""
     from .. import tables
-    from . import scanout, scene
+    from . import scanout
     p = tables.DEFAULT if p is None else p
     fr = render.frame_setup(view, p)
     kw = dict(fr.__dict__)
@@ -1407,8 +1578,7 @@ def compose(buf, view, look, p=None, hud_state=None):
     st = hud_state if hud_state is not None else settle(view)
     geom = None
     if fr.sight:
-        far, near, xl, xr = scene.sight(look.eye_h)
-        geom = (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2)
+        geom = sight_geom(look)
     fs = frame_setup(view, st, geom)
     calib = view.mode == Mode.M_CALIB
     rows = scanout.scene_rows(buf.colour, buf.heading, look) if not calib else {}

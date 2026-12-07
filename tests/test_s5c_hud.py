@@ -28,8 +28,12 @@ LOOK = G.LOOK_DEFAULT
 LETTERS_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 # the least number of pixels (coverage codes differing by 2 or more, glyphs
 # aligned at their cells) in which any two letters or digits of a size differ:
-# measured on the round-2 face and held (R80 item 1)
-MIN_DIFF = {"L": 8, "M": 24, "D": 48}
+# at least one whole bar of the size (E against F); measured on the round-3
+# face and held (R80 item 1, R81 item 6)
+MIN_DIFF = {"L": 4, "M": 14, "D": 33}
+# the pairs the round-2 critique still found weak (R81 item 6), held apart by more
+NAMED = ("8B", "80", "0O", "OQ", "D0")
+NAMED_DIFF = {"L": 7, "M": 24, "D": 48}
 
 
 def _code_text(run):
@@ -95,6 +99,30 @@ def test_no_two_letters_or_digits_alike(size):
     assert worst[0] >= MIN_DIFF[size], worst
 
 
+@pytest.mark.parametrize("size", ["L", "M", "D"])
+def test_the_weak_pairs_are_apart(size):
+    f = A.FONTS[size]
+    for a, b in NAMED:
+        d = np.abs(f.rom[f.slots[A.CODES[a]]] - f.rom[f.slots[A.CODES[b]]])
+        assert int((d >= 2).sum()) >= NAMED_DIFF[size], (size, a, b)
+
+
+@pytest.mark.parametrize("size", ["L", "M", "D"])
+def test_the_face_is_condensed(size):
+    """R81 item 7: a letter's ink is about 0.55 of the cap height (0.50 ..
+    0.62 on average over the ordinary-width letters), and letter spacing is
+    cut by about a third from round 2's 4, 5 and 6 px."""
+    f = A.FONTS[size]
+    ws = []
+    for ch in "ABCDEFGHJKLNPRSTUVXYZ":
+        cols = np.nonzero(f.rom[f.slots[A.CODES[ch]]].any(axis=0))[0]
+        ws.append(cols[-1] - cols[0] + 1)
+    ratio = float(np.mean(ws)) / f.size.cap
+    assert 0.50 <= ratio <= 0.62, (size, ratio)
+    spacing = A.MARGIN + f.size.gap
+    assert spacing <= {"L": 3, "M": 3, "D": 4}[size]
+
+
 def test_digits_are_tabular_and_zero_is_narrower_than_o():
     for size in ("L", "M", "D"):
         f = A.FONTS[size]
@@ -128,7 +156,8 @@ def test_the_lean_is_smooth(size):
 
 def test_the_small_shadow_is_light_and_down_right():
     f = A.FONTS["L"]
-    assert f.size.shadow == 1 and max(f.size.shadow_a8) <= 3
+    # 1-px strokes from round 3: a half-strength shadow one px off cannot fill a counter
+    assert f.size.shadow == 1 and max(f.size.shadow_a8) <= 4 and f.size.stem == 1
     for n in ("M", "D"):
         assert A.FONTS[n].size.shadow == 2 and max(A.FONTS[n].size.shadow_a8) >= 5
 
@@ -234,22 +263,97 @@ def test_start_sweep_is_over_before_the_driver_has_control():
     assert st.nd == 0 and st.m == 0
 
 
-def test_the_needle_never_reaches_a_figure():
-    """R80 item 11: the needle (and its shadow) ends inside the ring where
-    every figure's nearest pixel lies."""
-    reach = A.R_NEEDLE + max(A.NEEDLE_SHADOW) + 1
-    assert reach < A.R_FIG_IN
-    f = A.FONTS["L"]
-    for k, run in hud2.FIG_RUNS:
-        for x, code in run.cells:
-            for dx in range(f.adv[code] - A.FIG_TRACK):
-                for dy in range(f.size.cap):
-                    ok = f.rom[f.slots[code]][dy, dx] if dx < f.size.cell else 0
-                    if not ok:
-                        continue
-                    X = 2 * (x + dx + f.off[dy] - hud2.GX) + 1
-                    Y = 2 * (run.y + dy - hud2.GY) + 1
-                    assert X * X + Y * Y >= 4 * (A.R_FIG_IN - 2) ** 2, (k, dx, dy)
+def test_the_needle_reaches_the_tick_ring_with_a_counterweight():
+    """R81 item 1: a long tapered needle whose tip reaches into the tick
+    ring, and a tail behind the hub."""
+    assert A.R_TICK_MAJOR - 2 <= A.R_NEEDLE <= A.R_TICK_OUT
+    assert A.R_TAIL >= 12 and A.TAIL_HW > 0
+
+
+def _ink(run):
+    """Screen pixels of a run's glyph ink (code 2 or 3), with the lean."""
+    f = A.FONTS[run.size]
+    out = []
+    for x, code in run.cells:
+        g = f.rom[f.slots[code]]
+        for dy in range(f.size.cap):
+            for dx in range(min(f.adv[code], f.size.cell)):
+                if g[dy, dx] >= 2:
+                    out.append((x + dx + f.off[dy], run.y + dy))
+    return out
+
+
+def test_the_needle_at_rest_leaves_the_zero_readable():
+    """R81 item 1: at 0 km/h neither the needle nor its shadow touches the
+    0 figure's ink."""
+    fs = hud2.frame_setup(CRUISING.replace(speed_bcd=0), hud2.RESET)
+    zero = [r for k, r in hud2.FIG_RUNS if k == 0][0]
+    rows = {}
+    for x, y in _ink(zero):
+        if y not in rows:
+            rows[y] = hud2.needle_row(y, fs.gauge, np.full(C.H_ACTIVE, 0x777, dtype=np.int64))
+        assert int(rows[y][x]) == 0x777, (x, y)
+
+
+def test_the_dial_face_is_opaque():
+    """R81 item 2: nothing of the picture shows inside the bezel."""
+    g = hud2.frame_setup(CRUISING, hud2.settle(CRUISING, 10)).gauge
+    lim = 4 * (A.R_FACE - 1) ** 2
+    for y in range(hud2.GY - A.R_FACE, hud2.GY + A.R_FACE):
+        a = hud2.gauge_row(y, g, np.zeros(C.H_ACTIVE, dtype=np.int64))
+        b = hud2.gauge_row(y, g, np.full(C.H_ACTIVE, 0xFFF, dtype=np.int64))
+        Y = 2 * (y - hud2.GY) + 1
+        X = 2 * (hud2.COLS - hud2.GX) + 1
+        inside = X * X + Y * Y < lim
+        assert int((a[inside] != b[inside]).sum()) == 0, y
+
+
+def _zone_px(ovr, lim=0x45):
+    v = CRUISING.replace(limit_bcd=lim, overspeed=ovr)
+    g = hud2.frame_setup(v, hud2.settle(v, 10)).gauge
+    s, c = hud2.sincos(A.ANG_ZERO - 100 * A.ANG_PER_KMH + A.ANG_TURN)
+    r = (A.R_ZONE_IN + A.R_ZONE_OUT) / 2.0
+    x = int(round(hud2.GX + c * r / (1 << 14) - 0.5))
+    y = int(round(hud2.GY - s * r / (1 << 14) - 0.5))
+    return int(hud2.gauge_row(y, g, np.zeros(C.H_ACTIVE, dtype=np.int64))[x])
+
+
+def test_figures_are_white_and_the_zone_is_bright_only_when_overspeed():
+    """R81 item 4: figures always white, ticks one colour, the zone a thin
+    dark arc that is bright only while overspeed."""
+    v = CRUISING.replace(limit_bcd=0x45)
+    fs = hud2.frame_setup(v, hud2.settle(v, 10))
+    figs = {_code_text(r) for k, r in hud2.FIG_RUNS}
+    assert all(r.style == "white" for r in fs.runs if _code_text(r) in figs and r.size == "L")
+    dark, hot = _zone_px(0), _zone_px(1)
+    assert (dark >> 8) <= 10 and (dark >> 8) > ((dark >> 4) & 15), hex(dark)
+    assert (hot >> 8) >= 13 and (hot >> 8) > ((hot >> 4) & 15) + 4, hex(hot)
+    assert A.R_ZONE_OUT - A.R_ZONE_IN <= 4
+    # a tick looks the same with and without a limit
+    x, y = A.GAUGE_CX + 53, A.GAUGE_CY + 53
+    rows = []
+    for lim in (0x45, 0x000):
+        vv = CRUISING.replace(limit_bcd=lim)
+        g = hud2.frame_setup(vv, hud2.settle(vv, 10)).gauge
+        rows.append(hud2.gauge_row(y, g, np.zeros(C.H_ACTIVE, dtype=np.int64))[x - 2:x + 2])
+    assert int((rows[0] != rows[1]).sum()) == 0
+
+
+def test_the_start_sweep_is_a_lamp_test():
+    """R81 item 5: while the needle sweeps, the readout shows dashes and
+    every annunciator tile is lit; all settle before the driver has control."""
+    v = CRUISING.replace(mode=Mode.M_DEPART, speed_bcd=0, banner=Banner.BN_READY_GO, wipe=600,
+                         power_cut=0, ats=0, overspeed=0, eb_armed=0, gap_mask=0)
+    st = hud2.RESET._replace(ban=int(Banner.BN_CONTROLLER_READY))
+    labels = {t[3] for t in hud2.TILES}
+    for k in range(C.DEPART_FRAMES):
+        st = hud2.step(st, v.replace(frame_ctr=k & 0xFF))
+        fs = hud2.frame_setup(v.replace(frame_ctr=k & 0xFF), st)
+        lit = {_code_text(r) for r in fs.runs if r.style == "ink"} & labels
+        if 2 <= k < 30:
+            assert "---" in _texts(fs) and lit == labels, k
+    assert st.bt >= hud2.LAMP_BT
+    assert "---" not in _texts(fs) and not lit and "0" in _texts(fs)
 
 
 def test_readout_and_unit_sit_where_the_needle_never_passes():
@@ -259,56 +363,33 @@ def test_readout_and_unit_sit_where_the_needle_never_passes():
     fs = hud2.frame_setup(CRUISING.replace(speed_bcd=0x120), hud2.settle(CRUISING, 10))
     for r in fs.runs:
         t = _code_text(r)
-        if t not in ("120", "KM/H") or r.y < hud2.GY:
+        if (t, r.size) not in (("120", "D"), ("KM/H", "L")) or r.y < hud2.GY:
             continue
         f = A.FONTS[r.size]
         x0 = r.cells[0][0] + min(f.off)
         x1 = r.cells[-1][0] + f.adv[r.cells[-1][1]] + max(f.off)
-        reach = A.R_NEEDLE + max(A.NEEDLE_SHADOW) + 1
+        tail = A.R_TAIL + max(A.NEEDLE_SHADOW) + 2
         for X in (x0 - hud2.GX, x1 - hud2.GX):
             for Y in (r.y - hud2.GY, r.y + f.size.cap - hud2.GY):
-                assert abs(X) < Y or X * X + Y * Y > reach * reach, (t, X, Y)
+                assert abs(X) < Y and X * X + Y * Y > tail * tail, (t, X, Y)
+
+
+def test_the_readout_has_clear_air_from_0_and_120():
+    """R81 item 3: three digits of the readout keep 4 px or more from the
+    0 and 120 figures, and the 0 figure is wholly above the readout's top."""
+    fs = hud2.frame_setup(CRUISING.replace(speed_bcd=0x101), hud2.settle(CRUISING, 10))
+    ro = [r for r in fs.runs if _code_text(r) == "101" and r.size == "D"][0]
+    f = A.FONTS["D"]
+    rx0 = ro.cells[0][0] + min(f.off)
+    rx1 = ro.cells[-1][0] + f.adv[ro.cells[-1][1]] + max(f.off)
+    for k, run in hud2.FIG_RUNS:
+        if k not in (0, 120):
+            continue
+        for x, y in _ink(run):
+            assert x < rx0 - 4 or x > rx1 + 4 or y < ro.y - 2, (k, x, y)
 
 
 # ------------------------------------------------------------------ banners
-def test_banner_entry_and_exit_take_their_frames():
-    none = STATION_STOP.replace(banner=Banner.BN_NONE)
-    st = hud2.settle(none, 4)
-    seen = []
-    for k in range(len(A.BAND_OPEN) + 2):
-        st = hud2.step(st, STATION_STOP)
-        fs = hud2.frame_setup(STATION_STOP, st)
-        seen.append(fs.banner[1][1] - fs.banner[1][0])
-    assert seen[0] == 0 and seen[len(A.BAND_OPEN) - 1] == hud2.WARN_H
-    assert seen == sorted(seen)
-    hs = []
-    for k in range(A.EXIT_FRAMES + 2):
-        st = hud2.step(st, none)
-        fs = hud2.frame_setup(none, st)
-        hs.append(0 if fs.banner is None else fs.banner[1][1] - fs.banner[1][0])
-    assert hs[0] < hud2.WARN_H and hs[-1] == 0 and hs == sorted(hs, reverse=True)
-    assert st == hud2.State(st.m, st.nd, 0, 0, 0, 0)
-
-
-def test_stripes_run_while_the_band_opens():
-    """R80 item 5: the stripes move every entry frame, faster than the text."""
-    st = hud2.settle(STATION_STOP.replace(banner=Banner.BN_NONE), 4)
-    offs = []
-    for k in range(8):
-        st = hud2.step(st, STATION_STOP)
-        offs.append(hud2.frame_setup(STATION_STOP, st).banner[1][5])
-    assert all(b > a for a, b in zip(offs, offs[1:]))
-
-
-def test_same_class_change_keeps_the_band_open():
-    st = hud2.settle(STATION_STOP, 30)
-    em = STATION_STOP.replace(banner=Banner.BN_EMERGENCY)
-    st = hud2.step(st, em)
-    assert st.ban == Banner.BN_EMERGENCY and st.lt == 0 and st.bt == hud2.SWAP_BT
-    fs = hud2.frame_setup(em, st)
-    assert fs.banner[1][1] - fs.banner[1][0] == hud2.WARN_H
-
-
 def test_class_change_exits_then_enters():
     st = hud2.settle(STATION_STOP, 30)
     st = hud2.step(st, PERFECT_STOP)
@@ -316,27 +397,6 @@ def test_class_change_exits_then_enters():
     for _ in range(A.EXIT_FRAMES):
         st = hud2.step(st, PERFECT_STOP)
     assert st.ban == Banner.BN_PERFECT and st.bt == 0 and st.lt == 0
-
-
-def test_the_badge_itself_grows():
-    """R80 item 6: every entry frame's badge is a hexagon (its points are
-    45 degrees), never a clipped rectangle; the subtitle plate is wider than
-    its text."""
-    st = hud2.settle(PERFECT_STOP.replace(banner=Banner.BN_NONE), 4)
-    v = PERFECT_STOP.replace(banner=Banner.BN_SHORT, dock=0)
-    for k in range(10):
-        st = hud2.step(st, v)
-        fs = hud2.frame_setup(v, st)
-        for sh in fs.banner[1][0]:
-            assert abs(sh.sl) == 16 and abs(sh.sr) == 16
-    sub = [r for r in fs.runs if _code_text(r) == hud2.SUBTITLE[Banner.BN_SHORT]][0]
-    f = A.FONTS["M"]
-    x0 = sub.cells[0][0]
-    x1 = sub.cells[-1][0] + f.adv[sub.cells[-1][1]]
-    plate = fs.banner[1][1]
-    px0 = min(s.xl for s in plate) >> 4
-    px1 = max(s.xr for s in plate) >> 4
-    assert px0 + 8 <= x0 and x1 + 8 <= px1, (px0, x0, x1, px1)
 
 
 @pytest.mark.parametrize("b", list(Banner))
@@ -394,6 +454,38 @@ def test_result_clock_and_its_start_line():
     assert st.rt == 0
 
 
+def test_press_start_shows_the_whole_time_start_is_accepted():
+    """R81 item 16: never blinked off while BTNC is accepted."""
+    v = PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=0)
+    st = hud2.settle(PERFECT_STOP, 10)
+    for k in range(C.RESULT_HOLD + 40):
+        st = hud2.step(st, v.replace(frame_ctr=k & 0xFF))
+        if st.rt >= C.RESULT_HOLD:
+            assert "{TRI} PRESS START" in _texts(hud2.frame_setup(v.replace(frame_ctr=k & 0xFF), st)), k
+
+
+@pytest.mark.parametrize("v", [
+    PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=0, dock=0, err_bcd=0),
+    CRUISING.replace(mode=Mode.M_RESULT, banner=Banner.BN_TIME_OVER, rank=4, dock=0, err_bcd=0),
+    PERFECT_STOP.replace(mode=Mode.M_RESULT, banner=Banner.BN_BUFFER_COLLISION, rank=4, dock=0)])
+def test_every_result_row_carries_a_true_figure(v):
+    """R81 item 16: the third row is the way the run ended, from view.banner
+    (in M_RESULT the stop error is not judged: game.py sets dock 0)."""
+    fs = hud2.frame_setup(v, hud2.settle(v, 255)._replace(rt=255))
+    t = _texts(fs)
+    assert hud2.FINISH_LABEL in t
+    assert hud2.FINISH[int(v.banner)] in t
+
+
+def test_the_rank_face_is_a_smooth_ramp():
+    """R81 item 16: no hard switch down the letter (adjacent rows differ by
+    at most one step a channel)."""
+    for face in A.RANK_FACE.values():
+        for a, b in zip(face, face[1:]):
+            for sh in (8, 4, 0):
+                assert abs(((a >> sh) & 15) - ((b >> sh) & 15)) <= 1
+
+
 def test_rank_letter_lands_inside_its_plaque():
     v = PERFECT_STOP.replace(mode=Mode.M_RESULT)
     for rank in range(5):
@@ -416,6 +508,55 @@ def test_the_visor_says_next_or_at():
     assert label(CRUISING.replace(mode=Mode.M_RESULT, banner=Banner.BN_TIME_OVER)) == ["NEXT"]
 
 
+def _span(run):
+    f = A.FONTS[run.size]
+    return run.cells[0][0], run.cells[-1][0] + f.adv[run.cells[-1][1]] - f.size.gap - A.MARGIN
+
+
+def test_notch_zero_is_dim_and_armed_is_lit_whenever_armed():
+    """R81 item 13: P0 and B0 are dim; ARMED is lit at every blink phase
+    while view.eb_armed (SW1 xor SW0)."""
+    def style(fs, t):
+        return [r.style for r in fs.runs if _code_text(r) == t][0]
+    v = CRUISING.replace(p_notch=0, b_notch=0)
+    fs = hud2.frame_setup(v, hud2.settle(v, 10))
+    assert style(fs, "P0") == "dim" and style(fs, "B0") == "dim"
+    v = CRUISING.replace(p_notch=3, b_notch=2)
+    fs = hud2.frame_setup(v, hud2.settle(v, 10))
+    assert style(fs, "P3") == "green" and style(fs, "B2") == "amber"
+    for fc in range(16):
+        v = CRUISING.replace(eb_armed=1, frame_ctr=fc)
+        assert style(hud2.frame_setup(v, hud2.settle(v, 10)), "ARMED") == "ink", fc
+    assert console.eb_dump(0b11) == 1
+
+
+def test_the_sight_brackets_meet_the_stop_bar_ends():
+    """R81 item 14: the brackets' inner columns are the bar's end columns
+    at its stop depth (the bar reads as the reticle's crossbar)."""
+    from densha.gpu import geom, scene
+    from densha.gpu import units as U
+    top, bot, xl, xr = hud2.sight_geom(LOOK)
+    rz = U.rz_of(scene.stop_mark_z(LOOK.eye_h))
+    assert xl == 2 * (geom.project(-G.STOP_BAR_X, 0, rz)[0] >> G.SUB_BITS)
+    assert xr == 2 * (geom.project(G.STOP_BAR_X, 0, rz)[0] >> G.SUB_BITS) + 2
+    far, near, _, _ = scene.sight(LOOK.eye_h)
+    assert (top, bot) == (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1)
+
+
+def test_departure_card_carries_only_true_values_on_whole_lines():
+    """R81 item 15: the clock still loading and the distance the visor
+    shows are not on the card; a card line is drawn whole or not at all."""
+    for wipe in range(0, 600, 20):
+        v = CRUISING.replace(mode=Mode.M_DEPART, wipe=wipe, banner=Banner.BN_READY_GO)
+        fs = hud2.frame_setup(v, hud2.settle(v, 3))
+        card = [r for r in fs.runs if r.clip is not None and r.clip[2] > 0]
+        texts = {_code_text(r) for r in card}
+        assert not texts & {"TIME ALLOWED", "DISTANCE"}
+        for r in card:
+            f = A.FONTS[r.size]
+            assert r.clip[2] <= r.y and r.y + f.size.rows + f.size.shadow <= r.clip[3], (wipe, r)
+
+
 def test_departure_card_rides_on_the_doors():
     """R80 item 9: the card's runs are clipped to the doors, never to the
     opening; nothing of it remains once the doors are open."""
@@ -425,7 +566,7 @@ def test_departure_card_rides_on_the_doors():
         lo, hi = hud2.doors(v)
         card = [r for r in fs.runs if r.clip is not None and r.clip[2] > 0]
         if wipe == 0:
-            assert {"NEXT STOP", "DISTANCE", "TIME ALLOWED"} <= {_code_text(r) for r in card}
+            assert {"NEXT STOP", "STEVENS"} <= {_code_text(r) for r in card}
         for r in card:
             x0, x1, y0, y1 = r.clip
             assert y1 <= lo - 4 or y0 >= hi + 4, (wipe, r.clip)
@@ -512,17 +653,6 @@ def test_sincos_quadrants():
         assert abs(r2 - (1 << 28)) < (1 << 16), a
     assert hud2.sincos(0) == (0, 1 << 14)
     assert hud2.sincos(A.ANG_QUARTER) == (1 << 14, 0)
-
-
-def test_the_120_tick_is_red_inside_the_zone():
-    """R80 item 11: with a limit, every tick from the limit to 120 is red."""
-    g = hud2.Gauge(1 << 14, 0, *hud2.sincos(A.ANG_ZERO - 45 * A.ANG_PER_KMH)[::-1], True, False)
-    # the 120 tick's middle: along the -45 degree ray at r 75
-    x = A.GAUGE_CX + 53
-    y = A.GAUGE_CY + 53
-    row = hud2.gauge_row(y, g, np.zeros(C.H_ACTIVE, dtype=np.int64))
-    px = int(row[x - 2:x + 2].max())
-    assert (px >> 8) > ((px >> 4) & 15) + 4, hex(px)
 
 
 # ------------------------------------------------------------------ no 8 x 8
