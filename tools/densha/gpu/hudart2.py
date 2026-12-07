@@ -1,13 +1,17 @@
-"""Offline generator for the Stage 5c HUD (rulings R79 .. R83): the faces,
-the gauge's tick ROM, the HUD sine table, the cab's paint, the timetable
-card and the stamp timing.
+"""Offline generator for the Stage 5c HUD (rulings R79 .. R86): the two
+faces that replace the Stage 0b HUD's 8 x 8 glyphs and its banner pill.
 
 An offline builder (architecture §9): floats and math are legal here; what it
 returns is integer tables that the hardware path (gpu/hud2.py) and later the
 VHDL ROMs read.
 
-THE FACES (R82, R83; drawn for this project)
---------------------------------------------
+R85, R86: the Stage 0b HUD is kept, pixel for pixel, except for two things:
+every 8 x 8 glyph is set in a condensed italic arcade face (H), and the
+banner pill is replaced by a text stamp in a heavy arcade face with a hard
+black outline (X). The big numerals (hudart.NUMERALS) are the old ones.
+
+THE FACES (drawn for this project)
+----------------------------------
 Every glyph is a skeleton of polylines on a grid 4 units wide (the wide
 letters 5.5) and 8 units tall (y down; 0 the cap line, 8 the baseline; Q and
 the comma descend). A point written "x,y*" is a chamfered corner, cut by the
@@ -15,23 +19,22 @@ size's CHAMFER px along both edges ("**" twice that). The skeleton is stroked
 with a rectangular pen (STEM px wide, BAR px tall) whose own corners are cut
 by a fraction of a px.
 
-Two voices share the skeletons:
+    face  use                              cap  stem  bar  form
+    H     every HUD label, name, value,    14    2    2   slanted 14 degrees, no outline,
+          tag (the old 16 px cells)                      a 1 px drop shadow
+    X     the banner stamps                 26    5    4   slanted 14 degrees, 2 px black
+                                                         outline, 3 px hard shadow
 
-    face  use                                   cap  stem  bar  form
-    L     the cab: legends, the card, figures    10    1    1   upright, 2-bit coverage
-    M     the cab: the sign, the dial's figures  14    2    1   upright, 2-bit coverage
-    X     the game: time, score, distance,       26    5    4   slanted 14 degrees, 2 px black
-          the stamps                                            outline and 3 px hard shadow
-                                                                baked: 2-bit codes
-    U     the game: labels and units              9    2    2   slanted, 1 px outline, 1 px shadow
-
-The printed faces' codes are coverage (0, 3/8, 5/8, 1). The arcade faces'
-codes are categories: 0 none, 1 black (outline or shadow), 2 the fill at half
-over black (the stroke's soft edge), 3 the fill. Doubling (the 2x slam and
-the brake zone's distance) shifts the ROM address right by one.
+The codes are categories: 0 none, 1 black (outline or shadow), 2 the fill
+at half over black (the stroke's soft edge; X only), 3 the fill. The ROMs
+hold the glyphs upright; the lean is a whole-pixel offset a row added to
+each cell's start at line setup (not to the pictograms). Doubling (the
+stamp's punch-in) shifts the ROM row address right by one.
 
 Code space: one 6-bit code for every face (CODES); each face stores the codes
 it needs (slots), mapped by a 64-entry LUT.
+
+Drafted with generative AI (Claude Opus, Stage 5c coder session).
 """
 import math
 from collections import namedtuple
@@ -42,12 +45,12 @@ import numpy as np
 # (char, width units, strokes); a stroke is a string of points "x,y" or "x,y*"
 SKELETONS = (
     ("A", 4, ("0,8 0,2.6 1.5,0 2.5,0 4,2.6 4,8", "0,5.2 4,5.2")),
-    ("B", 4, ("0,8 0,0 3.1,0* 3.1,3.9* 0,3.9", "0,3.9 4,3.9* 4,8* 0,8")),
+    ("B", 4, ("0,8 0,0 3,0 3,3.9 0,3.9", "0,3.9 2.6,3.9 4,5.3 4,8 0,8")),     # square left, a notch at the right waist: not an 8
     ("C", 4, ("4,0 0,0* 0,8* 4,8",)),
     ("D", 4, ("0,8 0,0 2.5,0 4,1.8 4,6.2 2.5,8 0,8",)),
     ("E", 4, ("4,0 0,0 0,8 4,8", "0,3.9 3,3.9")),
     ("F", 4, ("4,0 0,0 0,8", "0,3.9 3,3.9")),
-    ("G", 4, ("4,0 0,0* 0,8* 4,8 4,4.2 2,4.2",)),
+    ("G", 4, ("3.6,0 0,0* 0,8* 4,8 4,4.6 2.4,4.6",)),        # round 4: the spur short and low, the top open
     ("H", 4, ("0,0 0,8", "4,0 4,8", "0,3.9 4,3.9")),
     ("I", 0, ("0,0 0,8",)),
     ("J", 4, ("1,0 4,0 4,8* 0,8* 0,5.6",)),
@@ -57,17 +60,17 @@ SKELETONS = (
     ("N", 4, ("0,8 0,0 4,8 4,0",)),
     ("O", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4",)),
     ("P", 4, ("0,8 0,0 4,0* 4,4.3* 0,4.3",)),
-    ("Q", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4", "3,5.6 5.5,9.4")),
+    ("Q", 5.2, ("0,4 0,0** 5.2,0** 5.2,8** 0,8** 0,4", "4.4,7.6 5.6,9.4")),    # the tail outside the bowl
     ("R", 4, ("0,8 0,0 4,0* 4,4.1* 0,4.1", "2,4.1 4,8")),
-    ("S", 4, ("4,0 0,0* 0,3.9** 4,3.9** 4,8* 0,8",)),
+    ("S", 4, ("4,0 0,0** 0,3.9** 4,3.9** 4,8** 0,8",)),    # round: not a 5
     ("T", 4, ("0,0 4,0", "2,0 2,8")),
     ("U", 4, ("0,0 0,8* 4,8* 4,0",)),
     ("V", 4, ("0,0 2,8 4,0",)),
-    ("W", 5.5, ("0,0 1.3,8 2.75,2.4 4.2,8 5.5,0",)),
+    ("W", 5.5, ("0,0 0,8 2.75,2.6 5.5,8 5.5,0",)),          # round 4: straight sides, a deep centre peak
     ("X", 4, ("0,0 4,8", "4,0 0,8")),
     ("Y", 4, ("0,0 2,4.4 4,0", "2,4.4 2,8")),
     ("Z", 4, ("0,0 4,0 0,8 4,8",)),
-    ("0", 3.4, ("0,4 0,0* 3.4,0* 3.4,8* 0,8* 0,4",)),
+    ("0", 3.4, ("0,4 0,0** 3.4,0** 3.4,8** 0,8** 0,4",)),    # round: not a D
     ("1", 3.4, ("0.2,2.2 2.2,0 2.2,8",)),
     ("2", 3.4, ("0,0 3.4,0* 3.4,4* 0,4* 0,8 3.4,8",)),
     ("3", 3.4, ("0,0 3.4,0* 3.4,8* 0,8", "1,3.9 3.4,3.9")),
@@ -75,7 +78,7 @@ SKELETONS = (
     ("5", 3.4, ("3.4,0 0,0 0,3.8 3.4,3.8* 3.4,8* 0,8",)),
     ("6", 3.4, ("2.6,0 0,4", "0,4 0,8* 3.4,8* 3.4,4* 0,4")),
     ("7", 3.4, ("0,0 3.4,0 3.4,1.4 1.2,8",)),
-    ("8", 3.4, ("0.6,3.9 0.6,0* 2.8,0* 2.8,3.9", "0.6,3.9 2.8,3.9 3.4,4.9 3.4,8* 0,8* 0,4.9 0.6,3.9")),
+    ("8", 3.4, ("0.6,3.9 0.6,0** 2.8,0** 2.8,3.9", "0.6,3.9 2.8,3.9 3.4,4.9 3.4,8** 0,8** 0,4.9 0.6,3.9")),   # round corners: not a B
     ("9", 3.4, ("3.4,4 0,4* 0,0* 3.4,0* 3.4,4", "3.4,4 0.8,8")),
     (".", 0, ("0,8 0,8",)),
     (":", 0, ("0,2.8 0,2.8", "0,8 0,8")),
@@ -112,7 +115,7 @@ def _stretch_digits(sk):
 SKELETONS = _stretch_digits(SKELETONS)
 SPACE_UNITS = 2                 # a space advances this many units plus the gap
 # icons (drawn by functions below, not by the pen): code names
-ICONS = ("SWUP", "SWDN", "TRI")
+ICONS = ("BLOCK", "BOX", "LAMP")    # the old HUD's pictograms: a notch lit, unlit; the signal lamp
 
 # the 6-bit code space: space 0, the characters in SKELETONS order, the icons
 NAMES = (" ",) + tuple(s[0] for s in SKELETONS) + ICONS
@@ -287,79 +290,20 @@ def _glyph_inside(size, ch):
 
 
 def _icon_inside(size, name):
-    """Icons in cell px, sized to the cap height."""
+    """The pictograms in cell px, sized to the cap height, upright (the lean is
+    not applied to them): a notch is a solid square (lit in its bank's colour,
+    unlit dim: no outline); the lamp a disc."""
     cap = size.cap
     x0 = MARGIN
-    if name == "TRI":                                # a solid right-pointing triangle
-        w = int(round(cap * 0.6))
-        return (lambda X, Y: (X >= x0) & (Y >= (X - x0) * (cap / 2.0) / w) &
-                (Y <= cap - (X - x0) * (cap / 2.0) / w)), w
-    # switches: a slot with the knob up or down
-    w = int(round(cap * 0.55))
-    up = name == "SWUP"
-    kh = int(round(cap * 0.42))
-    t = max(1, size.bar - 1)
-
-    def f(X, Y):
-        slot = (X >= x0) & (X < x0 + w) & (Y >= 0) & (Y < cap)
-        inner = (X >= x0 + t) & (X < x0 + w - t) & (Y >= t) & (Y < cap - t)
-        knob = (X >= x0 + t) & (X < x0 + w - t) & \
-               ((Y < kh) if up else (Y >= cap - kh)) & (Y >= t) & (Y < cap - t)
-        return (slot & ~inner) | knob
-    return f, w
-
-
-Font = namedtuple("Font", "size slots rom adv off ph")
-
-
-def build_font(size, slant=None):
-    """The ROM of one size: slots (code -> slot or -1), rom (n, rows, cell) codes,
-    adv (per code, px; 0 for codes not stored), off and ph (per row)."""
-    sk = {s[0]: s for s in SKELETONS}
-    slots = [-1] * 64
-    glyphs = []
-    adv = [0] * 64
-    adv[CODES[" "]] = int(round(SPACE_UNITS * size.sx)) + size.stem + size.gap
-    digit_adv = max(_advance(size, sk[d][1]) for d in "0123456789")
-    for ch in size.chars:
-        code = CODES[ch]
-        if ch in ICONS:
-            fn, w = _icon_inside(size, ch)
-            a = MARGIN + w + size.gap
-        else:
-            fn = _glyph_inside(size, sk[ch])
-            a = digit_adv if ch in "0123456789" else _advance(size, sk[ch][1])
-        g, lost = _coverage(size, fn)
-        assert lost == 0, (size.name, ch, lost)
-        slots[code] = len(glyphs)
-        glyphs.append(g)
-        adv[code] = a
-    rom = np.stack(glyphs)
-    off, ph = shear(size, slant)
-    return Font(size, tuple(slots), rom, tuple(adv), off, ph)
-
-
-# ----------------------------------------------------------------- the faces (R82, R83)
-# The cab's voice: an upright plain face, as printed or engraved: L (cap 10,
-# 1 px strokes; legends, card, figures) and M (cap 14; the destination sign,
-# the card's header, the dial's figures, the limit window). 2-bit coverage.
-# The arcade voice: X (cap 26) and U (cap 9, labels and units), slanted 14
-# degrees, the outline and the hard shadow baked into the glyph's codes.
-FACE_SIZES = (
-    _fit(Size("L", 10, 1, 1, 1.0, 0.25, 1.0, 2, 12, 9, 0, (0, 0, 0, 0), _ALL)),
-    _fit(Size("M", 14, 2, 1, 1.5, 0.4, 1.5, 2, 15, 13, 0, (0, 0, 0, 0), _ALL)),
-)
-SIZE = {s.name: s for s in FACE_SIZES}
-FONTS = {s.name: build_font(s, 0.0) for s in FACE_SIZES}
-
-
-def text_width(size_name, text):
-    f = FONTS[size_name]
-    return sum(f.adv[CODES[c]] for c in text)
+    w = cap - 2
+    if name == "LAMP":
+        r = w / 2.0
+        return (lambda X, Y: (X - x0 - r) ** 2 + (Y - 1 - r) ** 2 <= r * r), w
+    return (lambda X, Y: (X >= x0) & (X < x0 + w) & (Y >= 1) & (Y < 1 + w)), w
 
 
 # arcade codes: 0 none, 1 black (outline or shadow), 2 fill at half over black, 3 fill
-Arcade = namedtuple("Arcade", "size slant outline shadow slots rom adv rows cell top ink0 ink1")
+Arcade = namedtuple("Arcade", "size slant outline shadow slots rom adv rows cell top off ink0 ink1 ext upright")
 ARC_SLANT = 0.25                # 14 degrees
 
 
@@ -374,18 +318,21 @@ def _dilate(b, r):
 
 
 def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None):
-    """The arcade face: each glyph stroked as the label face is, sheared by
-    `slant` (baked into the ROM: the codes are categories, not coverage),
-    then an `outline` px black ring and a hard black block `shadow` px down
-    and right. The cell is wide enough for the lean and the shadow; cells
-    overlap and a pixel takes the later cell's code where it is not 0 (two
-    ROM reads a pixel: the current cell and the one before)."""
+    """The arcade face (round 4: stored upright). Each glyph is stroked as the
+    printed face is, then given an `outline` px black ring and a hard black
+    block `shadow` px down and right; the codes are categories, so the ROM
+    holds them upright and the 14-degree lean is applied at scan-out as a
+    whole-pixel offset a row (OFF[row], added to the cell's start in line
+    setup: no pixel stage). Cells overlap (outline and shadow reach past the
+    advance); a pixel takes the later cell's code where it is not 0 (two ROM
+    reads a pixel: this cell and the one before)."""
     sk = {s[0]: s for s in SKELETONS}
     chars = size.chars if chars is None else chars
     top = outline                               # rows above the cap line
     rows = size.cap + 2 * outline + shadow + 1
-    lean = int(math.ceil(slant * size.cap))
-    cell = MARGIN + outline + int(math.ceil(5.5 * size.sx)) + size.stem + lean + outline + shadow + 2
+    cell = MARGIN + outline + int(math.ceil(5.5 * size.sx)) + size.stem + outline + shadow + 2
+    if set(chars) & set(ICONS):
+        cell = max(cell, MARGIN + size.cap - 2 + shadow + 2)
     slots = [-1] * 64
     adv = [0] * 64
     glyphs = []
@@ -400,123 +347,56 @@ def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None):
             fn = _glyph_inside(size, sk[ch])
             ink_w = digit_adv if ch in "0123456789" else _ink_width(size, sk[ch][1])
         ys = (np.arange(rows)[:, None] + s[None, :]).reshape(-1) - top      # cap-line relative
-        xs = (np.arange(cell)[:, None] + s[None, :]).reshape(-1) - outline
+        xs = (np.arange(cell)[:, None] + s[None, :]).reshape(-1) - outline - MARGIN
         Y = ys[:, None].repeat(len(xs), 1)
         X = xs[None, :].repeat(len(ys), 0)
-        hit = fn(X - slant * (size.cap - Y), Y)                             # back to the upright glyph
-        cov = hit.reshape(rows, SS, cell, SS).sum(axis=(1, 3))
+        cov = fn(X, Y).reshape(rows, SS, cell, SS).sum(axis=(1, 3))
         ink = cov >= 32
         out = _dilate(ink, outline)
         blk = out.copy()
         for k in range(1, shadow + 1):
             blk[k:, k:] |= out[:-k, :-k]
         code = np.where(cov >= 52, 3, np.where(cov >= 20, 2, np.where(blk, 1, 0)))
+        if outline == 0:                                # no ring: the soft edge is the fill's own
+            code = np.where(cov >= 32, 3, np.where(blk & ~ink, 1, 0))
+        assert not code[:, -1].any(), (size.name, ch)            # the cell holds it
         slots[CODES[ch]] = len(glyphs)
         glyphs.append(code)
         adv[CODES[ch]] = MARGIN + outline + ink_w + outline + size.gap
     rom = np.stack(glyphs)
-    cols = [np.nonzero(g.any(axis=0))[0] for g in glyphs]
-    ink0 = tuple(int(c[0]) for c in cols)              # by slot: the first and one past the last
-    ink1 = tuple(int(c[-1]) + 1 for c in cols)         # column anything is drawn in (layout, tests)
-    return Arcade(size, slant, outline, shadow, tuple(slots), rom, tuple(adv), rows, cell, top, ink0, ink1)
+    off = tuple(int(math.floor(slant * (rows - 1 - r) + 0.5)) for r in range(rows))
+    upright = tuple(int(c in ICONS) for c in NAMES)      # by code: the lean is not applied
+    ink0, ink1, ext = [], [], []
+    for g in glyphs:                                    # upright row extents, by slot (layout, tests)
+        e = []
+        for r in range(rows):
+            c = np.nonzero(g[r])[0]
+            e.append((int(c[0]), int(c[-1]) + 1) if len(c) else (0, 0))
+        ext.append(tuple(e))
+    for g in glyphs:                                    # sheared extents, by slot (layout, tests)
+        lo, hi = 999, -1
+        for r in range(rows):
+            c = np.nonzero(g[r])[0]
+            if len(c):
+                lo, hi = min(lo, int(c[0]) + off[r]), max(hi, int(c[-1]) + 1 + off[r])
+        ink0.append(lo)
+        ink1.append(hi)
+    return Arcade(size, slant, outline, shadow, tuple(slots), rom, tuple(adv), rows, cell, top, off,
+                  tuple(ink0), tuple(ink1), tuple(ext), upright)
 
 
-# the arcade set: what the floating figures and the stamps spell (and the icons)
-ARC_CHARS = tuple(sorted(set("0123456789:.+-!M ABCDEFGHIJKLMNOPQRSTUVWXYZ".replace(" ", "")))) + ("TRI",)
-ARC_X = build_arcade(_fit(Size("X", 26, 5, 4, 2.6, 1.0, 3.0, 1, 0, 0, 0, (), ())), 2, 3, chars=ARC_CHARS)
-ARC_U = build_arcade(_fit(Size("U", 9, 2, 2, 0.95, 0.3, 1.0, 1, 0, 0, 0, (), ())), 1, 1, chars=ARC_CHARS)
-ARCADE = {"X": ARC_X, "U": ARC_U}
+# H: every character of the old HUD's screens (tables.CODES) and the pictograms;
+# X: the letters of consts.BANNERS
+H_CHARS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!()+,-./:<=>?[]") + ICONS
+X_CHARS = tuple("ABCDEFGHIKLMNOPRSTUVYZ!.")
+ARC_H = build_arcade(_fit(Size("H", 14, 2, 2, 1.5, 0.4, 1.0, 2, 0, 0, 0, (), ())), 0, 1, chars=H_CHARS)
+ARC_X = build_arcade(_fit(Size("X", 26, 5, 4, 2.6, 1.0, 3.0, 1, 0, 0, 0, (), ())), 2, 3, chars=X_CHARS)
+ARCADE = {"H": ARC_H, "X": ARC_X}
+
+
 def arc_width(size_name, text, scale=1):
     f = ARCADE[size_name]
     return scale * sum(f.adv[CODES[c]] for c in text)
-
-
-# ----------------------------------------------------------------- the gauge
-# Angles in HUD units: 3,840 to the turn (24 a km/h on a 270-degree, 0..120 km/h
-# sweep). 0 km/h points at 225 degrees (down-left), the needle turns clockwise.
-ANG_TURN = 3840
-ANG_QUARTER = 960
-ANG_PER_KMH = 24
-ANG_ZERO = 2400                 # 225 degrees, the 0 km/h direction
-FULL_KMH = 120
-TRIG_BITS = 14                  # sin, cos as signed 1.14 (16384 = 1.0)
-
-
-def _sine():
-    """Quarter wave: SINE[i] = round(2^14 sin(i * 90 deg / 960)), i = 0 .. 960."""
-    return tuple(int(round((1 << TRIG_BITS) * math.sin(i * math.pi / 2 / ANG_QUARTER)))
-                 for i in range(ANG_QUARTER + 1))
-
-
-SINE = _sine()
-
-# the industrial meter (R83): matte black face, a thin light rim, white ticks
-# every 5 km/h, upright figures every 20 inside the ticks, a 3 px straight red
-# needle through a flat black hub with a grey ring, a yellow pip at the limit
-GAUGE_CX = 708                  # the centre is the corner left of column 708
-GAUGE_CY = 516                  # and above row 516
-R_FACE = 76
-R_RIM = 78                      # the rim: R_FACE .. R_RIM, light
-R_TICK_OUT = 72                 # ticks run inward from here
-R_TICK_MINOR = 68
-R_TICK_MAJOR = 62
-R_HUB = 8                       # flat black, a 1 px grey ring outside it
-R_NEEDLE = 66                   # the tip, into the tick ring
-R_TAIL = 16                     # the tail behind the hub
-NEEDLE_HW = 12                  # half width, eighths of a px: 3 px
-R_FIG_OUT = 57                  # every figure's farthest ink from the hub: 4 px or more inside the ticks
-FIG_NUDGE_IN = 3                # and this far in along it, to stay inside the ticks
-FIG_NUDGE = 8                   # 0 moves this far (px, each axis) across its ray (clear of the needle at rest)
-TICK_CLASS = (0, 2, 1, 2)       # by k mod 4: 0 major, 1 medium, 2 minor
-TICK_SHAPE = ((R_TICK_MAJOR, 1.5), (65, 1.0), (R_TICK_MINOR, 0.75))   # inner radius, half width
-OCT_U0 = 40                     # the octant ROM covers max(|dx|, |dy|) in OCT_U0 .. OCT_U0 + 63
-OCT_N = 64
-MARK_TIP, MARK_BASE, MARK_K = 60, 72, 30      # the limit pip on the tick ring: px along its ray; half width K/64 a px
-NEEDLE_RGB = 0xF21
-FACE_RGB = 0x111
-RIM_RGB = 0xBBB
-HUB_RING = 0x888
-HUB_RGB = 0x000
-
-
-def _tick_rom():
-    """Octant ROM: coverage codes of every tick (5 km/h apart, 11.25 degrees), for
-    pixels with u = |X| >> 1 and v = |Y| >> 1, u >= v (X, Y the half-pixel
-    offsets from the centre, odd integers). Indexed [u - OCT_U0][v]."""
-    rom = np.zeros((OCT_N, OCT_N), dtype=np.int64)
-    s = (np.arange(SS) + 0.5) / SS
-    for ui in range(OCT_N):
-        u = OCT_U0 + ui
-        for v in range(min(u + 1, OCT_N)):
-            X = (u + s[:, None]).repeat(SS, axis=1)
-            Y = (v + s[None, :]).repeat(SS, axis=0)
-            r = np.hypot(X, Y)
-            hit = np.zeros(X.shape, dtype=bool)
-            for k in range(-1, 6):
-                t = k * math.pi / 16
-                d = np.abs(-X * math.sin(t) + Y * math.cos(t))
-                along = X * math.cos(t) + Y * math.sin(t)
-                lo, half = TICK_SHAPE[TICK_CLASS[k % 4]]
-                hit |= (d <= half) & (along >= lo) & (r <= R_TICK_OUT) & (along > 0)
-            rom[ui, v] = sum(int(hit.sum()) >= t for t in THRESH)
-    return rom
-
-
-TICK_ROM = _tick_rom()
-
-
-def ring_table(radius):
-    """r2 thresholds (in quarter-pixel^2 units of X^2 + Y^2, X and Y half-pixel
-    offsets) at which the coverage of a disc of `radius` px reaches 1/8 .. 7/8;
-    the pixel test is compares only."""
-    out = []
-    for k in (1, 3, 5, 7):
-        rr = radius + 0.5 - k / 8.0
-        out.append(int(round(4 * rr * rr)))
-    return tuple(out)
-
-
-GAP_D = 12                      # ticks are drawn while Y - |X| < GAP_D (half px)
 
 
 # ----------------------------------------------------------------- colour tables
@@ -538,142 +418,30 @@ def grad(stops, n):
     return tuple(out)
 
 
-# the cab's paint (R83): flat colours, one light and one dark px edge
-SEAFOAM = (0xACB, 0xCED, 0x798)          # upper panel: face, light edge, dark edge
-CHARCOAL = (0x333, 0x555, 0x111)         # desk
-LIP = (0x798, 0xCED, 0x8A9, 0x8A9, 0x8A9, 0x8A9, 0x465, 0x111)   # rows 72 .. 79: seam, lip, its shadow line
-PLATE_METAL = (0x999, 0xCCC, 0x555)      # the notch plates
-PAPER = 0xEED
-INK = 0x000
-PENCIL = 0x888
-LENS_OFF = 0x433                         # a dull lens
-LEGEND_OFF = 0xBBA                       # its legend, readable
-LAMP_RGB = {"red": 0xF11, "amber": 0xF90, "yellow": 0xFD0, "green": 0x0E4}
-LAMP_TOP = {"red": 0xF88, "amber": 0xFC8, "yellow": 0xFF9, "green": 0x8F9}   # the lit lens's 1 px top highlight
-CALIB_BG = 0x333
-
-# label styles (flat; one colour each)
-STYLE_STOPS = {
-    "white": 0xFFF, "grey": 0x999, "dim": 0x666, "ink": 0x000, "pencil": 0x555, "engraved": 0x222,
-    "legend": LEGEND_OFF, "yellow": 0xFD0, "green": 0x0E4, "red": 0xD11, "cyan": 0x0DF, "amber": 0xF90,
-}
-STYLE_NAMES = tuple(sorted(STYLE_STOPS))
-STYLES = {n: {z.name: (c,) * z.rows for z in FACE_SIZES} for n, c in STYLE_STOPS.items()}
-ARC_FILL = {                                   # fill colour by row of the cap (palette, R82)
-    "yellow": grad(((0, 0xFF0), (1, 0xF80)), 26),
-    "red": (0xF11,) * 26, "green": (0x0E4,) * 26, "cyan": (0x0DF,) * 26, "white": (0xFFF,) * 26,
-}
-
-
-
-# ----------------------------------------------------------------- the timetable card (R83 item 7)
-def card_rows():
-    """The timetable card's rows, each value from consts: (station, time
-    allowed, limit). The origin has no time allowed: the clock is credited
-    LEG_TENTHS[leg] at each departure (game.py)."""
+# the stamp's fill by row of the cap, by the banner's HUD attribute (consts.BANNERS)
+def _hues():
     from .. import consts as GC
-    out = []
-    leg = -1
-    for pf in GC.ROUTE:
-        if not pf.stopping:
-            out.append((pf.name, "PASS", ""))
-        elif leg < 0:
-            out.append((pf.name, "START", ""))
-            leg = 0
-        else:
-            t = GC.LEG_TENTHS[leg]
-            out.append((pf.name, "{}:{:02d}.{}".format(t // 600, (t // 10) % 60, t % 10),
-                        "{}/{}".format(GC.LIMIT_GREEN_KMH, GC.LIMIT_YELLOW_KMH)))
-            leg += 1
-    return tuple(out)
+    return {GC.A_GOLD: grad(((0, 0xFF6), (1, 0xFA0)), 26), GC.A_YELLOW: grad(((0, 0xFF0), (1, 0xF80)), 26),
+            GC.A_CYAN: grad(((0, 0xAFF), (1, 0x0BF)), 26), GC.A_ORANGE: grad(((0, 0xFC4), (1, 0xF60)), 26),
+            GC.A_RED: grad(((0, 0xF66), (1, 0xE11)), 26), GC.A_WHITE: (0xFFF,) * 26}
 
 
-CARD_ROWS = card_rows()
+STAMP_FILL = _hues()
+FLASH_FILL = (0xFFF,) * 26
 
-
-# ----------------------------------------------------------------- animation tables
-STAMP_SLAM = 2                  # frames at double size (bt 0, 1)
+# ----------------------------------------------------------------- the stamp's clock
+STAMP_SLAM = 2                  # frames at double height (bt 0, 1): the punch-in
 STAMP_FLASH = 2                 # the white flash frame
 STAMP_BLINK = 30                # a driving warning blinks from here (8 frames on, 8 off) ...
-STAMP_LIFE = 60                 # ... and is gone here (1 s); its lamp stays lit
-EXIT_FRAMES = 5
-RANK_SCALE = (0, 0, 0, 0, 0, 0, 16, 14, 13, 11, 12)  # rank stamp (sixteenths) by rt: stamped in
-RANK_FLASH = 10
-RANK_SIZE = Size("R", 96, 18, 14, 11.25, 2.0, 12.0, 0, 96, 64, 0, (), ())   # the rank letter's pen
-
-
-def _chains(h):
-    """A convex polygon as its left and right chains: ((y16 top, y16 bottom),
-    [(ya16, yb16, x16 at ya, slope 1/16 px a row), ...] left, ... right)."""
-    pts = [(int(round(x * 16)), int(round(y * 16))) for x, y in h]
-    n = len(pts)
-    top = min(range(n), key=lambda i: (pts[i][1], pts[i][0]))
-    bot = max(range(n), key=lambda i: (pts[i][1], -pts[i][0]))
-
-    def walk(step):
-        out = []
-        i = top
-        while i != bot:
-            j = (i + step) % n
-            (xa, ya), (xb, yb) = pts[i], pts[j]
-            if yb > ya:
-                out.append((ya, yb, xa, int(round((xb - xa) * 16.0 / (yb - ya)))))
-            i = j
-        return out
-    a, b = walk(1), walk(-1)
-    # the left chain is the one whose first segment's midpoint is further left
-    def mid(c):
-        ya, yb, xa, sl = c[0]
-        return xa + sl * (yb - ya) / 32.0
-    if a and b and mid(a) > mid(b):
-        a, b = b, a
-    return (pts[top][1], pts[bot][1]), a, b
-
-
-def rank_polys(ch, grow=0):
-    """The rank letter (R81 item 16): the typeface's own skeleton stroked
-    with RANK_SIZE's pen, sheared by the italic, centred on (0, 0), each pen
-    hull grown by `grow` px (the outline); as chains for frame setup."""
-    sk = {s[0]: s for s in SKELETONS}[ch]
-    size = RANK_SIZE
-    hulls = _hulls(size, sk)
-    xs = [x for h in hulls for x, _ in h]
-    ys = [y for h in hulls for _, y in h]
-    xc = (min(xs) + max(xs)) / 2.0
-    yc = (min(ys) + max(ys)) / 2.0
-    out = []
-    for h in hulls:
-        pts = [(x + gx, y + gy) for x, y in h for gx in (-grow, grow) for gy in (-grow, grow)]
-        pts = _hull([(x - xc, y - yc) for x, y in pts])         # upright: a rubber stamp
-        out.append(_chains(pts))
-    return tuple(out)
-
-
-RANK_GROW = 3                   # the stamp's outline, px beyond the face
-RANK_POLYS = {ch: (rank_polys(ch), rank_polys(ch, RANK_GROW)) for ch in "ABCDE"}
+STAMP_LIFE = 60                 # ... and is gone here (1 s)
 
 
 def roms():
     """Every ROM of the face: (name, depth, width, ports, note)."""
     out = []
-    for n in ("L", "M"):
-        f = FONTS[n]
-        k, r, c = f.rom.shape
-        out.append(("HUD font " + n, k * r * c, 2, 1, "{} glyphs x {} rows x {} px, 2-bit coverage".format(k, r, c)))
-    for n in ("X", "U"):
+    for n in ("H", "X"):
         f = ARCADE[n]
         k, r, c = f.rom.shape
         out.append(("HUD arcade " + n, k * r * c, 2, 2,
                     "{} glyphs x {} rows x {} px, 2-bit codes; ports: this cell, the one before".format(k, r, c)))
-    out.append(("HUD gauge ticks", OCT_N * OCT_N, 2, 1, "one octant, 2-bit coverage"))
-    out.append(("HUD sine", ANG_QUARTER + 1, TRIG_BITS + 1, 2, "quarter wave; ports: sin, cos"))
     return out
-
-
-def _sanity():
-    assert SINE[0] == 0 and SINE[ANG_QUARTER] == 1 << TRIG_BITS
-    for f in list(FONTS.values()) + list(ARCADE.values()):
-        assert f.rom.shape[0] * f.rom.shape[1] * f.rom.shape[2] > 0
-
-
-_sanity()
