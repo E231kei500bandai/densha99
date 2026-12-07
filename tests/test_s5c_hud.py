@@ -267,6 +267,31 @@ def test_b_has_a_spine_and_8_has_none_at_1x(rgb):
     assert {"B", "8"} <= seen
 
 
+B8_MASS_MARGIN = 16             # px of ink: B's 4 px spine against the 8's cut corners and waist
+
+
+def test_b_is_heavier_on_the_left_than_8():
+    """R86 round 6c: a difference of mass. The ink in the left 4 columns of
+    B's ink (the spine) exceeds the 8's by B8_MASS_MARGIN px."""
+    def left4(ch):
+        g = _glyph("H", ch) >= 2
+        x0 = min(int(np.nonzero(r)[0][0]) for r in g if r.any())
+        return int(g[:, x0:x0 + 4].sum())
+    assert left4("B") - left4("8") >= B8_MASS_MARGIN, (left4("B"), left4("8"))
+
+
+def test_8_is_a_snowman():
+    """The 8's upper loop is 2 px narrower than the lower and centred; the
+    waist is in by 2 px on both sides for 2 rows."""
+    g = _glyph("H", "8") >= 2
+    rows = [(int(np.nonzero(r)[0][0]), int(np.nonzero(r)[0][-1])) for r in g if r.any()]
+    lo = min(a for a, _ in rows[7:]), max(b for _, b in rows[7:])
+    up = min(a for a, _ in rows[:5]), max(b for _, b in rows[:5])
+    assert up[0] - lo[0] == 1 and lo[1] - up[1] == 1
+    waist = [r for r in rows[4:9] if r[0] >= lo[0] + 2 and r[1] <= lo[1] - 2]
+    assert len(waist) >= 2, rows
+
+
 def test_b_steps_out_two_px_below_its_waist():
     """B's upper bowl is at least 2 px narrower than its lower one."""
     g = _glyph("H", "B") >= 2

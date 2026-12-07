@@ -45,7 +45,7 @@ import numpy as np
 # (char, width units, strokes); a stroke is a string of points "x,y" or "x,y*"
 SKELETONS = (
     ("A", 4, ("0,8 0,2.6 1.5,0 2.5,0 4,2.6 4,8", "0,5.2 4,5.2")),
-    ("B", 4.4, ("0,8 0,0 3.1,0 3.1,3.9 0,3.9", "0,3.9 4.4,3.9 4.4,8 0,8")),     # a straight square spine; the upper bowl 2 px narrower than the lower: not an 8
+    ("B", 4.4, ("0,8 0,0 3.4,0 3.4,3.9 0,3.9", "0,3.9 4.4,3.9 4.4,8 0,8", "0.57,0 0.57,8")),     # round 6c: a 4 px square spine (one more than any stem), the upper bowl 2 px narrower: not an 8
     ("C", 4, ("4,0 0,0* 0,8* 4,8",)),
     ("D", 4, ("0,8 0,0 2.5,0 4,1.8 4,6.2 2.5,8 0,8",)),
     ("E", 4, ("4,0 0,0 0,8 4,8", "0,3.9 3,3.9")),
@@ -97,6 +97,26 @@ SKELETONS = (
     ("<", 3, ("3,0 0,4 3,8",)),
     ("=", 3.4, ("0,2.6 3.4,2.6", "0,5.6 3.4,5.6")),
 )
+# round 6c: glyphs drawn pixel for pixel in one face, by (face, char): rows of
+# the cap, "#" ink, from the cell's ink origin. The H face's 8 is a snowman:
+# the upper loop 2 px narrower and centred, a 2 px waist in on both sides for
+# 2 rows, the outer corners cut by 2 px, 3 px stems: no spine, not a B.
+BITMAPS = {
+    ("H", "8"): ("...####...",
+                 "..######..",
+                 ".###..###.",
+                 ".###..###.",
+                 ".###..###.",
+                 "..######..",
+                 "..######..",
+                 ".###..###.",
+                 "###....###",
+                 "###....###",
+                 "###....###",
+                 "###....###",
+                 ".########.",
+                 "..######.."),
+}
 DIGIT_UNITS = 4.0               # digits are drawn 3.4 units wide and stretched to this (round 3)
 
 
@@ -317,6 +337,17 @@ def _dilate(b, r):
     return out
 
 
+def _bitmap_inside(rows):
+    """Inside test of a drawn bitmap (BITMAPS): cell px, cap-line relative."""
+    b = np.array([[c == "#" for c in r] for r in rows])
+
+    def inside(X, Y):
+        xi, yi = np.floor(X - MARGIN).astype(int), np.floor(Y).astype(int)
+        ok = (xi >= 0) & (xi < b.shape[1]) & (yi >= 0) & (yi < b.shape[0])
+        return ok & b[np.clip(yi, 0, b.shape[0] - 1), np.clip(xi, 0, b.shape[1] - 1)]
+    return inside
+
+
 def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None, override=()):
     """The arcade face (round 4: stored upright). Each glyph is stroked as the
     printed face is, then given an `outline` px black ring and a hard black
@@ -345,6 +376,9 @@ def build_arcade(size, outline, shadow, slant=ARC_SLANT, chars=None, override=()
         if ch in ICONS:
             fn, w = _icon_inside(size, ch)
             ink_w = w
+        elif (size.name, ch) in BITMAPS:
+            fn = _bitmap_inside(BITMAPS[size.name, ch])
+            ink_w = digit_adv if ch in "0123456789" else len(BITMAPS[size.name, ch][0])
         else:
             fn = _glyph_inside(size, sk[ch])
             ink_w = digit_adv if ch in "0123456789" else _ink_width(size, sk[ch][1])
