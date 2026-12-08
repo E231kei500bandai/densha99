@@ -790,7 +790,7 @@ VCHARS = {
     "T": _T_CHARS,
     "Z": "ABCDEFGHIKLMNOPRSTUVWYZ!.9",      # the stamps, the calibration title, the departure station
     "Q": "012",
-    "P": "ABCDEFGHIKLMNOPRSTUVWXY-0123456789",          # lamp legends, the plate, the dial, lamp-lit pages
+    "P": "ABCDEFGHIKLMNOPRSTUVWY-0123456789",           # lamp legends, the dial, lamp-lit pages (X went with the plate, R122)
 }
 VFace = namedtuple("VFace", "name spec depth edge slots rom adv rows cell top off ext gap slant_px")
 

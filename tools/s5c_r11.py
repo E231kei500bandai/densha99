@@ -154,7 +154,7 @@ def type_sheets():
     texts = [("H", "0123456789", "g_dist"), ("W", "0123456789 :.+ PB", 0xFFF),
              ("T", "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 .:-!/,+", A.STYLE_FLAT["grey"]),
              ("Z", "ABCDEFGHIKLMNOPRSTUVWYZ!. 9", tuple(A.STAMP_FILL["gold"])),
-             ("Q", "0 120", 0xFFF), ("P", "ABCDEFGHIKLMNOPRSTUVWXY- 0123456789", A.LAMP_AMBER[5])]
+             ("Q", "0 120", 0xFFF), ("P", "ABCDEFGHIKLMNOPRSTUVWY- 0123456789", A.LAMP_AMBER[5])]
     for face, text, fill in texts:
         h = A.VF[face].rows + 16
         for bg in ("black", "sky"):
@@ -185,6 +185,53 @@ def approach():
     return save(_vcat([_hcat(cells[:3]), _hcat(cells[3:])]), "approach")
 
 
+STRIP_VIEWS = ("cruising", "brake_zone", "stop_aspect")
+
+
+def strip_frames():
+    """The three strip views' frames (rows 0 .. 99) as uint8 RGB: cruising,
+    brake_zone (CAUTION) and cruising with the STOP aspect."""
+    from densha.view import Aspect
+    views, sts = L.game()
+    m = {n: (v, st) for n, cap, v, st in L.moments(views, sts)}
+    v, st = m["cruising"]
+    m["stop_aspect"] = (v.replace(aspect=Aspect(2)), st)
+    return [L.rgb8(L.frame(*m[n]))[:100] for n in STRIP_VIEWS]
+
+
+def strip_sheet(before="1d500577"):
+    """docs/s5c/look_r11c_strip.png: the top 100 rows of each strip view,
+    the tree at `before` above this tree's, at 1:1 and at 2x. The old tree
+    is exported with git archive to a temporary folder and run there."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        arc = subprocess.run(["git", "-C", L.PROJECT, "archive", before, "tools"], check=True,
+                             stdout=subprocess.PIPE).stdout
+        subprocess.run(["tar", "-x", "-C", tmp], input=arc, check=True)
+        out = os.path.join(tmp, "old.npy")
+        # the old tree's own twin renders its frames (same views as strip_frames)
+        code = ("import sys, numpy as np; sys.path[:0] = [{t!r}]; import s5c_look as L; "
+                "from densha.view import Aspect; "
+                "vs, sts = L.game(); m = {{n: (v, st) for n, c, v, st in L.moments(vs, sts)}}; "
+                "v, st = m['cruising']; m['stop_aspect'] = (v.replace(aspect=Aspect(2)), st); "
+                "np.save({o!r}, np.stack([L.rgb8(L.frame(*m[n]))[:100] for n in {names!r}]))"
+                ).format(t=os.path.join(tmp, "tools"), o=out, names=STRIP_VIEWS)
+        subprocess.run([sys.executable, "-c", code], check=True, cwd=os.path.join(tmp, "tools"))
+        old = list(np.load(out))
+    new = strip_frames()
+    cells = []
+    for n, a, b in zip(STRIP_VIEWS, old, new):
+        cells.append(L._cap(a, "{}: before ({})".format(n, before)))
+        cells.append(L._cap(b, "{}: round 11c".format(n)))
+    one = _vcat(cells, 6)
+    two = _vcat([c.repeat(2, 0).repeat(2, 1) for c in cells], 6)
+    path = os.path.join(OUT, "look_r11c_strip.png")
+    Image.fromarray(_vcat([one, two], 16)).save(path, optimize=True)
+    print(path)
+    return path
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     if what in ("depth", "all"):
@@ -193,6 +240,8 @@ if __name__ == "__main__":
         frames(sys.argv[2:])
     if what in ("frames", "all"):
         frames()
+    if what in ("strip", "all"):
+        strip_sheet()
     if what in ("sheets", "all"):
         vs_g()
         lamps_3x()

@@ -503,7 +503,7 @@ def sincos(a):
 # ================================================================ layout
 VISOR_ROWS = 80
 SHELF_TOP = C.SHELF_TOP
-SIGNAL = (12, 12, 86, 40)        # the signal head housing's fill (the bezel outside it)
+SIGNAL = (12, 8, 86, 36)         # the signal head housing's fill; its word on its centre line (R122)
 SIG_LAMPS = (26, 49, 72)          # lamp centres         # lamp cells (L size LAMP icon)
 GX, GY = A.GAUGE_CX, A.GAUGE_CY
 STATIONS = ("STEVENS", "WEEHAWKEN")
@@ -513,12 +513,19 @@ TRAIN = "STEVENS EXPRESS"
 # The strip (rows 0 .. 79): the sky continued, items floating on it in their
 # outline and shadow; three groups that never meet (tested at the widest
 # values). The shelf (rows 500 .. 599): black, no cards, no keylines.
-G_X = 92                        # the left group: the aspect word over "LIMIT 95 KM/H"
-G_MID_X = 291                   # the centre group: NEXT / AT over the station
-G_DIST_R = 565                  # the distance's right edge, M after it
+# round 11c (R122): the left block is one instrument, the signal head and its
+# word on the head's centre line, "LIMIT 95 KM/H" under it from the head's
+# left edge; the line-name plate is gone from the strip (the departure page
+# still names the line); NEXT / AT and the station right-aligned on G_MID_R,
+# the distance right-aligned on G_DIST_R (fixed: its digits never move), the
+# pair centred between the left block and TIME / SCORE
+G_WORD_X = SIGNAL[2] + 8        # the aspect word: 8 px right of the housing
+G_WORD_Y = ((SIGNAL[1] + SIGNAL[3]) >> 1) - 7   # face T's 15 px cap centred on the head
+G_LIM_Y = 44                    # the LIMIT line: the value's cap top (labels on its baseline)
+G_MID_R = 372                   # NEXT / AT and the station: right edge
+G_DIST_R = 521                  # the distance's right edge, M after it
 G_LAB_R = 672                   # TIME and SCORE right-aligned here ...
 G_NUM_R = 792                   # ... their figures right-aligned here
-G_PLATE = (206, 2, 381, 18)     # the line-name plate rides above the LIMIT row and NEXT
 LIM_GAP, KMH_GAP = 9, 7         # LIMIT, its value, KM/H: one line, each after the last
 # round 9's colours (R114: read from hudart2 at round 9)
 C_LABEL = A.STYLE_FLAT["grey"]                  # 0x9BD: every label
@@ -614,11 +621,9 @@ WELL_CUT = 6                    # the meter wells' and the signal housing's cham
 
 
 def _drive_static():
-    """G: the signal head's black housing and the line-name plate; nothing
-    else is static (no wells, no dividers, no cards)."""
-    s = box(*SIGNAL, WELL_CUT, ("solid", 0x000))
-    s += rect(*G_PLATE, ("solid", 0x0DF))
-    return s
+    """G: the signal head's black housing; nothing else is static (no
+    wells, no dividers, no cards, no line-name plate: R122)."""
+    return box(*SIGNAL, WELL_CUT, ("solid", 0x000))
 
 
 DRIVE_STATIC = _drive_static()
@@ -630,17 +635,16 @@ SCORE6 = tuple(Dig("score_bcd", n, -1) for n in (5, 4, 3, 2, 1, 0))
 
 def _drive_items():
     it = []
-    # the strip, left: the aspect word; "LIMIT 95 KM/H" on one line (R114)
-    it.append(item("T", G_X, 3, (Sel("aspect", ("CLEAR", "CAUTION", "STOP")),),
+    # the strip, left: the signal's word beside the head; "LIMIT 95 KM/H" under it (R122)
+    it.append(item("T", G_WORD_X, G_WORD_Y, (Sel("aspect", ("CLEAR", "CAUTION", "STOP")),),
                    style=("sel", "aspect", C_ASPECT)))
-    it.append(item("T", G_X, 54, "LIMIT", style=C_LABEL))
-    it.append(item("W", LIM_GAP, 41, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), style=C_WHITE,
+    it.append(item("T", SIGNAL[0], G_LIM_Y + 13, "LIMIT", style=C_LABEL))
+    it.append(item("W", LIM_GAP, G_LIM_Y, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), style=C_WHITE,
                    align="a"))
-    it.append(item("T", KMH_GAP, 54, "KM/H", style=C_LABEL, align="a"))
-    # centre: the plate's name, NEXT / AT and the station, the distance
-    it.append(item("P", ((G_PLATE[0] + G_PLATE[2]) >> 1) + 1, 4, TRAIN, style=0x000, align="c"))
-    it.append(item("T", G_MID_X, 32, (Sel("arrived", ("NEXT", "AT")),), style=C_LABEL))
-    it.append(item("T", G_MID_X, 56, (Sel("leg", STATIONS),), style=C_WHITE))
+    it.append(item("T", KMH_GAP, G_LIM_Y + 13, "KM/H", style=C_LABEL, align="a"))
+    # centre: NEXT / AT over the station, then the distance (R122: one pair)
+    it.append(item("T", G_MID_R, 36, (Sel("arrived", ("NEXT", "AT")),), style=C_LABEL, align="r"))
+    it.append(item("T", G_MID_R, 60, (Sel("leg", STATIONS),), style=C_WHITE, align="r"))
     it.append(item("H", G_DIST_R, 21, DIGITS4, style="g_dist", align="r"))
     it.append(item("T", G_DIST_R + 8, 61, "M", style=C_GOLD))
     # right: time, score

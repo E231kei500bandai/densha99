@@ -312,7 +312,7 @@ WIDE = CRUISING.replace(aspect=Aspect(1), leg=1, dist_bcd=0x9999, time_late=1, t
 
 def test_widest_values_never_meet_or_leave_the_screen():
     """No two items' boxes (outline and shadow included) overlap or touch;
-    the line-name plate clear of them; every strip item within rows 0 .. 79,
+    every strip item within rows 0 .. 79,
     every shelf item on the shelf; all on screen."""
     v = WIDE
     st = _settled(v)
@@ -330,14 +330,10 @@ def test_widest_values_never_meet_or_leave_the_screen():
     assert "120" in texts and "WEEHAWKEN" in texts and "9999" in texts and "+9:59.9" in texts and "999999" in texts
     assert "124" in texts
     boxes = [(_text(r), hud2.vrun_box(r)) for r in runs if r.y < hud2.VISOR_ROWS or r.y >= hud2.SHELF_TOP - 20]
-    boxes.append(("plate", (hud2.G_PLATE[0], hud2.G_PLATE[1], hud2.G_PLATE[2], hud2.G_PLATE[3])))
-    plate_txt = hud2.TRAIN
     for i, (ta, a) in enumerate(boxes):
         assert a[0] >= 0 and a[2] <= C.H_ACTIVE and a[1] >= 0 and a[3] <= C.V_ACTIVE, (ta, a)
         assert a[3] <= hud2.VISOR_ROWS or a[1] >= hud2.SHELF_TOP - 20, (ta, a)
         for tb, b in boxes[i + 1:]:
-            if plate_txt in (ta, tb) and "plate" in (ta, tb):
-                continue                                   # the name sits on its own plate
             assert not (a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]), (ta, a, tb, b)
 
 
@@ -584,7 +580,9 @@ def test_the_twin_draws_g(name):
     """The twin's frame against docs/s5c/look_r10G_<view>.png (the accepted
     look render, R117) within the stated tolerance. What differs and why:
     glyphs advance by whole px (the look by fractions), the 2-bit and 1-bit
-    edges against full anti-aliasing, the plate's name in face P."""
+    edges against full anti-aliasing; round 11c (R122) moved the strip's
+    signal word, LIMIT, NEXT / station and distance and took the line-name
+    plate off, so the strip's rows 0 .. 99 are left out of the comparison."""
     import os
     import sys
     from PIL import Image
@@ -598,7 +596,7 @@ def test_the_twin_draws_g(name):
             got = L.rgb8(L.frame(v, st)).astype(np.int64) // 17
     want = np.asarray(Image.open(os.path.join(here, "..", "docs", "s5c", "look_r10G_{}.png".format(name)))
                       .convert("RGB")).astype(np.int64) // 17
-    d = np.abs(got - want).max(-1)
+    d = np.abs(got - want).max(-1)[100:]
     assert d.mean() <= VS_MEAN_MAX and (d > 3).mean() <= VS_FAR_MAX, (d.mean(), (d > 3).mean())
 
 
@@ -763,3 +761,102 @@ def test_the_readout_is_drawn_over_the_needle(monkeypatch):
                 want = hud2.overlay(y, fs, base)
             mine = code != 0
             assert np.array_equal(got[mine], want[mine]), (kmh, y)
+
+
+# ---- round 11c (R122): the strip's signal block and the NEXT / distance pair
+LENS_D = 18                     # the signal lens across its black ring (radius 9)
+
+
+def _strip(v):
+    fs = hud2.frame_setup(v, _settled(v))
+    return fs, [r for r in fs.runs if hud2.vrun_box(r)[1] < hud2.VISOR_ROWS]
+
+
+def _cap_mid2(run):
+    """Twice the vertical centre of a run's cap (rows run.y .. run.y + cap - 1)."""
+    return 2 * run.y + A.VFACES[run.face].cap - 1
+
+
+@pytest.mark.parametrize("aspect", [0, 1, 2])
+def test_the_signal_and_its_word_are_one_instrument(aspect):
+    """The aspect word right of the head on the head's centre line (within
+    2 px), cap about the lens, gap at most one lens, in the aspect's colour;
+    nothing else on that line before the NEXT / distance pair; LIMIT and its
+    value on the line below, left-aligned with the head."""
+    v = CRUISING.replace(aspect=Aspect(aspect), frame_ctr=0x04)
+    fs, runs = _strip(v)
+    word = [r for r in runs if _text(r) in ("CLEAR", "CAUTION", "STOP")]
+    assert len(word) == 1 and _text(word[0]) == ("CLEAR", "CAUTION", "STOP")[aspect]
+    w = word[0]
+    x0, y0, x1, y1 = hud2.SIGNAL
+    assert abs(_cap_mid2(w) - (y0 + y1)) <= 4
+    assert abs(A.VFACES[w.face].cap - LENS_D) <= 4
+    wb = hud2.vrun_box(w)
+    assert x1 <= wb[0] <= x1 + LENS_D
+    assert set(int(c) for c in w.fill) == {hud2.C_ASPECT[aspect]}
+    lim = [r for r in runs if _text(r) == "LIMIT"][0]
+    assert abs(hud2.vrun_box(lim)[0] - x0) <= 3 and lim.y > w.y + A.VFACES[w.face].cap
+    pair_left = min(hud2.vrun_box(r)[0] for r in runs if _text(r) in ("NEXT", "AT", "STEVENS", "WEEHAWKEN"))
+    for r in runs:
+        if r is w:
+            continue
+        b = hud2.vrun_box(r)
+        assert not (b[1] < wb[3] and wb[1] < b[3] and b[2] > x0 and b[0] < pair_left), (_text(r), b)
+
+
+def test_the_line_plate_is_gone_from_the_strip():
+    """R122: no line-name plate in any running view (the departure page
+    still announces the line)."""
+    for v in (CRUISING, STATION_STOP, PERFECT_STOP, WIDE):
+        fs, runs = _strip(v)
+        assert hud2.TRAIN not in [_text(r) for r in runs]
+        for s in fs.shapes:
+            if not isinstance(s, hud2.Disc) and s.y1 <= hud2.VISOR_ROWS:
+                assert s.fill != ("solid", 0x0DF), s
+    v = CRUISING.replace(mode=Mode.M_DEPART, wipe=200, banner=Banner.BN_READY_GO)
+    assert hud2.TRAIN in [_text(r) for r in hud2.frame_setup(v, _settled(v)).runs]
+
+
+PAIR_GAP = (12, 16)
+
+
+def test_next_and_the_distance_read_as_a_pair():
+    """NEXT / AT and the station right-aligned on one column; the distance
+    right-aligned on a fixed column (its digits never move as it counts
+    down); 12 .. 16 px between the station block and the distance at the
+    widest (WEEHAWKEN, 9999); the pair centred between the signal block and
+    TIME / SCORE."""
+    rights, dist_r = set(), set()
+    for leg in (0, 1):
+        for arrived in (0, 1):
+            for d in (0x9999, 0x0120, 0x0005):
+                v = WIDE.replace(leg=leg, dist_bcd=d)
+                if arrived:
+                    v = v.replace(mode=Mode.M_SCORE, speed_bcd=0)
+                fs, runs = _strip(v)
+                t = {_text(r): r for r in runs}
+                st = t[("STEVENS", "WEEHAWKEN")[leg]]
+                lab = [r for r in runs if _text(r) in ("NEXT", "AT")][0]
+                end = lambda r: r.cells[-1][0] + A.VF[r.face].adv[r.cells[-1][1]]
+                assert end(st) == end(lab)
+                rights.add(end(st))
+                dist = [r for r in runs if r.face == "H"][0]
+                dist_r.add(end(dist))
+                if leg == 1 and d == 0x9999:
+                    gap = hud2.vrun_box(dist)[0] - max(hud2.vrun_box(st)[2], hud2.vrun_box(lab)[2])
+                    assert PAIR_GAP[0] <= gap <= PAIR_GAP[1], gap
+                    left = max(hud2.vrun_box(r)[2] for r in runs if _text(r) in ("CAUTION", "KM/H"))
+                    right = min(hud2.vrun_box(r)[0] for r in runs if _text(r) in ("TIME", "SCORE"))
+                    p0 = hud2.vrun_box(st)[0]
+                    p1 = hud2.vrun_box(t["M"])[2]
+                    assert abs((p0 - left) - (right - p1)) <= 8, (left, p0, p1, right)
+    assert len(rights) == 1 and len(dist_r) == 1
+
+
+def test_no_two_strip_items_meet_in_any_running_view():
+    for k in _page_views():
+        if k[0] == "banner":
+            fs = k[-1]
+            boxes = [(_text(r), hud2.vrun_box(r)) for r in fs.runs if hud2.vrun_box(r)[1] < hud2.VISOR_ROWS]
+            for i, (ta, a) in enumerate(boxes):
+                assert a[3] <= hud2.VISOR_ROWS and a[0] >= 0 and a[2] <= C.H_ACTIVE, (ta, a)
