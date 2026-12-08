@@ -741,6 +741,225 @@ def arc_width(name, text):
     return sum(f.adv[CODES[c]] for c in text)
 
 
+# ================================================================= round 11 (R117 - R119): G's type
+# Candidate G's full-resolution italic (tools/s5c_r10.py, the look render)
+# as real ROM art. Each glyph is the D99 skeleton stroked at 4 x 4
+# supersamples, sheared as a true italic (slant px a row), given its black
+# outline (a disc of `outline` px) and its hard shadow (the outlined shape
+# moved `shadow` px down and right) at the supersampled grid, and averaged
+# down to a coverage per pixel. Stored per row: the row's whole-px italic
+# offset (VOFF[r]) is taken out, so the cell is about as wide as the upright
+# glyph and the sub-pixel lean stays in the texels.
+#
+# Coverage depth is a per-face constant (VDEPTH, the one place a split is
+# set; R118, R119): 2 bits a texel for the number and label faces, 1 bit for
+# the stamp's ink and the lamp face. A 2-bit texel is one of four codes:
+#   0 clear, 1 black (outline or shadow), 3 fill, and 2: the one blend level,
+#   on the edge VEDGE names: "ink" (fill at 1/2 over black, where the ink
+#   meets its outline) or "outer" (black at 1/2 over the picture, where the
+#   outline meets the background). The blend is (c >> 1) & 0x777: a shift
+#   and a mask, no multiply.
+# The stamp face (Z) stores ink only (1 bit); its outline and shadow are
+# derived at scan-out by a fixed-window dilation (hud2.stamp_row).
+VSpec = namedtuple("VSpec", "cap stem bar sx slant outline shadow gap")
+V_SS = 4                        # supersamples per px per axis (the look render's)
+V_DIG = 3.4                     # digit width units: tabular
+V_SPACE = 2                     # a space: 2 units plus a stem
+VFACES = {
+    # hero: the distance and the dial's speed (G's 54 px cap, its narrower italic)
+    "H": VSpec(54, 10.5, 8.5, 5.2, 0.26, 2, 3, 2.8),
+    # working numbers: limit, clock, score, notches
+    "W": VSpec(28, 5.6, 4.7, 2.8, 0.26, 2, 2, 2.4),
+    # labels and the stamp's instruction lines
+    "T": VSpec(15, 3.4, 3.0, 2.1, 0.22, 2, 2, 2.5),
+    # the stamp word: ink only; outline 3 and shadow 3 derived at scan-out
+    "Z": VSpec(42, 8.6, 7.0, 4.4, 0.26, 3, 3, 3.5),
+    # the dial's 0 and 120, outside the rim (upright)
+    "Q": VSpec(13, 3.0, 2.6, 1.9, 0.0, 2, 0, 2.0),
+    # pilot-lamp legends, the line-name plate, the dial's inner figures (upright, regular, no outline)
+    "P": VSpec(12, 2.0, 1.8, 1.6, 0.0, 0, 0, 2.0),
+}
+VDEPTH = {"H": 2, "W": 2, "T": 2, "Z": 1, "Q": 2, "P": 1}
+VEDGE = {"H": "ink", "W": "ink", "T": "ink", "Q": "ink"}     # chosen by the depth sheet (design 21)
+VDERIVED = ("Z",)
+_T_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:-!/,+"
+VCHARS = {
+    "H": "0123456789",
+    "W": "0123456789:.+PB",
+    "T": _T_CHARS,
+    "Z": "ABCDEFGHIKLMNOPRSTUVYZ!.",
+    "Q": "012",
+    "P": "ABCDEGIMNOPRSTUVX-0123456789",
+}
+VFace = namedtuple("VFace", "name spec depth edge slots rom adv rows cell top off ext gap slant_px")
+
+
+def _v_hulls(spec, ch):
+    sz = Size("v", spec.cap * V_SS, spec.stem * V_SS, spec.bar * V_SS, spec.sx * V_SS,
+              0.35 * V_SS * spec.stem / 3, 0.45 * spec.stem * V_SS, 0, 0, 0, 0, (0, 8), ())
+    sk = {k[0]: k for k in SKELETONS}[ch]
+    return _hulls(sz, sk), sk[1]
+
+
+def v_glyph(spec, ch, outline=None, shadow=None):
+    """(ink, black): the glyph's coverage (0 .. 1) at px, rows from the cap
+    top minus pad, columns from the pen minus pad; pad = outline + shadow + 2."""
+    outline = spec.outline if outline is None else outline
+    shadow = spec.shadow if shadow is None else shadow
+    S = V_SS
+    hulls, units = _v_hulls(spec, ch)
+    pad = spec.outline + spec.shadow + 2
+    capS = spec.cap * S
+    padS = pad * S
+    W = int((units * spec.sx + spec.stem) * S + spec.slant * capS + 2 * padS) + S
+    H = int(capS + 2 * padS) + S
+    W += (-W) % S
+    H += (-H) % S
+    Y, X = np.mgrid[0:H, 0:W] + 0.5
+    ink = np.zeros((H, W), dtype=bool)
+    for h in hulls:
+        hh = [(px + padS + spec.slant * (capS - py), py + padS) for px, py in h]
+        xs = [q[0] for q in hh]
+        ys = [q[1] for q in hh]
+        y0, y1 = int(max(min(ys) - 1, 0)), int(min(max(ys) + 2, H))
+        x0, x1 = int(max(min(xs) - 1, 0)), int(min(max(xs) + 2, W))
+        ink[y0:y1, x0:x1] |= _inside_hull(hh, X[y0:y1, x0:x1], Y[y0:y1, x0:x1])
+    blk = _dilate(ink, outline * S) if outline else ink.copy()
+    if shadow:
+        k = shadow * S
+        sh = np.zeros_like(blk)
+        sh[k:, k:] = blk[:-k, :-k]
+        blk = blk | sh
+
+    def down(m):
+        return m.reshape(H // S, S, W // S, S).mean(axis=(1, 3))
+    return down(ink), down(blk), pad
+
+
+def v_codes(ai, ab, depth, edge):
+    """A glyph's coverage as the face's texel codes."""
+    if depth == 1:
+        return (ai >= 0.5).astype(np.int64)
+    if edge == "ink":
+        return np.where(ai >= 0.75, 3, np.where(ai >= 0.25, 2, np.where(ab >= 0.5, 1, 0)))
+    return np.where(ai >= 0.5, 3, np.where(ab >= 0.75, 1, np.where(ab >= 0.25, 2, 0)))
+
+
+def _clean_1bit(m):
+    """The 1-bit stamp ink: no lone pixel (ink with no 4-neighbour ink) and
+    no pin hole (clear with all four neighbours ink)."""
+    m = m.copy()
+    for _ in range(2):
+        p = np.pad(m, 1)
+        n = p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]
+        m = np.where((m == 1) & (n == 0), 0, np.where((m == 0) & (n == 4), 1, m))
+    return m
+
+
+def build_vface(name, depth=None, edge=None):
+    spec = VFACES[name]
+    depth = VDEPTH[name] if depth is None else depth
+    edge = VEDGE.get(name, "ink") if edge is None else edge
+    derived = name in VDERIVED
+    chars = VCHARS[name]
+    codes = []
+    pad = None
+    for ch in chars:
+        if derived:
+            ai, ab, pad = v_glyph(spec, ch, 0, 0)
+        else:
+            ai, ab, pad = v_glyph(spec, ch)
+        c = v_codes(ai, ab, depth, edge)
+        if derived:
+            c = _clean_1bit(c)
+        codes.append(c)
+    H = max(c.shape[0] for c in codes)
+    codes = [np.pad(c, ((0, H - c.shape[0]), (0, 0))) for c in codes]
+    # the italic's whole px per row, at the row's centre
+    sh = [int(math.floor(spec.slant * (spec.cap - (r - pad + 0.5)) + 0.5)) for r in range(H)]
+    rows_used = [r for r in range(H) if any(c[r].any() for c in codes)]
+    r0, r1 = rows_used[0], rows_used[-1] + 1
+    b0 = min(int(np.nonzero(c[r])[0][0]) - sh[r] for c in codes for r in range(H) if c[r].any())
+    b1 = max(int(np.nonzero(c[r])[0][-1]) - sh[r] for c in codes for r in range(H) if c[r].any())
+    cell = b1 - b0 + 1
+    rom = np.zeros((len(chars), r1 - r0, cell), dtype=np.int64)
+    for i, c in enumerate(codes):
+        for r in range(r0, r1):
+            j0 = b0 + sh[r]
+            row = c[r]
+            seg = row[max(j0, 0):j0 + cell]
+            rom[i, r - r0, max(-j0, 0):max(-j0, 0) + len(seg)] = seg
+            assert row.sum() == seg.sum(), (name, chars[i], r)
+    off = tuple(sh[r] + b0 - pad for r in range(r0, r1))
+    slots = [-1] * 64
+    adv = [0] * 64
+    sk = {k[0]: k for k in SKELETONS}
+    adv[CODES[" "]] = int(round(V_SPACE * spec.sx + spec.stem))
+    ext = []
+    for i, ch in enumerate(chars):
+        slots[CODES[ch]] = i
+        u = V_DIG if ch in "0123456789" else sk[ch][1]
+        adv[CODES[ch]] = int(round(u * spec.sx + spec.stem + spec.gap))
+        e = []
+        for r in range(r1 - r0):
+            nz = np.nonzero(rom[i, r])[0]
+            e.append((int(nz[0]), int(nz[-1]) + 1) if len(nz) else (0, 0))
+        ext.append(tuple(e))
+    return VFace(name, spec, depth, edge, tuple(slots), rom, tuple(adv), r1 - r0, cell, pad - r0, off,
+                 tuple(ext), int(round(spec.gap)), int(round(spec.slant * spec.cap)))
+
+
+VF = {n: build_vface(n) for n in VFACES}
+
+
+def v_width(name, text):
+    """A run's width (px): its advances less the last gap, plus the lean
+    over the cap; what align "c" and "r" measure."""
+    f = VF[name]
+    w = sum(f.adv[CODES[c]] for c in text)
+    return w - (f.gap if text and text[-1] != " " else 0) + f.slant_px
+
+
+# fills: a flat colour, or a two-stop ramp down the cap (G: slight, inside
+# one hue; round 9's TYPE_TONES top and middle), or round 9's stamp bands
+# sampled down the cap. Offline: a table of one colour per ROM row.
+V_RAMPS = {
+    "g_dist": TYPE_TONES["gold"][:2], "g_p": TYPE_TONES["green"][:2],
+    "g_b": TYPE_TONES["amber"][:2], "g_hot": TYPE_TONES["red"][:2],
+}
+
+
+def _lerp12(a, b, t):
+    c = 0
+    for sh in (8, 4, 0):
+        ca, cb = (a >> sh) & 15, (b >> sh) & 15
+        c |= int(round(ca * (1 - t) + cb * t)) << sh
+    return c
+
+
+def fill_rows(name, fill):
+    """One colour per ROM row of face `name` for fill: an int, a ramp name
+    (V_RAMPS) or a tuple of bands (round 9's stamp fills)."""
+    f = VF[name]
+    cap = f.spec.cap
+    out = []
+    for k in range(f.rows):
+        r = k - f.top                                   # rows below the cap top
+        if isinstance(fill, int):
+            out.append(fill)
+        elif isinstance(fill, str):
+            t0, t1 = V_RAMPS[fill]
+            out.append(_lerp12(t0, t1, min(max(r / max(cap - 1, 1), 0.0), 1.0)))
+        else:
+            t = min(max(r / float(cap), 0.0), 0.999)
+            out.append(fill[int(t * len(fill))])
+    return tuple(out)
+
+
+# the stamp (G): round 9's fills by family, sampled down the 42 px cap
+Z_FILL = {f: fill_rows("Z", STAMP_FILL[f]) for f in STAMP_FILL}
+Z_ALARM = fill_rows("Z", ALARM_FILL)
+
 # ----------------------------------------------------------------- animation tables
 RANK_SCALE = (0, 0, 0, 0, 0, 0, 20, 18, 17, 15, 16)  # rank letter (sixteenths) by rt: stamped in
 RANK_FLASH = 10                                      # the frame the rank letter lands, white
@@ -748,18 +967,14 @@ PANEL_OPEN = (0, 20, 50, 90, 140, 180, 200, 210)     # result panel half height 
 
 
 def roms():
-    """Every ROM of the face: (name, depth, width, ports, note)."""
+    """Every ROM of the face (round 11): (name, depth, width, ports, note).
+    The round 9 fonts (L, M, D, K) and outlined faces (X, S) are retired
+    from the face; their builders stay for the look tools."""
     out = []
-    for n in ("L", "M", "D"):
-        f = FONTS[n]
+    for n, f in VF.items():
         k, r, c = f.rom.shape
-        out.append(("HUD font " + n, k * r * c, 1, 2,
-                    "{} glyphs x {} rows x {} px, 1 bit; ports: glyph, shadow".format(k, r, c)))
-    for n in ("X", "S"):
-        f = ARCADE[n]
-        k, r, c = f.rom.shape
-        out.append(("HUD outlined " + n, k * r * c, 2, 2,
-                    "{} glyphs x {} rows x {} px, codes none/black/fill; ports: this cell, the one before".format(k, r, c)))
+        out.append(("HUD face " + n, k * r * c, f.depth, 2,
+                    "{} glyphs x {} rows x {} px, {} bit; ports: this cell, the one before".format(k, r, c, f.depth)))
     out.append(("HUD gauge ticks", OCT_N * OCT_N, 2, 1, "one octant, 2-bit coverage (round 9)"))
     out.append(("HUD sine", ANG_QUARTER + 1, TRIG_BITS + 1, 2, "quarter wave; ports: sin, cos"))
     return out

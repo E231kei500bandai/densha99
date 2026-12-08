@@ -305,6 +305,187 @@ def text_row(y, runs, size, out):
     return out
 
 
+# ================================================================ round 11 type (R117 - R119)
+# G's italic as ROM art (hudart2.VF). A run's cells are (x, code); its fill
+# one colour per ROM row (hudart2.fill_rows: a flat colour, a slight ramp or
+# the stamp's bands). A pixel belongs to at most two cells of a run (this
+# cell and the one before: two ROM reads; tested), the higher code winning.
+VRun = namedtuple("VRun", "face y cells fill clip vscale")
+VROMS = {n: np.asarray(f.rom, dtype=np.int64) for n, f in A.VF.items()}
+# the 2-bit codes' rank when two cells meet: "ink" faces 0 < 1 < 2 < 3,
+# "outer" faces 0 < 2 (black at 1/2) < 1 (black) < 3 (ink)
+RANK = {"ink": np.asarray((0, 1, 2, 3), dtype=np.int64), "outer": np.asarray((0, 2, 1, 3), dtype=np.int64)}
+_FILLS = {}
+
+
+def fill_table(face, fill):
+    """The per-row fill table of (face, fill): an offline LUT per style."""
+    key = (face, fill)
+    if key not in _FILLS:
+        _FILLS[key] = np.asarray(A.fill_rows(face, fill), dtype=np.int64)
+    return _FILLS[key]
+
+
+def half(c):
+    """c at 1/2 over black, per 4-bit channel: a shift and a mask."""
+    return (c >> 1) & 0x777
+
+
+def vlay_out(items, val, blink):
+    """Frame setup for the round 11 faces: each enabled item a run of
+    (x, code) cells; align "l", "c", "r" about x, or "a": x px after the end
+    of the run laid out just before it (LIMIT's value, then KM/H)."""
+    runs = []
+    end = 0
+    for it in items:
+        if it.en is not None and (val(it.en[0]) & it.en[1]) == 0:
+            continue
+        if (it.blink == 1 and not blink) or (it.blink == 2 and blink):
+            continue
+        f = A.VF[it.size]
+        codes = _codes(it, val)
+        for c in codes:
+            if c and f.slots[c] < 0:
+                raise ValueError("{} not in face {}".format(A.NAMES[c], it.size))
+        w = 0
+        for c in codes:
+            w += f.adv[c]
+        if codes and codes[-1] != A.CODES[" "]:
+            w -= f.gap
+        w += f.slant_px
+        x = it.x
+        if it.align == "c":
+            x = x - (w >> 1)
+        elif it.align == "r":
+            x = x - w
+        elif it.align == "a":
+            x = end + it.x
+        end = x + w
+        cells = []
+        for c in codes:
+            cells.append((x, c))
+            x += f.adv[c]
+        st = it.style
+        if isinstance(st, tuple) and len(st) == 3 and st[0] == "sel":
+            st = st[2][val(st[1])]
+        runs.append(VRun(it.size, it.y, tuple(cells), fill_table(it.size, st), it.clip, 1))
+    return runs
+
+
+def _vcells_row(f, rom, cells, k, dx=0, vs=1):
+    """Codes along ROM row k for a run's cells (each cell's window at its x
+    plus the row's italic offset); where two cells meet the higher rank wins."""
+    code = np.zeros(C.H_ACTIVE, dtype=np.int64)
+    rank = RANK[f.edge] if f.depth == 2 else None
+    for x, c in cells:
+        slot = f.slots[c]
+        if slot < 0:
+            continue
+        j = COLS - (x + dx + f.off[k] * vs)
+        own = (j >= 0) & (j < f.cell)
+        if not own.any():
+            continue
+        v = np.where(own, rom[slot, k][np.where(own, j, 0)], 0)
+        if rank is None:
+            code = code | v
+        else:
+            code = np.where(rank[v] > rank[code], v, code)
+    return code
+
+
+def vtext_row(y, runs, out):
+    """The round 11 runs over row y (all but the stamp word): each pixel's
+    code from the ROM, then: 0 the picture, 1 black, 3 the row's fill, 2 the
+    face's one blend (fill at 1/2 over black, or black at 1/2 over the
+    picture); 1-bit faces: 1 the fill."""
+    for run in runs:
+        f = A.VF[run.face]
+        k = y - (run.y - f.top)
+        if not (0 <= k < f.rows):
+            continue
+        win = None
+        if run.clip is not None:
+            x0, x1, y0, y1 = run.clip
+            if not (y0 <= y < y1):
+                continue
+            win = (COLS >= x0) & (COLS < x1)
+        code = _vcells_row(f, VROMS[run.face], run.cells, k)
+        if win is not None:
+            code = np.where(win, code, 0)
+        fill = run.fill[k]
+        if f.depth == 1:
+            out = np.where(code == 1, fill, out)
+            continue
+        two = half(fill) if f.edge == "ink" else half(out)
+        out = np.where(code == 3, fill, np.where(code == 2, two, np.where(code == 1, 0x000, out)))
+    return out
+
+
+# ---- the stamp word: 1-bit ink, its outline and shadow derived at scan-out (R119)
+# The ink ROM is read Z_LOOK rows ahead of the beam; line delays hold the
+# window's earlier rows (one bit a px over the stamp's span only). outline =
+# OR of the ink under Z_ELEMENT (a disc of radius 3: per row offset dy, the
+# columns -dx .. dx); shadow = the outline Z_SHADOW = (3, 3) px up-left of
+# the pixel (the outline row 3 rows back, held in its own delay, 3 columns
+# later); priority ink > outline > shadow > clear.
+Z_ELEMENT = ((-3, 1), (-2, 2), (-1, 3), (0, 3), (1, 3), (2, 2), (3, 1))
+Z_R = 3
+Z_SHADOW = (3, 3)
+Z_LOOK = Z_R                    # rows of ink read ahead of the beam
+Z_INK_DELAY = 2 * Z_R           # ink rows held: y - 3 .. y + 2 (y + 3 is the live read)
+Z_OUT_DELAY = Z_SHADOW[1]       # outline rows held for the shadow
+
+
+def z_ink_row(yy, run):
+    """The stamp's 1-bit ink on screen row yy (0 outside its rows)."""
+    f = A.VF["Z"]
+    r = yy - run.y
+    if not (0 <= r < f.rows * run.vscale):
+        return np.zeros(C.H_ACTIVE, dtype=np.int64)
+    k = r >> (run.vscale - 1)
+    return _vcells_row(f, VROMS["Z"], run.cells, k, 0, run.vscale)
+
+
+def _shift(m, d):
+    """m moved d px right (left for d < 0), zero filled."""
+    if d == 0:
+        return m
+    o = np.zeros(C.H_ACTIVE, dtype=np.int64)
+    if d > 0:
+        o[d:] = m[:-d]
+    else:
+        o[:d] = m[-d:]
+    return o
+
+
+def z_outline(yc, ink):
+    """The derived outline on row yc from the window's ink rows (ink[yy])."""
+    o = np.zeros(C.H_ACTIVE, dtype=np.int64)
+    for dy, dx in Z_ELEMENT:
+        r = ink[yc + dy]
+        for d in range(-dx, dx + 1):
+            o = o | _shift(r, d)
+    return o
+
+
+def stamp_row(y, run, out):
+    """The stamp word over row y: ink in the row's fill, outline and shadow black."""
+    if not (run.y - Z_R - Z_SHADOW[1] <= y < run.y + A.VF["Z"].rows * run.vscale + Z_R + Z_SHADOW[1]):
+        return out
+    ink = {yy: z_ink_row(yy, run) for yy in range(y - Z_R - Z_SHADOW[1], y + Z_LOOK + 1)}
+    line = z_outline(y, ink)
+    shadow = np.zeros(C.H_ACTIVE, dtype=np.int64)
+    for k in range(1, Z_SHADOW[1] + 1):                 # the extrusion: the held outline rows, each moved k px
+        shadow = shadow | _shift(z_outline(y - k, ink), k)
+    blk = line | shadow
+    # a 1 px slit between two letters' outlines is closed (black left and right of a clear px)
+    blk = blk | (_shift(blk, 1) & _shift(blk, -1))
+    r = y - run.y
+    k = r >> (run.vscale - 1)
+    k = 0 if k < 0 else (len(run.fill) - 1 if k >= len(run.fill) else k)
+    return np.where(ink[y] == 1, run.fill[k], np.where(blk == 1, 0x000, out))
+
+
 # ================================================================ state
 # needle: two cascaded first-order followers in 1/16 HUD angle units (24 units
 # a km/h); ban: the banner on screen, bt its age in frames, lt the frames into
