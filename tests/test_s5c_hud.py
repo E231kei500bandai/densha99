@@ -258,7 +258,7 @@ def test_the_strip_ends_on_one_straight_row(v):
     """The top strip's lower edge is row VISOR_ROWS - 1 in every column (no
     tab, no cut-out): rows 76, 77 the cyan rule across the screen, then black,
     and nothing of the strip below it."""
-    img = _face(v)
+    img = _face(v.replace(banner=Banner.BN_NONE))      # the stamp may sit just under the strip (7d)
     assert set(int(c) for c in np.unique(img[76:78])) == {0x0DF}
     assert set(int(c) for c in np.unique(img[78:80])) == {0x000}
     assert int((img[80:120] != MAGENTA).sum()) == 0
@@ -517,7 +517,7 @@ def test_a_new_banner_restarts_the_stamp():
 
 
 def test_the_stamp_and_its_line_sit_where_the_band_was():
-    """Centred on x 400; the instruction under the word, in the outlined
+    """Centred on x 400 less its STAMP_DX; the instruction under the word, in the outlined
     label face; a blinking banner (EMERGENCY, ATS) is off on the off phase."""
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
@@ -527,7 +527,7 @@ def test_the_stamp_and_its_line_sit_where_the_band_was():
     for r in (x, s):
         f = A.ARCADE[r.size]
         w = sum(f.adv[c] for _, c in r.cells)
-        assert abs(r.cells[0][0] + (w >> 1) - 400) <= 1
+        assert abs(r.cells[0][0] + (w >> 1) - (400 - hud2.STAMP_DX[Banner.BN_EMERGENCY])) <= 1
     off = v.replace(frame_ctr=0x00)
     assert hud2.frame_setup(off, hud2.settle(off, 30)).banner[1] == ()
 
@@ -540,6 +540,85 @@ def test_the_faces_carry_every_stamp_and_line():
     lines = list(hud2.SUBTITLE.values()) + [hud2.PROMPT_NOBRAKE, "0123456789 CM SHORT OVER"]
     for t in lines:
         assert all(A.ARC_S.slots[A.CODES[c]] >= 0 for c in t if c != " "), t
+
+
+def _sight_box():
+    from densha.gpu import scene
+    far, near, xl, xr = scene.sight(LOOK.eye_h)
+    geom = (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2)
+    sh = hud2.sight_shapes(geom)
+    return (min(q.xl for q in sh) >> 4, min(q.y0 for q in sh), (max(q.xr for q in sh) + 15) >> 4,
+            max(q.y1 for q in sh))
+
+
+@pytest.mark.parametrize("b", [b for b in Banner if b != Banner.BN_NONE])
+def test_the_stamp_block_never_hides_the_marker_or_the_sight(b):
+    """Round 7d: every frame of each banner's block (the punch-in, the flash,
+    held; every line it can carry) against every place the stop marker can
+    be while that banner is up (hud2.BANNER_RANGE over the measured
+    MARKER_BOXES) and the stop sight; on screen, in the view, below the strip."""
+    sight = _sight_box()
+    hulls = hud2.banner_hulls(b)
+    views = [CRUISING.replace(banner=b, frame_ctr=f) for f in (0x00, 0x04)]
+    views += [STATION_STOP.replace(banner=b, speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)]
+    if hud2.CLASS[b] == hud2.RESULT:
+        views += [PERFECT_STOP.replace(banner=b, err_bcd=0x999, err_over=o, dock=d) for o in (0, 1)
+                  for d in (0, 1)]
+    for v in views:
+        st = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
+        for bt in range(12):
+            st = hud2.step(st, v)
+            fs = hud2.frame_setup(v, st)
+            for r in fs.banner[1]:
+                box = hud2.arun_box(r)
+                assert box[0] >= 0 and box[2] <= C.H_ACTIVE, (b, bt, box)
+                assert box[1] >= hud2.VISOR_ROWS and box[3] <= hud2.SHELF_TOP, (b, bt, box)
+                if b != Banner.BN_CONTROLLER_READY:
+                    assert not hud2._overlap(box, sight), (b, bt, box, sight)
+                for h in hulls:
+                    assert not hud2._overlap(box, h), (b.name, bt, box, h)
+
+
+def test_the_brake_zone_block_starts_under_the_strip():
+    v = STATION_STOP
+    fs = hud2.frame_setup(v, hud2.settle(v, 30))
+    x, line = (hud2.arun_box(r) for r in fs.banner[1])
+    assert 88 <= x[1] <= 92 and line[1] <= x[3]
+
+
+def _marker_box(view):
+    from densha.gpu import scene
+    orig = scene.build
+    mid = scene.MODEL_ID["stopmarker"]
+
+    def nomark(*a, **k):
+        cam, out = orig(*a, **k)
+        return cam, [e for e in out if e[0].model != mid]
+    a = engine.render_view(view)[1].colour
+    scene.build = nomark
+    try:
+        b = engine.render_view(view)[1].colour
+    finally:
+        scene.build = orig
+    d = np.argwhere(np.asarray(a) != np.asarray(b))
+    if not len(d):
+        return None
+    (y0, x0), (y1, x1) = d.min(0), d.max(0)
+    return (2 * int(x0), G.VIEW_TOP + 2 * int(y0), 2 * int(x1) + 2, G.VIEW_TOP + 2 * int(y1) + 2)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("stop", [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0])
+def test_the_stored_marker_boxes_are_the_engines(stop):
+    table = dict(hud2.MARKER_BOXES)
+    for e in (-340_000, -320_000, -160_000, -60_000, -20_000, -8000, -2000, 0, 1000, 3000, 4500, 5000):
+        mb = _marker_box(STATION_STOP.replace(pos_mm=stop + e))
+        if e not in table:
+            assert mb is None, (stop, e, mb)
+            continue
+        t = table[e]
+        assert mb is not None and t[0] <= mb[0] and t[1] <= mb[1] and mb[2] <= t[2] and mb[3] <= t[3], \
+            (stop, e, mb, t)
 
 
 def test_a_result_stamp_states_the_stop():

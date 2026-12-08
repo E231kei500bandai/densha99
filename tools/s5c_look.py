@@ -114,8 +114,9 @@ def moments(views, sts):
     out.append(("ready_go", "READY... GO!, the shutter opening (game frame {})".format(kr), views[kr],
                 sts[kr]))
     kq = len(views) - 1
-    out.append(("result", "result page, rank {} (last game frame)".format("ABCDE"[views[kq].rank]),
-                views[kq], sts[kq]))
+    out.append(("result", "result page, rank {} (last game frame, the blink's on phase)".format(
+        "ABCDE"[views[kq].rank]), views[kq].replace(frame_ctr=views[kq].frame_ctr | (1 << hud2.BLINK_BIT)),
+        sts[kq]))
     out.append(("calibration", "calibration, SW5 still down", CALIBRATION, None))
     vc = CALIBRATION.replace(sw=0x03FF, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04)
     out.append(("calib_ready", "calibration, both banks right: CONTROLLER READY!", vc, None))
@@ -430,6 +431,22 @@ def _bars_sheet():
     return np.concatenate(out, axis=0)
 
 
+def approach(rnd):
+    """Round 7d: the brake-zone stamp across the approach, from the zone's
+    start to the stop (the board moves from the vanishing point out to the
+    upper right), 1:1, two columns."""
+    from densha import consts as GC
+    from densha.fixtures import STATION_STOP as V
+    stop = [pf.stop_line for pf in GC.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    pics = []
+    for e in (-150_000, -60_000, -20_000, -8_000, -3_000, 0):
+        v = V.replace(pos_mm=stop + e, banner=Banner.BN_BRAKE_ZONE)
+        pics.append(_cap(rgb8(frame(v)), "BRAKE ZONE!, {:.1f} m before the stop".format(-e / 1000.0)))
+    gap = np.zeros((pics[0].shape[0], 8, 3), dtype=np.uint8)
+    rows = [np.concatenate([pics[i], gap, pics[i + 1]], axis=1) for i in range(0, len(pics), 2)]
+    save(np.concatenate(rows, axis=0), "approach", rnd)
+
+
 def parts_3x(frames, rnd):
     """The dial, the bars, the strip (round 2 beside / above this round) and
     the lamps (all off, then each lit), three times size."""
@@ -474,6 +491,7 @@ def main(argv):
     if a.only == "r7":
         vs_r2(frames, a.round)
         parts_3x(frames, a.round)
+        approach(a.round)
         return 0
     if a.only == "strips":
         needle_angles(a.round)
