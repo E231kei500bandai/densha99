@@ -285,7 +285,9 @@ def vlay_out(items, val, blink):
 
 def _vcells_row(f, rom, cells, k, dx=0, vs=1):
     """Codes along ROM row k for a run's cells (each cell's window at its x
-    plus the row's italic offset); where two cells meet the higher rank wins."""
+    plus the row's italic offset); where two cells meet the higher rank wins.
+    vs = 2 draws the face at 2x: the ROM column is the screen column >> 1
+    (the rank letter)."""
     code = np.zeros(C.H_ACTIVE, dtype=np.int64)
     rank = RANK[f.edge] if f.depth == 2 else None
     for x, c in cells:
@@ -293,10 +295,10 @@ def _vcells_row(f, rom, cells, k, dx=0, vs=1):
         if slot < 0:
             continue
         j = COLS - (x + dx + f.off[k] * vs)
-        own = (j >= 0) & (j < f.cell)
+        own = (j >= 0) & (j < f.cell * vs)
         if not own.any():
             continue
-        v = np.where(own, rom[slot, k][np.where(own, j, 0)], 0)
+        v = np.where(own, rom[slot, k][np.where(own, j >> (vs - 1), 0)], 0)
         if rank is None:
             code = code | v
         else:
@@ -514,7 +516,7 @@ TRAIN = "STEVENS EXPRESS"
 G_X = 92                        # the left group: the aspect word over "LIMIT 95 KM/H"
 G_MID_X = 291                   # the centre group: NEXT / AT over the station
 G_DIST_R = 565                  # the distance's right edge, M after it
-G_LAB_R = 674                   # TIME and SCORE right-aligned here ...
+G_LAB_R = 672                   # TIME and SCORE right-aligned here ...
 G_NUM_R = 792                   # ... their figures right-aligned here
 G_PLATE = (206, 2, 381, 18)     # the line-name plate rides above the LIMIT row and NEXT
 LIM_GAP, KMH_GAP = 9, 7         # LIMIT, its value, KM/H: one line, each after the last
@@ -655,7 +657,7 @@ def _drive_items():
     # the dial: the speed (white; round 9's red ramp over the limit), KM/H inside the rim
     it.append(item("H", GX + 2, GY + 12, (Dig("speed_bcd", 2, 2), Dig("speed_bcd", 1, 2), Dig("speed_bcd", 0, -1)),
                    style=("sel", "overspeed", (C_WHITE, "g_hot")), align="c"))
-    it.append(item("T", GX + 2, GY - 36, "KM/H", style=C_LABEL, align="c"))
+    it.append(item("T", GX + 2, GY - 30, "KM/H", style=C_LABEL, align="c"))
     # 0 and 120 just outside the rim (face Q); 120 in the late red past the limit
     for k in (0, 120):
         th = A.ANG_ZERO - k * A.ANG_PER_KMH
@@ -976,8 +978,8 @@ def vrun_box(run):
             continue
         for r, (c0, c1) in enumerate(f.ext[slot]):
             if c1 > c0:
-                lo = min(lo, x + f.off[r] * v + c0)
-                hi = max(hi, x + f.off[r] * v + c1)
+                lo = min(lo, x + f.off[r] * v + c0 * v)
+                hi = max(hi, x + f.off[r] * v + c1 * v)
     rows = [r for r in range(f.rows) for x, c in run.cells
             if c and f.slots[c] >= 0 and f.ext[f.slots[c]][r][1] > f.ext[f.slots[c]][r][0]]
     y0 = run.y - f.top + min(rows) * v
@@ -998,8 +1000,8 @@ def arun_box(run):
             continue
         for r, (c0, c1) in enumerate(f.ext[slot]):
             if c1 > c0:
-                lo = min(lo, x + f.off[r] * v + c0)
-                hi = max(hi, x + f.off[r] * v + c1)
+                lo = min(lo, x + f.off[r] * v + c0 * v)
+                hi = max(hi, x + f.off[r] * v + c1 * v)
     return lo, run.y, hi, run.y + f.rows * v
 
 
@@ -1080,76 +1082,28 @@ def stamp_dx(b):
 
 # ---- the result page (R80 item 8) ---------------------------------------------
 PANEL = (214, 586, 264, 476)            # x0, x1, y0, y1
-PLAQUE = (238, 366, 290, 416)           # the rank tile
-RANK_W, RANK_H = 64, 96                 # the rank letter at scale 16
-RANK_S, RANK_T = 17, 14                 # its stem and bar
-RANK_LEAN = 2                           # 2/16 px a row: the type's slant
-RANK_STYLE = ("gold", "gold", "cyan", "silver", "red")
+RANK_LETTERS = "ABCDE"                  # rank 0 .. 4 (game.rank_of: 4 on a crash or time over)
+RANK_FILL = ("gold", "gold", "cyan", "silver", "red")    # the rank fills (hudart2.RANK_Z)
+RANK_CX, RANK_Y = 270, 298              # the letter at 2x, centred on RANK_CX; its ROM row 0 at RANK_Y
+RESULT_LAB_X, RESULT_VAL_R = 338, 574   # label column (left-aligned), value column (right-aligned)
+RESULT_GAP = 12                         # px at least between a label and its value at the widest values
+PANEL = (214, 586, 264, 476)            # x0, x1, y0, y1
+PLAQUE_FILL = 0x000                     # G: the panel is black
 START_FILL_K = 471                      # 180 frames x 471 >> 8 = 331 px: the bar full
-PLAQUE_FILL = 0x000                     # G: the rank letter's counters show the black panel
 
 
-def _rank_parts(rank):
-    """The letter as outer boxes and counters (x0, y0, x1, y1, chamfer, cuts),
-    on a RANK_W x RANK_H grid; counters open to the right run to RANK_W + 3."""
-    W, H, S, T = RANK_W, RANK_H, RANK_S, RANK_T
-    mid0, mid1 = (H - T) >> 1, (H + T) >> 1
-    o = W + 3
-    if rank == 0:       # A: a bevelled apex, the counter, the legs' opening
-        return ([(0, 0, W, H, 26, (1, 1, 0, 0))],
-                [(S, T, W - S, mid0 + 4, 12, (1, 1, 0, 0)), (S, mid1 + 4, W - S, H + 3, 0, (0, 0, 0, 0))])
-    if rank == 1:       # B: square left corners, a notch at the waist
-        return ([(0, 0, W, H, 14, (0, 1, 1, 0))],
-                [(S, T, W - S, mid0, 8, (0, 1, 0, 0)), (S, mid1, W - S, H - T, 8, (0, 0, 1, 0)),
-                 (W - 6, mid0 + 3, o, mid1 - 3, 0, (0, 0, 0, 0))])
-    if rank == 2:       # C
-        return ([(0, 0, W, H, 22, (1, 0, 0, 1))],
-                [(S, T, o, H - T, 12, (1, 0, 0, 1))])
-    if rank == 3:       # D
-        return ([(0, 0, W, H, 26, (0, 1, 1, 0))],
-                [(S, T, W - S, H - T, 14, (0, 1, 1, 0))])
-    return ([(0, 0, W, H, 0, (0, 0, 0, 0))],                       # E
-            [(S, T, o, mid0, 0, (0, 0, 0, 0)), (S, mid1, o, H - T, 0, (0, 0, 0, 0)),
-             (W - 14, mid0 - 1, o, mid1 + 1, 0, (0, 0, 0, 0))])
-
-
-def rank_shapes(rank, cx, cy, sc, flash):
-    """The rank letter centred on (cx, cy) at sc/16 scale: shadow, outline,
-    chrome fill (white on the landing frame), counters with their outline and
-    the plaque's own fill. Frame setup multiplies each corner by sc (one
-    shared multiplier); the pixel stage sees ordinary shapes."""
-    if sc <= 0:
-        return []
-    outer, holes = _rank_parts(rank)
-
-    def tx(v, half):
-        return ((v - half) * sc) >> 4
-
-    base = cy + tx(RANK_H, RANK_H >> 1)
-
-    def bx(part, grow, dx, dy, fill, open_right=False):
-        x0, y0, x1, y1, c, cut = part
-        g = grow
-        X0 = cx + tx(x0, RANK_W >> 1) - g + dx
-        X1 = cx + tx(x1, RANK_W >> 1) + (0 if open_right else g) + dx
-        Y0 = cy + tx(y0, RANK_H >> 1) - g + dy
-        Y1 = cy + tx(y1, RANK_H >> 1) + g + dy
-        cc = ((c * sc) >> 4) + (g >> 1) if c else 0
-        return box(X0, Y0, X1, Y1, cc, fill, lean=RANK_LEAN, cut=cut, base=base + dy, letter=True)
-    style = RANK_STYLE[rank if rank < 5 else 4]
-    face = ("solid", 0xFFF) if flash else ("grad", base - ((RANK_H * sc) >> 4), A.RANK_FACE[style])
-    out = []
-    for p in outer:
-        out += bx(p, 0, 6, 7, ("solid", 0x000))
-    for p in outer:
-        out += bx(p, 3, 0, 0, ("solid", 0x000))
-    for p in outer:
-        out += bx(p, 0, 0, 0, face)
-    for p in holes:
-        out += bx(p, 3, 0, 0, ("solid", 0x000), open_right=p[2] > RANK_W)
-    for p in holes:
-        out += bx(p, 0, 0, 0, ("solid", PLAQUE_FILL))
-    return out
+def rank_run(view, st):
+    """The rank letter (R120): face Z's own glyph at 2x (the stamp's 1-bit
+    ink, its outline and shadow derived as the stamp's), shown once
+    RANK_SCALE says it has landed; white on RANK_FLASH."""
+    if view.mode != Mode.M_RESULT or _at(A.RANK_SCALE, st.rt) == 0:
+        return None
+    rank = view.rank if view.rank < 5 else 4
+    letter = RANK_LETTERS[rank]
+    f = A.VF["Z"]
+    w = 2 * (f.adv[A.CODES[letter]] - f.gap + f.slant_px)
+    fill = A.FLASH_Z if st.rt == A.RANK_FLASH else A.RANK_Z[RANK_FILL[rank]]
+    return VRun("Z", RANK_Y, ((RANK_CX - (w >> 1), A.CODES[letter]),), tuple(fill), None, 2)
 
 
 def _result_panel(view, st):
@@ -1170,10 +1124,6 @@ def _result_panel(view, st):
     it = []
     if hh < full:
         return s, it
-    px0, px1, py0, py1 = PLAQUE
-    rank = view.rank if view.rank < 5 else 4
-    sc = _at(A.RANK_SCALE, rt)
-    s += rank_shapes(rank, (px0 + px1) >> 1, (py0 + py1) >> 1, sc, rt == A.RANK_FLASH)
     lit = A.LAMP_AMBER
     bx0, by0, bx1, by1 = START_BAR
     if rt < C.RESULT_HOLD:
@@ -1183,22 +1133,25 @@ def _result_panel(view, st):
         s += rect(bx0 + 2, by0 + 2, bx0 + 2 + w, by1 - 2, ("solid", lit[0])) if w > 0 else []
     else:
         s += lamp(bx0, by0, bx1, by1, view.frame_ctr >> BLINK_BIT & 1 == 1, lit)
-    it += [item("T", (px0 + px1) >> 1, 270, "FINAL RANK", style=A.TYPE_MID["cyan"], align="c"),
-           item("T", 394, 284, "SCORE", style=C_LABEL),
-           item("W", 566, 296, SCORE6, style=C_GOLD, align="r"),
-           item("T", 394, 348, "TIME", style=C_LABEL),
-           item("W", 566, 340, CLOCK, style=("sel", "time_late", (C_WHITE, C_LATE)), align="r"),
-           item("T", 394, 386, "LAST STOP", style=C_LABEL, en=("dock", 1)),
-           item("T", 566, 404, (Dig("err_bcd", 2, 2), Dig("err_bcd", 1, 2), Dig("err_bcd", 0, -1),
-                                Txt(" CM "), Sel("err_over", ("SHORT", "OVER"))),
+    # label column and value column (R120); a label sits on its value's
+    # baseline (W's cap is 28, T's 15)
+    lx, vr = RESULT_LAB_X, RESULT_VAL_R
+    it += [item("T", 226, 272, "FINAL RANK", style=A.TYPE_MID["cyan"]),
+           item("T", lx, 306, "SCORE", style=C_LABEL),
+           item("W", vr, 293, SCORE6, style=C_GOLD, align="r"),
+           item("T", lx, 351, "TIME", style=C_LABEL),
+           item("W", vr, 338, CLOCK, style=("sel", "time_late", (C_WHITE, C_LATE)), align="r"),
+           item("T", lx, 396, "STOP", style=C_LABEL, en=("dock", 1)),
+           item("T", vr, 396, (Dig("err_bcd", 2, 2), Dig("err_bcd", 1, 2), Dig("err_bcd", 0, -1),
+                               Txt(" CM "), Sel("err_over", ("SHORT", "OVER"))),
                 style=C_WHITE, align="r", en=("dock", 1)),
            item("P", 400, by0 + 11, "PRESS START", style=0x000, align="c", en=("start_ok", 1), blink=1),
            item("P", 400, by0 + 11, "PRESS START", style=lit[5], align="c", en=("start_ok", 1), blink=2),
-           item("T", 400, by0 - 22, "PLEASE WAIT", style=C_LABEL, align="c", en=("start_wait", 1))]
+           item("T", 400, by0 - 15, "PLEASE WAIT", style=C_LABEL, align="c", en=("start_wait", 1))]
     return s, it
 
 
-START_BAR = (232, 428, 568, 462)
+START_BAR = (232, 438, 568, 468)
 
 
 # ---- calibration screen --------------------------------------------------------
@@ -1206,6 +1159,8 @@ CAL_SW_X0 = 150                 # receptor strip
 CAL_SW_PITCH = 28
 
 
+CAL_TXT_X = 198                 # the banks' switch text; it ends 12 px or more before the lamp (R120)
+CAL_LAMP = (626, 722)           # the banks' OK / NG lamps, x0 x1
 CAL_SW = (72, 40, 24, 52, 372)  # receptor switches: x0, pitch, width, height, top row
 CAL_GROUP_GAP = 22
 
@@ -1238,18 +1193,19 @@ def _calib(view, val, blink):
     s = []
     it = []
     it.append(item("Z", 400, 14, "DENSHA 99", style=tuple(A.STAMP_FILL["gold"]), align="c"))
-    it.append(item("T", 400, 70, "HARDWARE DIAGNOSTICS", style=A.TYPE_MID["cyan"], align="c"))
+    it.append(item("T", 400, 68, "HARDWARE DIAGNOSTICS", style=A.TYPE_MID["cyan"], align="c"))
     it.append(item("T", 400, 92, "CONTROLLER CALIBRATION CHECK", style=C_WHITE, align="c"))
-    it.append(item("T", 400, 110, "SET THE CONSOLE FOR DEPARTURE", style=C_LABEL, align="c"))
+    it.append(item("T", 400, 116, "SET THE CONSOLE FOR DEPARTURE", style=C_LABEL, align="c"))
     for row, (label, swl, ok) in enumerate((
             ("THROTTLE", "SW15 - SW10   ALL DOWN   POWER P0", "thr_ok"),
             ("BRAKES", "SW9 - SW0   ALL UP   B8 AND EB", "brk_ok"))):
         y = 150 + row * 48
         it.append(item("T", 66, y + 8, label, style=C_WHITE))
-        it.append(item("T", 230, y + 8, swl, style=C_LABEL))
+        it.append(item("T", CAL_TXT_X, y + 8, swl, style=C_LABEL))
         okv = val(ok)
-        s += lamp(640, y, 736, y + 30, True, A.LAMP_GREEN if okv else A.LAMP_RED)
-        it.append(item("P", 688, y + 9, "OK" if okv else "NG", style=0x000, align="c"))
+        s += lamp(CAL_LAMP[0], y, CAL_LAMP[1], y + 30, True, A.LAMP_GREEN if okv else A.LAMP_RED)
+        it.append(item("P", (CAL_LAMP[0] + CAL_LAMP[1]) >> 1, y + 9, "OK" if okv else "NG", style=0x000,
+                       align="c"))
     it.append(item("T", 400, 262, (Sel("all_ok", ("SET THE SWITCHES SHOWN IN RED",
                                                   "BOTH BANKS VERIFIED")),),
                    style=("sel", "all_ok", (A.TYPE_MID["amber"], A.TYPE_MID["green"])), align="c",
@@ -1272,7 +1228,7 @@ def _calib(view, val, blink):
         s += rect(xa, yb, xb, yb + 2, ("solid", 0x0DF))
         s += rect(xa, yb - 6, xa + 2, yb, ("solid", 0x0DF)) + rect(xb - 2, yb - 6, xb, yb, ("solid", 0x0DF))
         it.append(item("T", (xa + xb) >> 1, yb + 6, name, style=A.TYPE_MID["cyan"], align="c"))
-        it.append(item("T", (xa + xb) >> 1, yb + 24, "ALL " + need, style=C_LABEL, align="c"))
+        it.append(item("T", (xa + xb) >> 1, yb + 28, "ALL " + need, style=C_LABEL, align="c"))
     # the foot: the start lamp (BTNC starts only with both banks set: game.py),
     # dead while it waits, lit once both banks are set
     ok = val("all_ok") == 1
@@ -1321,10 +1277,10 @@ def _departure_card(view):
           item("Z", 400, ya - 66, (Sel("leg", STATIONS),), style=C_WHITE, align="c", clip=top)]
     yb = hi + DOOR_SEAM
     it += [item("T", 300, yb + 4, "DISTANCE", style=C_LABEL, align="c", clip=bot),
-           item("W", 292, yb + 24, DIGITS4, style="g_dist", align="c", clip=bot),
-           item("T", 6, yb + 37, "M", style=C_GOLD, align="a", clip=bot),
+           item("W", 292, yb + 28, DIGITS4, style="g_dist", align="c", clip=bot),
+           item("T", 6, yb + 41, "M", style=C_GOLD, align="a", clip=bot),
            item("T", 500, yb + 4, "TIME ALLOWED", style=C_LABEL, align="c", clip=bot),
-           item("W", 500, yb + 24, CLOCK[1:], style=C_WHITE, align="c", clip=bot)]
+           item("W", 500, yb + 28, CLOCK[1:], style=C_WHITE, align="c", clip=bot)]
     return s, it
 
 
@@ -1356,7 +1312,8 @@ def sight_shapes(geom):
 
 
 # ================================================================ frame setup
-FrameSetup = namedtuple("FrameSetup", "view st calib shapes runs zruns gauge banner calib_gold plates")
+FrameSetup = namedtuple("FrameSetup", "view st calib shapes runs zruns gauge banner calib_gold plates over")
+# over: the runs drawn after the needle (the dial readout: the figure stays whole, R120)
 Gauge = namedtuple("Gauge", "nc ns lc ls lim_on wide")
 
 
@@ -1416,13 +1373,17 @@ def frame_setup(view, st, sight=None):
     if gauge is not None:
         runs += figure_runs(lim)
     zruns = [r for r in runs if r.face == "Z"]
-    runs = [r for r in runs if r.face != "Z"]
+    over = [r for r in runs if r.face == "H" and r.y > GY] if gauge is not None else []
+    runs = [r for r in runs if r.face != "Z" and r not in over]
+    rr = rank_run(view, st) if gauge is not None else None
+    if rr is not None:
+        zruns.append(rr)
     if ban is not None:
         runs += ban[2]
         if ban[1] is not None:
             zruns.append(ban[1])
     gold = bool(derived["all_ok"] and blink)
-    return FrameSetup(view, st, calib, shapes, runs, zruns, gauge, ban, gold, tuple(plates))
+    return FrameSetup(view, st, calib, shapes, runs, zruns, gauge, ban, gold, tuple(plates), over)
 
 
 # ================================================================ the gauge
@@ -1654,8 +1615,8 @@ def background(y, fs, heading=0):
 
 def overlay(y, fs, base):
     """The face over row y: shapes, gauge, the alarm bar, the EB legend, the
-    type (faces H W T Q P), the stamp word and the page titles (face Z), the
-    needle."""
+    type (faces H W T Q P), the stamp word, the page titles and the rank
+    letter (face Z), the needle, then the dial readout over it (R120)."""
     out = np.asarray(base, dtype=np.int64)
     out = shapes_row(y, fs.shapes, out)
     if fs.gauge is not None:
@@ -1668,6 +1629,7 @@ def overlay(y, fs, base):
         out = stamp_row(y, run, out)
     if fs.gauge is not None:
         out = needle_row(y, fs.gauge, out)
+    out = vtext_row(y, fs.over, out)
     return hw.check_array(out, 12, name="hud2")
 
 

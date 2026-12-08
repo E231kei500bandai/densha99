@@ -964,6 +964,8 @@ Z_FILL = {f: fill_rows("Z", STAMP_FILL[f]) for f in STAMP_FILL}
 PALETTE11 = tuple(sorted(set(c for n in ("H", "W") for r in V_RAMPS for c in fill_rows(n, r))
                          | set(TYPE_MID.values()) | {0x0DF}))
 Z_ALARM = fill_rows("Z", ALARM_FILL)
+FLASH_Z = fill_rows("Z", 0xFFF)
+RANK_Z = {n: fill_rows("Z", bands(n, VFACES["Z"].cap)) for n in ("gold", "cyan", "silver", "red")}
 
 # ----------------------------------------------------------------- animation tables
 RANK_SCALE = (0, 0, 0, 0, 0, 0, 20, 18, 17, 15, 16)  # rank letter (sixteenths) by rt: stamped in

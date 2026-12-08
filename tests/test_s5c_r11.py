@@ -371,7 +371,7 @@ def test_the_dial_type():
     the needle (and its shadow) never reaches an inner figure."""
     def runs(v):
         fs = hud2.frame_setup(v, _settled(v))
-        return fs, {(_text(r), r.face, r.y): r for r in fs.runs}
+        return fs, {(_text(r), r.face, r.y): r for r in fs.runs + fs.over}
     fs, rs = runs(CRUISING.replace(limit_bcd=0x95))
     speed = [r for (t, f, y), r in rs.items() if f == "H" and y > hud2.GY]
     assert len(speed) == 1 and set(int(c) for c in speed[0].fill) == {hud2.C_WHITE}
@@ -398,10 +398,10 @@ def test_the_dial_type():
                 X = 2 * (x + f.off[dy] + dx - hud2.GX) + 1
                 Y = 2 * (r.y - f.top + dy - hud2.GY) + 1
                 assert X * X + Y * Y >= 4 * (A.R_FIG_IN - 2) ** 2, (_text(r), dx, dy)
-    # G places the readout at GY + 12 and KM/H at GY - 36 (round 9: both in the
-    # bottom gap): the needle crosses KM/H near 60 km/h and the readout's top
-    # corners at low speeds; it is drawn over them (overlay order, design 21)
-    assert hud2.overlay.__doc__.strip().endswith("needle.")
+    # the readout at GY + 12 is drawn over the needle (R120,
+    # test_the_readout_is_drawn_over_the_needle); KM/H at GY - 30 is printing
+    # on the face, and the needle passes over it
+    assert [_text(r) for r in fs.over] == [_text(speed[0])]
     hot = [r for r in hud2.frame_setup(CRUISING.replace(limit_bcd=0x45), _settled(CRUISING)).runs
            if r.face == "P" and _text(r) == "100"]
     assert set(int(c) for c in hot[0].fill) == {hud2.C_FIG_HOT}
@@ -569,7 +569,7 @@ def test_the_pages_are_black_with_no_cards():
         assert ("PRESS START TO PLAY" in [_text(r) for r in fs.runs]) == ok
     img, fs = _face(PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=1, frame_ctr=0x04))
     x0, x1, y0, y1 = hud2.PANEL
-    assert set(int(c) for c in np.unique(img[y0 + 4:y1 - 4, x0 + 4:x0 + 16])) == {0x000}
+    assert set(int(c) for c in np.unique(img[y0 + 4:y1 - 4, x0 + 4:x0 + 9])) == {0x000}
     assert hud2.DOOR_BG == 0x000
 
 
@@ -600,3 +600,166 @@ def test_the_twin_draws_g(name):
                       .convert("RGB")).astype(np.int64) // 17
     d = np.abs(got - want).max(-1)
     assert d.mean() <= VS_MEAN_MAX and (d > 3).mean() <= VS_FAR_MAX, (d.mean(), (d > 3).mean())
+
+
+# ---- round 11b (R120): the pages' columns, the rank letter, the readout, no collisions
+def _box(run):
+    """A run's box, cut to its clip window; None when nothing of it shows."""
+    b = hud2.vrun_box(run)
+    if run.clip is not None:
+        x0, x1, y0, y1 = run.clip
+        b = (max(b[0], x0), max(b[1], y0), min(b[2], x1), min(b[3], y1))
+        if b[0] >= b[2] or b[1] >= b[3]:
+            return None
+    return b
+
+
+def _touch(a, b, gap=0):
+    """True where the boxes overlap, touch, or come within gap px."""
+    return a[0] <= b[2] + gap and b[0] <= a[2] + gap and a[1] <= b[3] + gap and b[1] <= a[3] + gap
+
+
+def _no_collisions(fs, what):
+    boxes = [(_text(r), _box(r)) for r in fs.runs + fs.over + fs.zruns]
+    boxes = [(t, b) for t, b in boxes if b is not None]
+    for i, (ta, a) in enumerate(boxes):
+        for tb, b in boxes[i + 1:]:
+            assert not _touch(a, b), (what, ta, a, tb, b)
+
+
+RESULT_WIDE = PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=0, score_bcd=0x999999, time_late=1,
+                                   time_bcd=0x9599, err_bcd=0x999, err_over=0, dock=1)
+
+
+def _result(v, rt, blink):
+    st = hud2.settle(PERFECT_STOP, 10)._replace(rt=rt)
+    return hud2.frame_setup(v.replace(frame_ctr=0x04 if blink else 0x00), st)
+
+
+def test_result_rows_are_a_label_column_and_a_value_column():
+    """SCORE, TIME and STOP left-aligned in one column, their values
+    right-aligned in another, each value on its label's row and at least
+    RESULT_GAP px clear of it at the widest values (999999, +9:59.9,
+    999 CM SHORT)."""
+    fs = _result(RESULT_WIDE, 255, 1)
+    x0, x1, y0, y1 = hud2.PANEL
+    rs = {_text(r): r for r in fs.runs if hud2.vrun_box(r)[1] >= y0}
+    rows = (("SCORE", "999999"), ("TIME", "+9:59.9"), ("STOP", "999 CM SHORT"))
+    lefts, rights = set(), set()
+    for lab, val in rows:
+        a, b = hud2.vrun_box(rs[lab]), hud2.vrun_box(rs[val])
+        assert a[2] + hud2.RESULT_GAP <= b[0], (lab, a, val, b)
+        assert a[1] < b[3] and b[1] < a[3], (lab, a, val, b)               # the same row
+        lefts.add(rs[lab].cells[0][0])
+        rights.add(rs[val].cells[-1][0] + A.VF[rs[val].face].adv[rs[val].cells[-1][1]])
+    assert len(lefts) == 1 and max(rights) - min(rights) <= A.VF["W"].gap + 2
+    for r in fs.runs + fs.zruns:
+        b = hud2.vrun_box(r)
+        if b[3] <= y0 or b[1] >= hud2.SHELF_TOP or (b[0] >= hud2.GX - 110 and b[1] >= hud2.GY - 110):
+            continue
+        assert x0 <= b[0] and b[2] <= x1 and y0 <= b[1] and b[3] <= y1, (_text(r), b)
+
+
+def test_the_rank_letter_is_the_stamp_face():
+    """The rank letter is face Z's own glyph (A B C D E for ranks 0 .. 4) at
+    2x, outline and shadow derived as the stamp's; white on the frame it
+    lands; inside the panel and clear of every other text."""
+    for rank in range(5):
+        v = RESULT_WIDE.replace(rank=rank)
+        seen = []
+        for rt in range(len(A.RANK_SCALE) + 3):
+            fs = _result(v, rt, 1)
+            z = [r for r in fs.zruns if _text(r) in "ABCDE" and r.vscale == 2]
+            seen.append(bool(z))
+            if not z:
+                continue
+            r = z[0]
+            assert _text(r) == "ABCDE"[rank] and r.face == "Z"
+            white = set(int(c) for c in r.fill) == {0xFFF}
+            assert white == (rt == A.RANK_FLASH), (rank, rt)
+            _no_collisions(fs, ("rank", rank, rt))
+        assert seen[-1] and not seen[0]
+
+
+def test_the_rank_letter_is_drawn_at_2x():
+    v = RESULT_WIDE.replace(rank=1)
+    fs = _result(v, 255, 1)
+    r = [r for r in fs.zruns if r.vscale == 2][0]
+    b = hud2.vrun_box(r)
+    f = A.VF["Z"]
+    assert b[3] - b[1] >= 2 * f.spec.cap and b[2] - b[0] >= 2 * (A.v_width("Z", "B") - f.slant_px)
+    img, _ = _face(v.replace(frame_ctr=0x04), st=hud2.settle(PERFECT_STOP, 10)._replace(rt=255))
+    ink = img[b[1]:b[3], b[0]:b[2]]
+    fills = set(int(c) for c in r.fill)
+    assert (np.isin(ink, list(fills))).sum() > 1500 and (ink == 0).sum() > 300
+
+
+CAL_GAP = 12
+
+
+def test_the_calibration_rows_clear_their_lamps():
+    """Each bank's row (label and switch text) ends CAL_GAP px or more
+    before its OK / NG lamp, in both states."""
+    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FF, frame_ctr=0x04)):
+        fs = hud2.frame_setup(v, _settled(v))
+        lamps = [s for s in fs.shapes if not isinstance(s, hud2.Disc) and s.y0 in (150, 198)]
+        lx = min(s.xl >> 4 for s in lamps)
+        for r in fs.runs:
+            b = hud2.vrun_box(r)
+            if b[1] < 236 and b[3] > 146:
+                if _text(r) in ("OK", "NG"):
+                    continue
+                assert b[2] + CAL_GAP <= lx, (_text(r), b, lx)
+
+
+def _page_views():
+    out = []
+    for dock in (0, 1):
+        for rt in (A.RANK_FLASH, C.RESULT_HOLD - 2, 255):
+            for blink in (0, 1):
+                out.append(("result", dock, rt, blink, _result(RESULT_WIDE.replace(dock=dock), rt, blink)))
+    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FF), CALIBRATION.replace(sw=0x0155)):
+        for blink in (0, 1):
+            w = v.replace(frame_ctr=0x04 if blink else 0x00)
+            out.append(("calibration", v.sw, blink, w, hud2.frame_setup(w, _settled(w))))
+    for wipe in (0, 40, 120, 200, 300, 2 * C.WIPE_CENTRE - 2):
+        v = WIDE.replace(mode=Mode.M_DEPART, wipe=wipe, banner=Banner.BN_READY_GO, leg=1)
+        out.append(("departure", wipe, v, hud2.frame_setup(v, _settled(v))))
+    for b in Banner:
+        for base in (CRUISING, WIDE, PERFECT_STOP.replace(err_bcd=0x999, err_over=1)):
+            for blink in (0, 1):
+                v = base.replace(banner=b, frame_ctr=0x04 if blink else 0x00)
+                out.append(("banner", b.name, blink, v, hud2.frame_setup(v, hud2.settle(v, 30))))
+    return out
+
+
+def test_no_two_text_items_meet_on_any_page_or_banner_view():
+    """Every page (result, calibration, departure at each stage of the
+    doors) and every banner over the drive screen, at the widest values:
+    no two text items' boxes (outline and shadow included, cut to their
+    clip) overlap or touch."""
+    for k in _page_views():
+        _no_collisions(k[-1], k[:-1])
+
+
+def test_the_readout_is_drawn_over_the_needle(monkeypatch):
+    """At every speed 0 .. 120 km/h the dial readout's pixels are the same
+    with and without the needle: the figure stays whole."""
+    for kmh in range(0, 121):
+        bcd = int(str(kmh), 16)
+        v = CRUISING.replace(speed_bcd=bcd, limit_bcd=0x99, frame_ctr=0x04)
+        fs = hud2.frame_setup(v, hud2.settle(v, 200))
+        ro = [r for r in fs.over if r.face == "H"]
+        assert len(ro) == 1 and _text(ro[0]) == str(kmh)
+        b = hud2.vrun_box(ro[0])
+        f = A.VF["H"]
+        for y in range(b[1], b[3]):
+            k = y - (ro[0].y - f.top)
+            code = hud2._vcells_row(f, hud2.VROMS["H"], ro[0].cells, k)
+            base = hud2.background(y, fs)
+            got = hud2.overlay(y, fs, base)
+            with monkeypatch.context() as m:
+                m.setattr(hud2, "needle_row", lambda y, g, out: out)
+                want = hud2.overlay(y, fs, base)
+            mine = code != 0
+            assert np.array_equal(got[mine], want[mine]), (kmh, y)

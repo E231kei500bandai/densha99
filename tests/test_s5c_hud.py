@@ -408,18 +408,6 @@ def test_every_subtitle_is_true_to_its_rule():
 
 
 # ------------------------------------------------------------------ result, visor, doors
-def test_rank_letter_lands_inside_its_plaque():
-    v = PERFECT_STOP.replace(mode=Mode.M_RESULT)
-    for rank in range(5):
-        st = hud2.RESET
-        for k in range(len(A.RANK_SCALE) + 2):
-            st = hud2.step(st, v.replace(rank=rank))
-            sc = hud2._at(A.RANK_SCALE, st.rt)
-            px0, px1, py0, py1 = hud2.PLAQUE
-            for sh in hud2.rank_shapes(rank, (px0 + px1) >> 1, (py0 + py1) >> 1, sc, False):
-                assert py0 - 2 <= sh.y0 and sh.y1 <= py1 + 10, (rank, st.rt, sh)
-
-
 def test_the_visor_says_next_or_at():
     def label(v):
         fs = hud2.frame_setup(v, hud2.settle(v, 30))
