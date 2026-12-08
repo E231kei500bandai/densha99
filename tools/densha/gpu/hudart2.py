@@ -538,12 +538,13 @@ _BASE = (
     0x320, 0x750,               # round 8: unlit amber glass, its legend
     0x300, 0x900,               # unlit red glass, its legend (0x900: the red family's foot)
     0x020, 0x050,               # unlit green glass (the calibration toggles), its legend
+    0xE11,                      # round 9b: the alarm bar's solid fire-engine red
 )
 _DERIVED = (tuple(c for t in TYPE_TONES.values() for c in t) + tuple(TYPE_MID.values()) + BAR_P
             + tuple(c for t in BAR_B for c in t) + BAR_OFF + BAR_RIM
             + tuple(c for t in SIG_HALO for c in t) + tuple(c for t in SIG_LENS for c in t) + SIG_OFF + SIG_OFF_HI)
 PALETTE = tuple(sorted(set(_BASE + _DERIVED)))
-PALETTE_N = 96                  # declared: the count every face pixel is drawn from (tested)
+PALETTE_N = 97                  # declared: the count every face pixel is drawn from (tested)
 assert len(PALETTE) == PALETTE_N, len(PALETTE)
 
 FAMILY = {                      # hard-stepped fills: (top, body, foot)
@@ -635,12 +636,14 @@ LAMP_RED = (0xF11, 0xF88, 0xF65, SIG_HALO[2][0], 0x300, 0x900)
 LAMP_GREEN = (0x0E4, 0xBFB, BAR_P[0], SIG_HALO[0][0], 0x020, 0x050)
 OFF_STYLE = {LAMP_AMBER: "amber_off", LAMP_RED: "red_off", LAMP_GREEN: "green_off"}
 CALIB_BG = 0x124                # round 8: a flat navy field (no grid)
-# the red alarm band (round 8b): a see-through red glass (3/8 of the scene,
-# channels >> 2 plus >> 3, plus BAND_TINT) with hard 45 degree
-# red / white stripes BAND_STRIPE_H rows tall along its top and bottom
+# the red alarm bar (round 9b, R104): flashes on the blink phase between a
+# solid fire-engine red (BAND_RED) and a see-through red glass (3/8 of the
+# scene, channels >> 2 plus >> 3, plus BAND_TINT); a BAND_EDGE_H px black
+# line along its top and its foot in both states. No pattern anywhere.
 BAND_TINT = 0x700
-BAND_STRIPE = (0xF11, 0xFFF)
-BAND_STRIPE_H = 8
+BAND_RED = 0xE11
+BAND_EDGE = 0x000
+BAND_EDGE_H = 2
 
 
 # ----------------------------------------------------------------- the stamp faces (round 6)
@@ -725,6 +728,9 @@ ARC_E = build_arcade([z for z in SIZES if z.name == "D"][0], 1, 2, SLANT, ("E", 
 ARCADE = {"X": ARC_X, "S": ARC_S, "E": ARC_E}
 STAMP_FILL = {f: bands(f, ARC_X.size.cap) for f in ("yellow", "gold", "orange", "cyan", "red", "white")}
 FLASH_FILL = (0xFFF,) * ARC_X.size.cap
+# round 9b (R104): the alarm word on the red bar: a white top band, 0xFD0
+# below, hard steps (its 2 px black outline and hard shadow from the face)
+ALARM_FILL = (0xFFF,) * (ARC_X.size.cap * 2 // 5) + (0xFD0,) * (ARC_X.size.cap - ARC_X.size.cap * 2 // 5)
 STAMP_SLAM = 2                  # frames at double height (bt 0, 1): the punch-in
 STAMP_FLASH = 2                 # the white flash frame
 STAMP_HOLD = None               # frames a stamp stays up; None: while its banner is set

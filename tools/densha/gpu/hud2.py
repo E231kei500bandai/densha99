@@ -755,12 +755,13 @@ ARun = namedtuple("ARun", "size y cells vscale fill")     # an outlined run: cel
 def stamp_phase(st, blink=1):
     """(shown, vscale, flash): punched in at double height for STAMP_SLAM
     frames, white on STAMP_FLASH, then held while the game sets its banner;
-    a banner with the blink flag is drawn on the blink phase after the flash."""
+    a banner with the blink flag is drawn on the blink phase after the flash
+    (round 9b: not the alarms, whose bar flashes instead; the word holds)."""
     if st.ban == 0:
         return False, 1, False
     if A.STAMP_HOLD is not None and st.bt >= A.STAMP_HOLD:
         return False, 1, False
-    if C.BANNERS[st.ban].blink and not blink and st.bt > A.STAMP_FLASH:
+    if C.BANNERS[st.ban].blink and not blink and st.bt > A.STAMP_FLASH and st.ban not in ALARMS:
         return False, 1, False
     return True, (2 if st.bt < A.STAMP_SLAM else 1), st.bt == A.STAMP_FLASH
 
@@ -777,30 +778,26 @@ def _arun(name, text, y, fill, v=1, dx=0):
     return ARun(name, y, tuple(cells), v, fill)
 
 
-# round 8: the red alarms (raised while the train runs: game.py) carry a
-# band behind the word and its line, rows ALARM_BAND[0] .. [1] - 1: a hard
-# striped edge BAND_STRIPE_H rows deep at the top and the foot, see-through
-# dark-red glass between. The red results (OVERRUN, BUFFER COLLISION, TIME
-# OVER) and the yellow family are stamps alone.
+# round 9b (R104): the red alarms (raised while the train runs: game.py)
+# put a full-width bar behind the word and its line, rows ALARM_BAND[0] ..
+# [1] - 1, flashing on the blink phase: solid fire-engine red (state A), then
+# the see-through red glass (state B); a 2 px black line along its top and
+# foot in both. The red results (OVERRUN, BUFFER COLLISION, TIME OVER) and
+# the yellow family are stamps alone. band: (y0, y1, solid)
 ALARMS = (Banner.BN_EMERGENCY, Banner.BN_ATS)
-ALARM_BAND = (VISOR_ROWS, STAMP_Y[WARN] + SUB_DY + A.ARC_S.rows + 2 + A.BAND_STRIPE_H)
-
-
-def band_stripes(band):
-    """The stripe boxes (x0, y0, x1, y1) of a band: the opaque part."""
-    h = A.BAND_STRIPE_H
-    return [(0, band[0], BAND_X1, band[0] + h), (0, band[1] - h, BAND_X1, band[1])]
+ALARM_BAND = (VISOR_ROWS, STAMP_Y[WARN] + SUB_DY + A.ARC_S.rows + 10)
 
 
 def band_row(y, band, out):
-    """The alarm band over row y, full width: the stripes (opaque, 45
-    degrees, 8 px a colour: bit 3 of x + y) or the glass (tint() at
-    band_glass())."""
+    """The alarm bar over row y, full width: the black edge line, or the
+    body: one colour (state A) or one blend ratio (state B, band_glass())."""
     if band is None or not (band[0] <= y < band[1]):
         return out
-    h = A.BAND_STRIPE_H
+    h = A.BAND_EDGE_H
     if y < band[0] + h or y >= band[1] - h:
-        return np.where(((COLS + y) >> 3) & 1, A.BAND_STRIPE[1], A.BAND_STRIPE[0])
+        return np.full(C.H_ACTIVE, A.BAND_EDGE, dtype=np.int64)
+    if band[2]:
+        return np.full(C.H_ACTIVE, A.BAND_RED, dtype=np.int64)
     return band_glass(out)
 
 
@@ -817,12 +814,12 @@ def _banner(view, st, val, blink):
     if cls == 0:
         return None
     shown, v, flash = stamp_phase(st, blink)
-    band = ALARM_BAND if b in ALARMS else None
+    band = ALARM_BAND + (blink == 1,) if b in ALARMS else None
     if not shown:
         return ("stamp", (), [], band)
     y = STAMP_Y[cls]
     dx = STAMP_DX[b]
-    fill = A.FLASH_FILL if flash else A.STAMP_FILL[FAMILY_OF[C.BANNERS[b].attr]]
+    fill = A.FLASH_FILL if flash else (A.ALARM_FILL if b in ALARMS else A.STAMP_FILL[FAMILY_OF[C.BANNERS[b].attr]])
     runs = [_arun("X", BANNER_TEXT[b], y, fill, v, dx)]          # the punch-in grows down from its top
     if st.bt > A.STAMP_FLASH:
         cap = A.ARC_S.size.cap
@@ -919,13 +916,6 @@ def _stamp_dx():
 
 
 STAMP_DX = _stamp_dx()
-
-
-# round 8 (R101, amended): the band runs the full width, stripes and all; it
-# may cross the stop marker's board (its body is glass, its stripes 8 px, and
-# in an alarm the driver is not placing the train); the word and its line
-# still keep clear of the board and the sight (R100)
-BAND_X1 = C.H_ACTIVE
 
 
 # ---- the result page (R80 item 8) ---------------------------------------------

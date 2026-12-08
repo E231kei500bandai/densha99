@@ -536,6 +536,28 @@ def dial_3way(frames, rnd):
               "the dial at 3x: round 2, round 8, round {} (left to right)".format(rnd)), "dial_3x", rnd)
 
 
+def alarm_life(rnd):
+    """Round 9b (R104): the alarm bar's two states (A solid red, on the
+    blink phase; B the glass), side by side for both alarms at 1:1 (rows 60
+    .. 169), then the bar's middle at 3x."""
+    from densha.fixtures import CRUISING as V
+    rows, zooms = [], []
+    for b, kw in ((Banner.BN_EMERGENCY, dict(eb_dump=1, b_notch=8)), (Banner.BN_ATS, dict(ats=1, overspeed=1))):
+        pair = []
+        for ph, cap in ((0x04, "state A (blink phase): solid red"), (0x00, "state B: the glass")):
+            img = rgb8(frame(V.replace(banner=b, frame_ctr=ph, **kw)))
+            pair.append(_cap(img[60:170], "{}: {}".format(b.name, cap)))
+            if b == Banner.BN_EMERGENCY:
+                zooms.append(_cap(_zoom(img[74:154, 150:550], 3), "the bar at 3x, " + cap))
+        gap = np.zeros((pair[0].shape[0], 8, 3), dtype=np.uint8)
+        rows.append(np.concatenate([pair[0], gap, pair[1]], axis=1))
+    gap = np.zeros((zooms[0].shape[0], 8, 3), dtype=np.uint8)
+    z = np.concatenate([zooms[0], gap, zooms[1]], axis=1)
+    w = max(z.shape[1], rows[0].shape[1])
+    pad = lambda im: np.concatenate([im, np.zeros((im.shape[0], w - im.shape[1], 3), dtype=np.uint8)], axis=1)
+    save(np.concatenate([pad(r) for r in rows] + [pad(z)], axis=0), "alarm_life", rnd)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", type=int, default=1)
@@ -556,6 +578,7 @@ def main(argv):
         vs_round(frames, 8, a.round)
         vs_round(frames, 2, a.round)
         dial_3way(frames, a.round)
+        alarm_life(a.round)
         return 0
     if a.only == "r8":
         vs_round(frames, 7, a.round)

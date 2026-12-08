@@ -161,14 +161,14 @@ def test_one_declared_palette():
     colours, declared), and every ramp is at most MAX_STEPS (3) hard bands:
     round 2's tones come back stepped (R98), never as a smooth ramp."""
     P = set(A.PALETTE)
-    assert len(P) == A.PALETTE_N == 96 and MAGENTA not in P and A.MAX_STEPS == 3
+    assert len(P) == A.PALETTE_N == 97 and MAGENTA not in P and A.MAX_STEPS == 3
     ramps = [A.STYLES[n][s] for n in A.STYLE_NAMES for s in ("L", "M", "D", "K")]
-    ramps += list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()) + [A.FLASH_FILL]
+    ramps += list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()) + [A.FLASH_FILL, A.ALARM_FILL]
     ramps += [A.bar_rows(t, 34) for t in (A.BAR_P, A.BAR_OFF) + A.BAR_B]
     ramps += [t for t in A.SIG_LENS]
     tables = ramps + [A.VISOR_TRIM, A.SHELF_TRIM, A.BAR_RIM, A.LAMP_AMBER, A.LAMP_RED, A.LAMP_GREEN, A.SIG_OFF, A.SIG_OFF_HI,
                       tuple(c for h in A.SIG_HALO for c in h),
-                      A.BAND_STRIPE]
+                      (A.BAND_RED, A.BAND_EDGE)]
     # round 9 (R103): the dial is exempt (round 2's soft glass); 96 without it
     singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.CALIB_BG, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
                hud2.DOOR_BG, hud2.PLAQUE_FILL)
@@ -658,7 +658,8 @@ def test_a_new_banner_restarts_the_stamp():
 
 def test_the_stamp_and_its_line_sit_where_the_band_was():
     """Centred on x 400 less its STAMP_DX; the instruction under the word, in the outlined
-    label face; a blinking banner (EMERGENCY, ATS) is off on the off phase."""
+    label face; round 9b (R104): an alarm (EMERGENCY, ATS) holds its word on
+    the off phase, where its bar turns to glass instead."""
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
     x, s = fs.banner[1]
@@ -669,7 +670,8 @@ def test_the_stamp_and_its_line_sit_where_the_band_was():
         w = sum(f.adv[c] for _, c in r.cells)
         assert abs(r.cells[0][0] + (w >> 1) - (400 - hud2.STAMP_DX[Banner.BN_EMERGENCY])) <= 1
     off = v.replace(frame_ctr=0x00)
-    assert hud2.frame_setup(off, hud2.settle(off, 30)).banner[1] == ()
+    fo = hud2.frame_setup(off, hud2.settle(off, 30))
+    assert len(fo.banner[1]) == 2 and fo.banner[3][2] is False and fs.banner[3][2] is True
 
 
 def test_the_faces_carry_every_stamp_and_line():
@@ -717,15 +719,13 @@ def test_the_stamp_block_never_hides_the_marker_or_the_sight(b):
                     assert not hud2._overlap(box, sight), (b, bt, box, sight)
                 for h in hulls:
                     assert not hud2._overlap(box, h), (b.name, bt, box, h)
-            # round 8 (R101, amended): the WORD and the line (above) stay clear
-            # of the board and the sight; the alarm band's body is one blend
-            # ratio (tested below) and its 8 px stripes MAY cross the board:
-            # in an alarm the driver is not placing the train
+            # R101 amended, R104: the WORD and the line (above) stay clear of
+            # the board and the sight; the alarm bar MAY cross the board (in an
+            # alarm the driver is not placing the train); it flashes to glass
             band = fs.banner[3]
             assert (band is not None) == (b in hud2.ALARMS)
             if band is not None:
-                for sb in hud2.band_stripes(band):
-                    assert sb[1] >= hud2.VISOR_ROWS and sb[3] <= hud2.SHELF_TOP
+                assert band[0] >= hud2.VISOR_ROWS and band[1] <= hud2.SHELF_TOP
 
 
 def test_the_brake_zone_block_starts_under_the_strip():
@@ -747,43 +747,75 @@ def test_only_the_red_alarms_carry_the_band():
         fs = hud2.frame_setup(v, hud2.settle(v, 20))
         band = fs.banner[3] if fs.banner else None
         assert (band is not None) == (b in hud2.ALARMS), b.name
-    # it hugs the word and its line under the strip; the stripes 8 px deep
+    # it hugs the word and its line under the strip, its black edges clear of them
     b0, b1 = hud2.ALARM_BAND
-    assert b0 == hud2.VISOR_ROWS and b0 + A.BAND_STRIPE_H <= hud2.STAMP_Y[hud2.WARN]
-    assert hud2.STAMP_Y[hud2.WARN] + hud2.SUB_DY + A.ARC_S.rows <= b1 - A.BAND_STRIPE_H
-    assert A.BAND_STRIPE_H == 8
+    assert b0 == hud2.VISOR_ROWS and b0 + A.BAND_EDGE_H <= hud2.STAMP_Y[hud2.WARN]
+    assert hud2.STAMP_Y[hud2.WARN] + hud2.SUB_DY + A.ARC_S.rows <= b1 - A.BAND_EDGE_H
+    assert A.BAND_EDGE_H == 2
 
 
-def test_the_alarm_band_is_one_blend_ratio_with_hard_stripes():
-    """Round 8: over a noisy scene, every band pixel that is not the word,
-    its line or a stripe is band_glass(scene), 3/8 of the scene plus
-    BAND_TINT: one ratio, no gradient,
-    hard edges; the stripes are red and white only, in 45 degree runs of 8,
-    across the full width."""
-    v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
+def _alarm_rows(blink):
+    """The EMERGENCY frame's bar rows over a noisy scene, and the scene."""
+    v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04 if blink else 0x00)
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
     rng = np.random.RandomState(8)
     b0, b1 = hud2.ALARM_BAND
-    h = A.BAND_STRIPE_H
-    boxes = [hud2.arun_box(r) for r in fs.banner[1]]
-    for y in range(b0 - 2, b1 + 2):
-        base = rng.randint(0, 4096, C.H_ACTIVE).astype(np.int64)
-        out = hud2.overlay(y, fs, base)
-        if not (b0 <= y < b1):
-            if y >= hud2.VISOR_ROWS:
-                assert np.array_equal(out, base), y
-            continue
-        free = np.ones(C.H_ACTIVE, dtype=bool)
-        for bx in boxes:
-            if bx[1] <= y < bx[3]:
-                free[bx[0]:bx[2]] = False
-        stripe_row = y < b0 + h or y >= b1 - h
-        glass = free & (not stripe_row)
-        assert np.array_equal(out[glass], hud2.band_glass(base[glass])), y
-        if stripe_row:
-            want = np.where(((np.arange(C.H_ACTIVE) + y) >> 3) & 1, A.BAND_STRIPE[1], A.BAND_STRIPE[0])
-            assert np.array_equal(out[free], want[free]), y
-    assert hud2.BAND_X1 == C.H_ACTIVE
+    base = rng.randint(0, 4096, (b1 - b0, C.H_ACTIVE)).astype(np.int64)
+    out = np.stack([hud2.overlay(y, fs, base[y - b0]) for y in range(b0, b1)])
+    free = np.ones(out.shape, dtype=bool)
+    for r in fs.banner[1]:
+        bx = hud2.arun_box(r)
+        free[bx[1] - b0:bx[3] - b0, bx[0]:bx[2]] = False
+    return fs, out, base, free
+
+
+def test_the_alarm_bar_flashes_between_two_hard_states_and_has_no_pattern():
+    """Round 9b (R104): no stripes: each of the bar's edge rows is one
+    colour, black, 2 px deep top and foot; the body is solid fire-engine red
+    on the blink phase (state A) and the glass, band_glass(scene) at 3/8
+    scene plus BAND_TINT, off it (state B): exactly two states, each one
+    colour or one blend ratio, hard cut. The word holds in both."""
+    h = A.BAND_EDGE_H
+    for blink, body in ((1, "red"), (0, "glass")):
+        fs, out, base, free = _alarm_rows(blink)
+        assert fs.banner[3][2] == bool(blink)
+        for e in list(range(h)) + list(range(out.shape[0] - h, out.shape[0])):
+            assert set(int(c) for c in np.unique(out[e])) == {A.BAND_EDGE}, (blink, e)
+        inner = free.copy()
+        inner[:h] = inner[-h:] = False
+        if body == "red":
+            assert set(int(c) for c in np.unique(out[inner])) == {A.BAND_RED}
+        else:
+            assert np.array_equal(out[inner], hud2.band_glass(base[inner]))
+        assert len(fs.banner[1]) == 2                        # the word and its line in both states
+
+
+def _rel_lum(c):
+    lin = []
+    for sh in (8, 4, 0):
+        v = ((c >> sh) & 15) / 15.0
+        lin.append(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def _contrast(a, b):
+    la, lb = sorted((_rel_lum(a), _rel_lum(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+ALARM_CONTRAST = 3.0            # the least contrast ratio of the word's and the line's fills on the bar
+
+
+def test_the_alarm_word_reads_on_both_states():
+    """Round 9b: the word (white top band, 0xFD0 below) and the white line
+    keep at least ALARM_CONTRAST (WCAG ratio, 3:1, the large-text floor)
+    against the solid red (state A) and against the glass over the brightest
+    scene pixel (state B over 0xFFF), before their black outlines."""
+    fills = set(A.ALARM_FILL) | {0xFFF}
+    assert set(A.ALARM_FILL) == {0xFFF, 0xFD0}
+    for bg in (A.BAND_RED, int(hud2.band_glass(0xFFF))):
+        for f in fills:
+            assert _contrast(f, bg) >= ALARM_CONTRAST, (hex(f), hex(bg), _contrast(f, bg))
 
 
 def _marker_box(view):
