@@ -89,7 +89,112 @@ def depth_sheet():
     return save(np.concatenate(out, axis=0), "depth")
 
 
+def frames(names=None):
+    """Every moment through the twin (hud2.compose): look_r11_<view>.png."""
+    views, sts = L.game()
+    out = {}
+    for name, cap, v, st in L.moments(views, sts):
+        if names and name not in names:
+            continue
+        img = L.rgb8(L.frame(v, st))
+        out[name] = img
+        save(img, name)
+    return out
+
+
+SIX = ("cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop")
+
+
+def _png(name):
+    return np.asarray(Image.open(os.path.join(OUT, name)).convert("RGB"))
+
+
+def _hcat(ims, gap=8):
+    out = []
+    for im in ims:
+        out += [im, np.zeros((im.shape[0], gap, 3), np.uint8)]
+    return np.concatenate(out[:-1], axis=1)
+
+
+def _vcat(ims, gap=8):
+    w = max(im.shape[1] for im in ims)
+    out = []
+    for im in ims:
+        im = np.concatenate([im, np.zeros((im.shape[0], w - im.shape[1], 3), np.uint8)], axis=1)
+        out += [im, np.zeros((gap, w, 3), np.uint8)]
+    return np.concatenate(out[:-1], axis=0)
+
+
+def vs_g():
+    """The twin (round 11) beside the look render of G, six views, 1:1."""
+    rows = [_hcat([L._cap(_png("look_r10G_{}.png".format(n)), n + ": G (look render)"),
+                   L._cap(_png("look_r11_{}.png".format(n)), n + ": round 11 (twin)")]) for n in SIX]
+    return save(_vcat(rows), "vs_G")
+
+
+def lamps_3x():
+    """The lamp row and the EB plate at 3x, unlit and lit: G's look render
+    (cruising, and its ats and emergency views) beside the twin (unlit, and
+    every lamp and the plate forced lit)."""
+    from densha.fixtures import CRUISING
+    lit = CRUISING.replace(power_cut=1, gap_mask=0xFFFF, ats=1, overspeed=1, eb_armed=1, eb_dump=1, frame_ctr=0x04)
+    crop = lambda im: im[518:600, 0:620].repeat(3, 0).repeat(3, 1)
+    strips = [L._cap(crop(_png("look_r10G_cruising.png")), "G unlit (look render)"),
+              L._cap(crop(L.rgb8(L.frame(CRUISING.replace(frame_ctr=0x04)))), "round 11 unlit (twin)"),
+              L._cap(crop(_png("look_r10G_ats.png")), "G ats (look render)"),
+              L._cap(crop(_png("look_r10G_emergency.png")), "G emergency (look render)"),
+              L._cap(crop(L.rgb8(L.frame(lit))), "round 11, every lamp and the EB plate lit (twin)")]
+    return save(_vcat(strips, 12), "lamps_3x")
+
+
+def type_sheets():
+    """Every face's set at 1:1 on black and on the strip's sky, and at 3x."""
+    sky = hud2.sky_strip_row
+    rows = []
+    texts = [("H", "0123456789", "g_dist"), ("W", "0123456789 :.+ PB", 0xFFF),
+             ("T", "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 .:-!/,+", A.STYLE_FLAT["grey"]),
+             ("Z", "ABCDEFGHIKLMNOPRSTUVWYZ!. 9", tuple(A.STAMP_FILL["gold"])),
+             ("Q", "0 120", 0xFFF), ("P", "ABCDEFGHIKLMNOPRSTUVWXY- 0123456789", A.LAMP_AMBER[5])]
+    for face, text, fill in texts:
+        h = A.VF[face].rows + 16
+        for bg in ("black", "sky"):
+            img = np.zeros((h, 800), dtype=np.int64)
+            if bg == "sky":
+                for y in range(h):
+                    img[y] = sky(min(y + 10, 79), 0)
+            _twin_text(img, face, text, 8, 8 + A.VF[face].top, fill)
+            rows.append(img)
+    one = _vcat([L.rgb8(r) for r in rows], 4)
+    save(one, "type_1x")
+    w = 400
+    three = _vcat([L.rgb8(r[:, :w]).repeat(3, 0).repeat(3, 1) for r in rows], 6)
+    return save(three, "type_3x")
+
+
+def approach():
+    """BRAKE ZONE! over the approach at six distances (R100: stamp_dx)."""
+    from densha.fixtures import STATION_STOP
+    from densha.view import Banner
+    stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    cells = []
+    for e in (-150000, -100000, -60000, -20000, -5000, -500):
+        m = -e // 1000
+        v = STATION_STOP.replace(pos_mm=stop + e, banner=Banner.BN_BRAKE_ZONE,
+                                 dist_bcd=int(str(m), 16), frame_ctr=0x04)
+        cells.append(L._cap(L.rgb8(L.frame(v, hud2.settle(v))), "brake zone, {} m to the stop".format(m)))
+    return save(_vcat([_hcat(cells[:3]), _hcat(cells[3:])]), "approach")
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     if what in ("depth", "all"):
         depth_sheet()
+    if what == "one":
+        frames(sys.argv[2:])
+    if what in ("frames", "all"):
+        frames()
+    if what in ("sheets", "all"):
+        vs_g()
+        lamps_3x()
+        type_sheets()
+        approach()

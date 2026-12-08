@@ -114,3 +114,489 @@ def test_the_derived_outline_is_the_stated_dilation():
         for dy, dx in hud2.Z_ELEMENT:
             assert (img[y + dy, x - dx:x + dx + 1] != 0x6AE).all()
             assert (img[y + dy + 3, x - dx + 3:x + dx + 4] != 0x6AE).all()
+
+
+# ------------------------------------------------------------------ the frame (G)
+from densha import consts as C                                         # noqa: E402
+from densha.fixtures import CALIBRATION, CRUISING, PERFECT_STOP, STATION_STOP   # noqa: E402
+from densha.gpu import consts as G                                     # noqa: E402
+from densha.gpu import engine, sky                                     # noqa: E402
+from densha.view import Aspect, Banner, Mode                           # noqa: E402
+
+MAGENTA = 0xF0F
+ALL_LIT = CRUISING.replace(power_cut=1, gap_mask=0xFFFF, ats=1, overspeed=1, eb_armed=1, eb_dump=1,
+                           frame_ctr=0x04)
+
+
+def _settled(v, n=60):
+    st = hud2.settle(v, n)
+    return st._replace(rt=255) if v.mode == Mode.M_RESULT else st
+
+
+def _face(v, st=None, base=None):
+    """The face over a scene of one colour (MAGENTA), or over its own
+    background (the sky strip, the black shelf) where base is None."""
+    st = _settled(v) if st is None else st
+    fs = hud2.frame_setup(v, st)
+    out = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.int64)
+    for y in range(C.V_ACTIVE):
+        if base is None:
+            hud_row = fs.calib or y < hud2.VISOR_ROWS or y >= hud2.SHELF_TOP
+            b = hud2.background(y, fs) if hud_row else np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64)
+        else:
+            b = hud2.background(y, fs) if fs.calib else np.full(C.H_ACTIVE, base, dtype=np.int64)
+        out[y] = hud2.overlay(y, fs, b)
+    return out, fs
+
+
+def _text(run):
+    return "".join(A.NAMES[c] for _, c in run.cells)
+
+
+VIEWS = (
+    CRUISING, STATION_STOP, PERFECT_STOP, ALL_LIT.replace(banner=Banner.BN_EMERGENCY),
+    PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=1, frame_ctr=0x04),
+    CRUISING.replace(mode=Mode.M_DEPART, wipe=200, banner=Banner.BN_READY_GO),
+    CALIBRATION,
+)
+
+
+def declared():
+    """Round 11's declared colours: round 9's palette, the slight ramps'
+    rows, and the stated blends: half() of each (a 2-bit texel's one blend
+    level), the dial's glass, the alarm bar's glass."""
+    P = set(A.PALETTE) | set(A.PALETTE11)
+    return P | {int(hud2.half(c)) for c in P}
+
+
+@pytest.mark.parametrize("k", range(len(VIEWS)))
+def test_every_hud_pixel_is_declared_or_a_stated_blend(k):
+    """Over one flat scene colour every pixel off the dial is the scene, a
+    declared colour, or half() of one; the alarm bar's glass is
+    band_glass(scene)."""
+    v = VIEWS[k]
+    img, fs = _face(v, base=MAGENTA)
+    P = declared() | {MAGENTA, int(hud2.band_glass(MAGENTA)), int(hud2.half(MAGENTA))}
+    Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
+    dial = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y - A.GAUGE_CY) + 1) ** 2 <= 4 * (A.R_BEZEL + 3) ** 2
+    bad = set(int(c) for c in np.unique(img[~dial])) - P
+    assert not bad, [hex(c) for c in sorted(bad)][:10]
+
+
+def test_the_shelf_is_black_with_no_cards_or_keylines():
+    """G: shelf rows are #000 wherever no instrument is drawn; no shape on
+    the shelf holds a label (no card, no box round POWER, BRAKE, EMERGENCY);
+    every shelf shape is a bar, a lamp, the EB plate or the dial."""
+    v = CRUISING.replace(frame_ctr=0x04)
+    fs = hud2.frame_setup(v, _settled(v))
+    for y in range(hud2.SHELF_TOP, C.V_ACTIVE):
+        assert not hud2.background(y, fs).any()
+    labels = [hud2.vrun_box(r) for r in fs.runs if _text(r) in ("POWER", "BRAKE", "EMERGENCY")]
+    assert len(labels) == 3
+    for s in fs.shapes:
+        if isinstance(s, hud2.Disc) or s.y1 <= hud2.SHELF_TOP:
+            continue
+        xl, xr = min(s.xl, s.xl + s.sl * (s.y1 - s.y0)) >> 4, (max(s.xr, s.xr + s.sr * (s.y1 - s.y0)) + 15) >> 4
+        for b in labels:
+            assert not (xl <= b[0] and b[2] <= xr and s.y0 <= b[1] and b[3] <= s.y1), (s, b)
+        assert s.y0 >= 500 and (s.y1 <= hud2.METER_BOT + 2 or s.y0 >= hud2.LAMP_Y0), s
+    img, _ = _face(v)
+    shelf = img[hud2.SHELF_TOP:]
+    # the empty shelf between the groups and under the type is black
+    assert not shelf[:, 204:212].any() and not shelf[96:, :600].any()
+
+
+def test_the_strip_is_the_sky_continued():
+    """Rows 0 .. 79 outside HUD items are the sky layer's own formula run
+    above VIEW_TOP (gradient clamped, clouds, dither), and nothing of the 3D
+    frame is read there."""
+    orig = sky.gradient
+
+    def grad(y):
+        t = y - G.VIEW_TOP
+        return tuple(min(63, max(0, sky.TOP6[c] + (((sky.BOT6[c] - sky.TOP6[c]) * t * sky.GRAD_K) >> sky.GRAD_SHIFT)))
+                     for c in range(3))
+    for heading in (0, 37, 300):
+        sky.gradient = grad
+        try:
+            want = [sky.row(y, heading) for y in range(hud2.VISOR_ROWS)]
+        finally:
+            sky.gradient = orig
+        for y in range(hud2.VISOR_ROWS):
+            assert np.array_equal(hud2.sky_strip_row(y, heading), want[y]), (heading, y)
+    v = CRUISING
+    fs = hud2.frame_setup(v, _settled(v))
+    for y in range(0, hud2.VISOR_ROWS, 7):
+        bg = hud2.background(y, fs, 0)
+        out = hud2.overlay(y, fs, bg)
+        bare = hud2.overlay(y, fs, np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64)) == MAGENTA
+        assert np.array_equal(out[bare], bg[bare]) and bare.sum() > 200
+
+
+@pytest.mark.slow
+def test_the_strip_reads_nothing_of_the_3d_frame():
+    buf = engine.render_view(CRUISING)[1]
+    a = hud2.compose(buf, CRUISING, G.LOOK_DEFAULT)
+    rng = np.random.RandomState(3)
+    buf.colour[:] = rng.randint(0, 4096, np.asarray(buf.colour).shape)
+    b = hud2.compose(buf, CRUISING, G.LOOK_DEFAULT)
+    assert np.array_equal(a[:hud2.VISOR_ROWS], b[:hud2.VISOR_ROWS])
+
+
+def _rel_lum(c):
+    lin = []
+    for sh in (8, 4, 0):
+        v = ((c >> sh) & 15) / 15.0
+        lin.append(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+UNLIT_LEGEND_MAX = 0.11         # relative luminance of an unlit legend (0x750 is 0.104, 0x900 0.068)
+LIT_JUMP_MIN = 4.0              # lit glass against unlit glass, contrast ratio (red 4.7, amber 9.0)
+
+
+def test_each_lamp_reads_off_unlit_and_jumps_when_lit():
+    """R115: same box lit and unlit; unlit: dead glass in a 2 px frame of
+    the dim colour, the legend that dim colour (below UNLIT_LEGEND_MAX, well
+    under the labels' 0x9BD); lit: solid bright glass, a 4 px top band, a
+    black legend, LIT_JUMP_MIN or more over the dead glass."""
+    off, _ = _face(CRUISING.replace(frame_ctr=0x04))
+    on, _ = _face(ALL_LIT)
+    y0, y1 = hud2.LAMP_Y0, hud2.LAMP_Y1
+    assert len(hud2.LAMP_BOXES) == 6
+    for label, flag, lit, bl, x0, x1 in hud2.LAMP_BOXES:
+        a, b = off[y0:y1, x0:x1], on[y0:y1, x0:x1]
+        assert set(int(c) for c in np.unique(a)) == {lit[4], lit[5]}, label
+        assert (a[0] == lit[5]).all() and (a[:, 1] == lit[5]).all() and (a[2, 2:-2] == lit[4]).any()
+        assert set(int(c) for c in np.unique(b)) == {lit[0], lit[1], 0x000}, label
+        assert (b[:4] != lit[0]).all() and (b[4:, 0] == lit[0]).all()
+        for img in (off, on):                                        # nothing outside the box
+            assert not img[y0 - 1, x0:x1].any() and not img[y1, x0:x1].any()
+        assert _rel_lum(lit[5]) <= UNLIT_LEGEND_MAX < _rel_lum(hud2.C_LABEL) / 4
+        assert (_rel_lum(lit[0]) + 0.05) / (_rel_lum(lit[4]) + 0.05) >= LIT_JUMP_MIN
+    assert (A.LAMP_AMBER[4], A.LAMP_AMBER[5], A.LAMP_RED[4], A.LAMP_RED[5]) == (0x320, 0x750, 0x300, 0x900)
+    assert (A.LAMP_AMBER[0], A.LAMP_RED[0]) == (0xFB0, 0xF11)
+
+
+def test_the_eb_plate_reads_off_unlit():
+    """R115: unlit, dead red glass in a 2 px dim red frame with a dim red
+    legend, inside the black edge; lit, the bright plate and a white legend."""
+    x0, x1, y0 = hud2.EB_PLATE
+    off, _ = _face(CRUISING.replace(frame_ctr=0x04))
+    on, _ = _face(ALL_LIT)
+    a = off[y0 + 4:hud2.METER_BOT - 4, x0 + 14:x1 - 4]
+    assert set(int(c) for c in np.unique(a)) <= {A.LAMP_RED[4], A.LAMP_RED[5], 0x000}
+    assert int((a == A.LAMP_RED[4]).sum()) > int((a == A.LAMP_RED[5]).sum())
+    b = on[y0 + 4:hud2.METER_BOT - 4, x0 + 14:x1 - 4]
+    assert {0xFFF, A.LAMP_RED[0]} <= set(int(c) for c in np.unique(b))
+    for s in hud2.eb_plate(False) + hud2.eb_plate(True):
+        assert s.sl == s.sr == -hud2.EB_LEAN
+
+
+# ---- the strip and the shelf at their widest values
+def _widest_items():
+    """The drive items with the widest values: LIMIT 120 (the value field
+    is two BCD digits; 120 is laid out as text to hold a margin), WEEHAWKEN,
+    a 4-digit distance, +9:59.9, 999999, a 3-digit speed."""
+    out = []
+    for it in hud2.DRIVE_ITEMS:
+        if any(isinstance(t, hud2.Dig) and t.field == "limit_bcd" for t in it.toks):
+            it = it._replace(toks=(hud2.Txt("120"),))
+        out.append(it)
+    return out
+
+
+WIDE = CRUISING.replace(aspect=Aspect(1), leg=1, dist_bcd=0x9999, time_late=1, time_bcd=0x9599, score_bcd=0x999999,
+                        speed_bcd=0x124, p_notch=6, b_notch=8, overspeed=1)
+
+
+def test_widest_values_never_meet_or_leave_the_screen():
+    """No two items' boxes (outline and shadow included) overlap or touch;
+    the line-name plate clear of them; every strip item within rows 0 .. 79,
+    every shelf item on the shelf; all on screen."""
+    v = WIDE
+    st = _settled(v)
+    fs = hud2.frame_setup(v, st)
+    d = hud2._derived(v, st)
+    d.update(fig120=1, b_hot=1, lamp0=0, lamp1=1, lamp2=0)
+
+    class _V(object):
+        pass
+    fr = _V()
+    fr.view, fr.derived = v, d
+    val = hud2._val_fn(fr, d)
+    runs = hud2.vlay_out(_widest_items(), val, 1)
+    texts = [_text(r) for r in runs]
+    assert "120" in texts and "WEEHAWKEN" in texts and "9999" in texts and "+9:59.9" in texts and "999999" in texts
+    assert "124" in texts
+    boxes = [(_text(r), hud2.vrun_box(r)) for r in runs if r.y < hud2.VISOR_ROWS or r.y >= hud2.SHELF_TOP - 20]
+    boxes.append(("plate", (hud2.G_PLATE[0], hud2.G_PLATE[1], hud2.G_PLATE[2], hud2.G_PLATE[3])))
+    plate_txt = hud2.TRAIN
+    for i, (ta, a) in enumerate(boxes):
+        assert a[0] >= 0 and a[2] <= C.H_ACTIVE and a[1] >= 0 and a[3] <= C.V_ACTIVE, (ta, a)
+        assert a[3] <= hud2.VISOR_ROWS or a[1] >= hud2.SHELF_TOP - 20, (ta, a)
+        for tb, b in boxes[i + 1:]:
+            if plate_txt in (ta, tb) and "plate" in (ta, tb):
+                continue                                   # the name sits on its own plate
+            assert not (a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]), (ta, a, tb, b)
+
+
+@pytest.mark.parametrize("k", range(len(VIEWS)))
+def test_text_stays_on_screen_and_two_cells_at_most_under_a_pixel(k):
+    v = VIEWS[k]
+    fs = hud2.frame_setup(v, _settled(v))
+    for run in fs.runs + fs.zruns:
+        b = hud2.vrun_box(run)
+        if run.clip is not None:
+            continue
+        assert 0 <= b[0] and b[2] <= C.H_ACTIVE and 0 <= b[1] and b[3] <= C.V_ACTIVE, (_text(run), b)
+        f = A.VF[run.face]
+        for r in range(f.rows):
+            cover = np.zeros(C.H_ACTIVE + 64, dtype=np.int64)
+            for x, c in run.cells:
+                s = f.slots[c]
+                if s < 0:
+                    continue
+                c0, c1 = f.ext[s][r]
+                if c1 > c0:
+                    cover[x + f.off[r] + c0:x + f.off[r] + c1] += 1
+            assert cover.max() <= 2, (_text(run), r)
+
+
+# ---- the dial
+def test_the_dial_type():
+    """The speed in white (round 9's red ramp over the limit), KM/H inside
+    the rim, 0 and 120 just outside it in face Q (120 in the late red past
+    the limit), the inner figures in face P (round 9's red past the limit);
+    the needle (and its shadow) never reaches an inner figure."""
+    def runs(v):
+        fs = hud2.frame_setup(v, _settled(v))
+        return fs, {(_text(r), r.face, r.y): r for r in fs.runs}
+    fs, rs = runs(CRUISING.replace(limit_bcd=0x95))
+    speed = [r for (t, f, y), r in rs.items() if f == "H" and y > hud2.GY]
+    assert len(speed) == 1 and set(int(c) for c in speed[0].fill) == {hud2.C_WHITE}
+    fo, ro = runs(CRUISING.replace(overspeed=1, speed_bcd=0x105))
+    sp = [r for (t, f, y), r in ro.items() if f == "H" and y > hud2.GY][0]
+    assert set(int(c) for c in sp.fill) == set(int(c) for c in hud2.fill_table("H", "g_hot"))
+    q = {t: r for (t, f, y), r in rs.items() if f == "Q"}
+    assert set(q) == {"0", "120"}
+    assert set(int(c) for c in q["120"].fill) == {hud2.C_LATE} and set(int(c) for c in q["0"].fill) == {hud2.C_WHITE}
+    for t, r in q.items():
+        b = hud2.vrun_box(r)
+        cx, cy = (b[0] + b[2]) >> 1, (b[1] + b[3]) >> 1
+        assert (cx - hud2.GX) ** 2 + (cy - hud2.GY) ** 2 > A.R_BEZEL ** 2, t
+    reach = A.R_NEEDLE + max(A.NEEDLE_SHADOW) + 1
+    assert reach < A.R_FIG_IN
+    inner = [r for r in fs.runs if r.face == "P" and r.y > hud2.GY - 80 and r.y < hud2.GY + 40]
+    assert sorted(_text(r) for r in inner) == ["100", "20", "40", "60", "80"]
+    f = A.VF["P"]
+    for r in inner:
+        assert set(int(c) for c in r.fill) <= {hud2.C_WHITE, hud2.C_FIG_HOT}
+        for x, c in r.cells:
+            g = f.rom[f.slots[c]]
+            for dy, dx in zip(*np.nonzero(g)):
+                X = 2 * (x + f.off[dy] + dx - hud2.GX) + 1
+                Y = 2 * (r.y - f.top + dy - hud2.GY) + 1
+                assert X * X + Y * Y >= 4 * (A.R_FIG_IN - 2) ** 2, (_text(r), dx, dy)
+    # G places the readout at GY + 12 and KM/H at GY - 36 (round 9: both in the
+    # bottom gap): the needle crosses KM/H near 60 km/h and the readout's top
+    # corners at low speeds; it is drawn over them (overlay order, design 21)
+    assert hud2.overlay.__doc__.strip().endswith("needle.")
+    hot = [r for r in hud2.frame_setup(CRUISING.replace(limit_bcd=0x45), _settled(CRUISING)).runs
+           if r.face == "P" and _text(r) == "100"]
+    assert set(int(c) for c in hot[0].fill) == {hud2.C_FIG_HOT}
+
+
+# ---- stamps
+def _word(fs):
+    return fs.banner[1] if fs.banner else None
+
+
+def test_the_stamp_flashes_and_holds():
+    """R92 as round 11 has it: white on STAMP_FLASH, then held while the
+    game sets the banner; no double-height punch-in (it would cross the
+    marker's places, R100)."""
+    assert A.STAMP_SLAM == 0
+    st = hud2.settle(STATION_STOP.replace(banner=Banner.BN_NONE), 4)
+    seen = []
+    for k in range(200):
+        st = hud2.step(st, STATION_STOP)
+        w = _word(hud2.frame_setup(STATION_STOP, st))
+        assert w is not None and _text(w) == "BRAKE ZONE!" and w.face == "Z", k
+        seen.append((w.vscale, set(int(c) for c in w.fill) == {0xFFF}))
+    assert seen[A.STAMP_FLASH] == (1, True)
+    assert set(seen[:A.STAMP_FLASH] + seen[A.STAMP_FLASH + 1:]) == {(1, False)}
+    st = hud2.step(st, STATION_STOP.replace(banner=Banner.BN_NONE))
+    assert hud2.frame_setup(STATION_STOP, st).banner is None
+
+
+def test_the_faces_carry_every_stamp_and_line():
+    for b in Banner:
+        if b != Banner.BN_NONE:
+            assert all(A.VF["Z"].slots[A.CODES[c]] >= 0 for c in hud2.BANNER_TEXT[b] if c != " "), b
+    lines = list(hud2.SUBTITLE.values()) + [hud2.PROMPT_NOBRAKE, "0123456789 CM SHORT OVER"]
+    for t in lines:
+        assert all(A.VF["T"].slots[A.CODES[c]] >= 0 for c in t if c != " "), t
+
+
+def test_the_stamp_and_its_line_and_the_result_line():
+    v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
+    fs = hud2.frame_setup(v, hud2.settle(v, 30))
+    w, lines = fs.banner[1], fs.banner[2]
+    assert w.face == "Z" and [r.face for r in lines] == ["T"] and lines[0].y == w.y + hud2.SUB_DY
+    assert _text(lines[0]) == hud2.SUBTITLE[Banner.BN_EMERGENCY]
+    for r in (w, lines[0]):
+        b = hud2.vrun_box(r)
+        assert abs(((b[0] + b[2]) >> 1) - (400 - hud2.stamp_dx(Banner.BN_EMERGENCY))) <= 6
+    off = v.replace(frame_ctr=0x00)
+    fo = hud2.frame_setup(off, hud2.settle(off, 30))
+    assert fo.banner[1] is not None and fo.banner[3][2] is False and fs.banner[3][2] is True
+    g = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=0)
+    fg = hud2.frame_setup(g, hud2.settle(g, 30))
+    assert [_text(fg.banner[1])] + [_text(r) for r in fg.banner[2]] == ["GREAT STOP!", "72 CM SHORT"]
+    assert hud2.STAMP_Y[hud2.WARN] == 86 and hud2.SUB_DY == 52
+
+
+@pytest.mark.parametrize("b", [b for b in Banner if b != Banner.BN_NONE])
+def test_the_stamp_block_never_hides_the_marker_or_the_sight(b):
+    """R100 (G): every frame of each banner's block (flash, held; every line
+    it can carry) against every place the stop marker can be while that
+    banner is up and the stop sight; on screen, under the strip."""
+    sight = hud2.sight_box()
+    hulls = hud2.banner_hulls(b)
+    views = [CRUISING.replace(banner=b, frame_ctr=f) for f in (0x00, 0x04)]
+    views += [STATION_STOP.replace(banner=b, speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)]
+    if hud2.CLASS[b] == hud2.RESULT:
+        views += [PERFECT_STOP.replace(banner=b, err_bcd=0x999, err_over=o, dock=d) for o in (0, 1)
+                  for d in (0, 1)]
+    for v in views:
+        st = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
+        for bt in range(8):
+            st = hud2.step(st, v)
+            fs = hud2.frame_setup(v, st)
+            for r in ([fs.banner[1]] if fs.banner[1] else []) + list(fs.banner[2]):
+                box = hud2.vrun_box(r)
+                assert box[0] >= 0 and box[2] <= C.H_ACTIVE, (b, bt, box)
+                assert box[1] >= hud2.VISOR_ROWS - 4 and box[3] <= hud2.SHELF_TOP, (b, bt, box)
+                if b != Banner.BN_CONTROLLER_READY:
+                    assert not hud2._overlap(box, sight), (b, bt, box, sight)
+                for h in hulls:
+                    assert not hud2._overlap(box, h), (b.name, bt, box, h)
+            band = fs.banner[3]
+            assert (band is not None) == (b in hud2.ALARMS)
+
+
+APPROACH_MM = (-150000, -100000, -60000, -20000, -5000, -500)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("e", APPROACH_MM)
+def test_the_brake_zone_block_clears_the_marker_on_the_approach(e):
+    """The six approach distances of the look sheet, measured from the 3D
+    engine: the marker's own pixels against the BRAKE ZONE! block and the
+    alarms' words and lines."""
+    from test_s5c_hud import _marker_box
+    stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    mb = _marker_box(STATION_STOP.replace(pos_mm=stop + e))
+    if mb is None:
+        return
+    for b in (Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS, Banner.BN_TIME_OVER):
+        for box in hud2.stamp_boxes(b, hud2.stamp_dx(b)):
+            assert not hud2._overlap(box, mb), (e, b.name, box, mb)
+
+
+def _alarm_rows(blink):
+    v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04 if blink else 0x00)
+    fs = hud2.frame_setup(v, hud2.settle(v, 30))
+    rng = np.random.RandomState(8)
+    b0, b1 = hud2.ALARM_BAND
+    base = rng.randint(0, 4096, (b1 - b0, C.H_ACTIVE)).astype(np.int64)
+    out = np.stack([hud2.overlay(y, fs, base[y - b0]) for y in range(b0, b1)])
+    free = np.ones(out.shape, dtype=bool)
+    for r in [fs.banner[1]] + list(fs.banner[2]):
+        bx = hud2.vrun_box(r)
+        free[max(bx[1] - b0, 0):bx[3] - b0, bx[0]:bx[2]] = False
+    return fs, out, base, free
+
+
+def test_the_alarm_bar_flashes_between_two_hard_states_and_has_no_pattern():
+    """R104 as G has it: 2 px black edges; the body solid red on the blink
+    phase, band_glass(scene) off it; the word and its line hold in both."""
+    h = A.BAND_EDGE_H
+    assert hud2.ALARM_BAND == (80, 162)
+    for blink, body in ((1, "red"), (0, "glass")):
+        fs, out, base, free = _alarm_rows(blink)
+        assert fs.banner[3][2] == bool(blink)
+        for e in list(range(h)) + list(range(out.shape[0] - h, out.shape[0])):
+            row = out[e][free[e]]
+            assert set(int(c) for c in np.unique(row)) == {A.BAND_EDGE}, (blink, e)
+        inner = free.copy()
+        inner[:h] = inner[-h:] = False
+        if body == "red":
+            assert set(int(c) for c in np.unique(out[inner])) == {A.BAND_RED}
+        else:
+            assert np.array_equal(out[inner], hud2.band_glass(base[inner]))
+        assert fs.banner[1] is not None and len(fs.banner[2]) == 1
+
+
+# ---- the pages
+def test_result_clock_and_its_start_line():
+    """rt counts frames in M_RESULT; PRESS START appears only once BTNC is
+    accepted (RESULT_HOLD frames, game.py), PLEASE WAIT until then."""
+    v = PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=0, frame_ctr=0x04)
+    st = hud2.settle(PERFECT_STOP, 10)
+    seen = []
+    for k in range(C.RESULT_HOLD + 2):
+        st = hud2.step(st, v)
+        t = [_text(r) for r in hud2.frame_setup(v, st).runs]
+        seen.append(("PRESS START" in t, "PLEASE WAIT" in t))
+    assert not any(s[0] for s in seen[:C.RESULT_HOLD - 1]) and seen[C.RESULT_HOLD - 1] == (True, False)
+    assert any(s[1] for s in seen[:C.RESULT_HOLD - 1])
+
+
+def test_the_pages_are_black_with_no_cards():
+    """G's finish on the calibration, departure and result pages: black
+    field (the calibration border excepted), no panel fill, the lamp
+    language for the switches and the start lamp."""
+    for v, ok in ((CALIBRATION, False), (CALIBRATION.replace(sw=0x03FF, frame_ctr=0x04), True)):
+        img, fs = _face(v)
+        b = C.CALIB_BORDER
+        assert set(int(c) for c in np.unique(img[234:256, b:C.H_ACTIVE - b])) == {0x000}
+        assert A.PANEL_FILL not in set(int(c) for c in np.unique(img))
+        plate = set(int(c) for c in np.unique(img[534:576, 152:648]))
+        want = {A.LAMP_AMBER[0], A.LAMP_AMBER[1], 0x000} if ok else {A.LAMP_AMBER[4], A.LAMP_AMBER[5]}
+        assert plate == want, (ok, [hex(c) for c in plate])
+        assert ("PRESS START TO PLAY" in [_text(r) for r in fs.runs]) == ok
+    img, fs = _face(PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=1, frame_ctr=0x04))
+    x0, x1, y0, y1 = hud2.PANEL
+    assert set(int(c) for c in np.unique(img[y0 + 4:y1 - 4, x0 + 4:x0 + 16])) == {0x000}
+    assert hud2.DOOR_BG == 0x000
+
+
+# ---- the twin against the look render of G
+VS_MEAN_MAX = 0.6               # mean |difference|, 4-bit levels, worst channel (measured 0.21 .. 0.46)
+VS_FAR_MAX = 0.05               # share of pixels more than 3 levels apart (measured 2.0 .. 3.9 %)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop"])
+def test_the_twin_draws_g(name):
+    """The twin's frame against docs/s5c/look_r10G_<view>.png (the accepted
+    look render, R117) within the stated tolerance. What differs and why:
+    glyphs advance by whole px (the look by fractions), the 2-bit and 1-bit
+    edges against full anti-aliasing, the plate's name in face P."""
+    import os
+    import sys
+    from PIL import Image
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, os.path.join(here, "..", "tools"))
+    import s5c_look as L
+    views, sts = L.game()
+    got = None
+    for n, cap, v, st in L.moments(views, sts):
+        if n == name:
+            got = L.rgb8(L.frame(v, st)).astype(np.int64) // 17
+    want = np.asarray(Image.open(os.path.join(here, "..", "docs", "s5c", "look_r10G_{}.png".format(name)))
+                      .convert("RGB")).astype(np.int64) // 17
+    d = np.abs(got - want).max(-1)
+    assert d.mean() <= VS_MEAN_MAX and (d > 3).mean() <= VS_FAR_MAX, (d.mean(), (d > 3).mean())

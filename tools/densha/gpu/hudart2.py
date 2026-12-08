@@ -731,7 +731,8 @@ FLASH_FILL = (0xFFF,) * ARC_X.size.cap
 # round 9b (R104): the alarm word on the red bar: a white top band, 0xFD0
 # below, hard steps (its 2 px black outline and hard shadow from the face)
 ALARM_FILL = (0xFFF,) * (ARC_X.size.cap * 2 // 5) + (0xFD0,) * (ARC_X.size.cap - ARC_X.size.cap * 2 // 5)
-STAMP_SLAM = 2                  # frames at double height (bt 0, 1): the punch-in
+STAMP_SLAM = 0                  # round 11: no double-height punch-in (it would push every
+                                # block over the stop marker's places, R100; G has none)
 STAMP_FLASH = 2                 # the white flash frame
 STAMP_HOLD = None               # frames a stamp stays up; None: while its banner is set
 
@@ -787,9 +788,9 @@ VCHARS = {
     "H": "0123456789",
     "W": "0123456789:.+PB",
     "T": _T_CHARS,
-    "Z": "ABCDEFGHIKLMNOPRSTUVYZ!.",
+    "Z": "ABCDEFGHIKLMNOPRSTUVWYZ!.9",      # the stamps, the calibration title, the departure station
     "Q": "012",
-    "P": "ABCDEGIMNOPRSTUVX-0123456789",
+    "P": "ABCDEFGHIKLMNOPRSTUVWXY-0123456789",          # lamp legends, the plate, the dial, lamp-lit pages
 }
 VFace = namedtuple("VFace", "name spec depth edge slots rom adv rows cell top off ext gap slant_px")
 
@@ -958,6 +959,10 @@ def fill_rows(name, fill):
 
 # the stamp (G): round 9's fills by family, sampled down the 42 px cap
 Z_FILL = {f: fill_rows("Z", STAMP_FILL[f]) for f in STAMP_FILL}
+# round 11's declared colours beyond PALETTE: the slight ramps' rows (the
+# per-row tables of faces H and W; T, Q and P are flat)
+PALETTE11 = tuple(sorted(set(c for n in ("H", "W") for r in V_RAMPS for c in fill_rows(n, r))
+                         | set(TYPE_MID.values()) | {0x0DF}))
 Z_ALARM = fill_rows("Z", ALARM_FILL)
 
 # ----------------------------------------------------------------- animation tables
