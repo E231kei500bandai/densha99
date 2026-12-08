@@ -391,21 +391,23 @@ def vs_r2(frames, rnd):
     save(np.concatenate(rows, axis=0), "vs_r2", rnd)
 
 
-def _r2_modules():
-    """Round 2's hud2 and hudart2 (0d01631d), loaded beside this round's."""
-    import importlib.util
+def _r2_modules(commit="0d01631d", tag="r2"):
+    """Round 2's hud2 and hudart2 (0d01631d; or another round's commit),
+    loaded beside this round's."""
     import subprocess
     import types
     from densha import gpu
+    if "densha.gpu.hud2_" + tag in sys.modules:
+        return sys.modules["densha.gpu.hud2_" + tag]
     mods = {}
     for name in ("hudart2", "hud2"):
-        src = subprocess.run(["git", "show", "0d01631d:work/cpe-487/final-project/tools/densha/gpu/{}.py"
-                              .format(name)], cwd=PROJECT, capture_output=True, text=True, check=True).stdout
-        src = src.replace("from . import hudart2 as A", "from . import hudart2_r2 as A")
-        m = types.ModuleType("densha.gpu.{}_r2".format(name))
+        src = subprocess.run(["git", "show", "{}:work/cpe-487/final-project/tools/densha/gpu/{}.py"
+                              .format(commit, name)], cwd=PROJECT, capture_output=True, text=True, check=True).stdout
+        src = src.replace("from . import hudart2 as A", "from . import hudart2_{} as A".format(tag))
+        m = types.ModuleType("densha.gpu.{}_{}".format(name, tag))
         m.__package__ = "densha.gpu"
         sys.modules[m.__name__] = m
-        setattr(gpu, name + "_r2", m)
+        setattr(gpu, name + "_" + tag, m)
         exec(compile(src, m.__name__, "exec"), m.__dict__)
         mods[name] = m
     return mods["hud2"]
@@ -472,6 +474,59 @@ def parts_3x(frames, rnd):
     save(np.concatenate(pics, axis=0), "lamps_3x", rnd)
 
 
+# ------------------------------------------------------------------ round 8 (R101)
+R7_COMMIT = "6fbd2ab5"          # round 7d, the look put to Master (R100)
+
+
+def _png(rnd, name):
+    return np.asarray(Image.open(os.path.join(OUT, "look_r{}_{}.png".format(rnd, name))).convert("RGB"))
+
+
+def vs_round(frames, old, rnd):
+    """Round `old` (left) beside this round (right), view for view, 1:1."""
+    rows = []
+    for name in VS_VIEWS:
+        if name not in frames:
+            continue
+        gap = np.zeros((600, 8, 3), dtype=np.uint8)
+        rows.append(_cap(np.concatenate([_png(old, name), gap, frames[name]], axis=1),
+                         "{}: round {} (left), round {} (right)".format(name, old, rnd)))
+    save(np.concatenate(rows, axis=0), "vs_r{}".format(old), rnd)
+
+
+LAMP_FLAGS = (("all off", {}), ("P-CUT", dict(power_cut=1)), ("GAP (power)", dict(gap_mask=0x8000)),
+              ("GAP (brake)", dict(gap_mask=0x0100)), ("ATS", dict(ats=1)), ("OVERSPEED", dict(overspeed=1)),
+              ("ARMED", dict(eb_armed=1)), ("EB", dict(eb_dump=1)))
+
+
+def parts_3way(frames, rnd):
+    """The four close-ups with round 2, round 7 and this round together."""
+    from densha.fixtures import CRUISING as V
+    mods = (("round 2", _r2_modules()), ("round 7", _r2_modules(R7_COMMIT, "r7")), ("round {}".format(rnd), hud2))
+    crs = (_r2("cruising"), _png(7, "cruising"), frames["cruising"])
+    g = (slice(400, 600), slice(600, 800))
+    gap = np.zeros((600, 12, 3), dtype=np.uint8)
+    save(_cap(np.concatenate([_zoom(crs[0][g], 3), gap, _zoom(crs[1][g], 3), gap, _zoom(crs[2][g], 3)], axis=1),
+              "the dial at 3x: round 2, round 7, round {} (left to right)".format(rnd)), "dial_3x", rnd)
+    out = []
+    for pn, bn in ((0, 0), (3, 4), (5, 8)):
+        v = V.replace(p_notch=pn, b_notch=bn, frame_ctr=0x04)
+        for cap, h in mods:
+            out.append(_cap(_zoom(_shelf(h, v), 3), "P{} B{}: {}".format(pn, bn, cap)))
+    save(np.concatenate(out, axis=0), "bars_3x", rnd)
+    t = (slice(0, 160), slice(0, 800))
+    em = (_r2("emergency"), _png(7, "emergency"), frames["emergency"])
+    save(_cap(np.concatenate([_zoom(c[t], 2) for c in crs + em], axis=0),
+              "the top strip at 2x (3x would be 2400 px wide): cruising round 2, 7, {}; then EMERGENCY BRAKE! "
+              "round 2, 7, {}".format(rnd, rnd)), "strip_3x", rnd)
+    pics = []
+    for cap, kw in LAMP_FLAGS:
+        v = V.replace(frame_ctr=0x04, **kw)
+        for name, h in mods:
+            pics.append(_cap(_zoom(_shelf(h, v)[20:100], 3), "{}: {}".format(cap, name)))
+    save(np.concatenate(pics, axis=0), "lamps_3x", rnd)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", type=int, default=1)
@@ -482,12 +537,17 @@ def main(argv):
     pics = []
     frames = {}
     for name, cap, v, st in moments(views, sts):
-        if a.only and a.only not in (name, "r7"):
+        if a.only and a.only not in (name, "r7", "r8"):
             continue
         img = rgb8(frame(v, st))
         save(img, name, a.round)
         pics.append((cap, img))
         frames[name] = img
+    if a.only == "r8":
+        vs_round(frames, 7, a.round)
+        vs_round(frames, 2, a.round)
+        parts_3way(frames, a.round)
+        return 0
     if a.only == "r7":
         vs_r2(frames, a.round)
         parts_3x(frames, a.round)

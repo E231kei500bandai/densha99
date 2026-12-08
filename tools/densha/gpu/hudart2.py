@@ -558,12 +558,15 @@ _BASE = (
     0xF88, 0xF11, 0x900,        # red family
     0xBFB, 0x0E4, 0x072,        # green family
     0xF65,                      # a lit red lamp's core band
+    0x320, 0x750,               # round 8: unlit amber glass, its legend
+    0x300, 0x900,               # unlit red glass, its legend (0x900: the red family's foot)
+    0x020, 0x050,               # unlit green glass (the calibration toggles), its legend
 )
 _DERIVED = (tuple(c for t in TYPE_TONES.values() for c in t) + tuple(TYPE_MID.values()) + BAR_P
             + tuple(c for t in BAR_B for c in t) + BAR_OFF + BAR_RIM
             + tuple(c for t in SIG_HALO for c in t) + tuple(c for t in SIG_LENS for c in t) + SIG_OFF + SIG_OFF_HI)
 PALETTE = tuple(sorted(set(_BASE + _DERIVED)))
-PALETTE_N = 91                  # declared: the count every face pixel is drawn from (tested)
+PALETTE_N = 96                  # declared: the count every face pixel is drawn from (tested)
 assert len(PALETTE) == PALETTE_N, len(PALETTE)
 
 FAMILY = {                      # hard-stepped fills: (top, body, foot)
@@ -594,6 +597,7 @@ def bands(family, n, split=(1, 3)):
 STYLE_FLAT = {
     "white": 0xFFF, "grey": 0x9BD, "dim": 0x346, "legend": 0x68A, "navy": 0x124, "ink": 0x000,
     "cyan": 0x0DF, "gold": 0xFD0, "green": 0x0E4, "yellow": 0xFD0, "amber": 0xFB0, "red": 0xF11,
+    "amber_off": 0x750, "red_off": 0x900, "green_off": 0x050,      # round 8: unlit lamps' legends
 }
 STYLE_NAMES = tuple(sorted(STYLE_FLAT))
 
@@ -631,23 +635,33 @@ SHELF_TRIM = (0x000, 0x000, 0x0DF, 0x0DF)           # rows 500 .. 503
 PANEL_FILL, PANEL_EDGE = 0x112, 0x358               # wells and pages: flat, a crisp 1 px edge
 DIAL_TINT = 0x013               # the dial's face (R95): see-through, one uniform ratio over the whole
                                 # face, round 2's (the scene's channels >> 2, plus this tint)
-# the rim (round 7b): a 2 px black outline, a 4 px ring in two flat tones split
-# on the diagonal (white upper left, light blue-grey lower right), a 1 px black
-# inner line; then the face. (outer radius, colour or (upper-left, lower-right))
-DIAL_RIM = ((R_BEZEL, 0x000), (R_BEZEL - 2, (0xFFF, 0x9BD)), (R_FACE + 1, 0x000))
+# the rim (round 8, a moulded bezel): 2 px black outside, a 4 px body in
+# light steel blue with one hard-stepped white arc on its upper-left quarter,
+# a 1 px black inner line; then the face. (outer radius, colour)
+DIAL_RIM = ((R_BEZEL, 0x000), (R_BEZEL - 2, 0x9BD), (R_FACE + 1, 0x000))
+DIAL_ARC = 0xFFF                # the arc: body pixels with -(X + Y) > ARC_T (half px), ...
+ARC_T = 2 * (R_BEZEL - 4) * 35 >> 5     # ... about 80 degrees about the 135 degree ray
 TICK_RGB, TICK_HOT = 0xFFF, 0xF11
 ZONE_RGB = 0xF11
 MARK_RGB = 0xFD0
 NEEDLE_RGB, NEEDLE_EDGE = 0xF51, 0x000
+NEEDLE_HI = 0xF96               # round 8: a 1 px lighter stripe down the needle's centre
 HUB_RGB, HUB_DOT = 0x000, 0xF51       # the hub disc black, its cap the needle's colour
-# pilot lamps lit (round 7c, R98: backlit): (lens, its 1 px top-left
-# highlight, a brighter core band, a 1 px glow outside the frame)
-LAMP_AMBER = (0xFB0, 0xFF8, 0xFD0, SIG_HALO[1][0])
-LAMP_RED = (0xF11, 0xF88, 0xF65, SIG_HALO[2][0])
-LAMP_GREEN = (0x0E4, 0xBFB, BAR_P[0], SIG_HALO[0][0])     # the calibration page's OK
-LAMP_OFF = 0x112                                    # an unlit lens (darker than the panel); its legend 0x68A
-CALIB_BG = 0x112
-CALIB_GRID = 0x124
+HUB_RING = 0xF51                # round 8: a 2 px ring round the hub (in a 1 px black edge)
+R_RING = R_HUB + 2
+# pilot lamps (round 8): (lit lens, its 1 px top-left highlight, a brighter
+# core band, a 1 px glow outside the frame, the unlit glass, the unlit legend)
+LAMP_AMBER = (0xFB0, 0xFF8, 0xFD0, SIG_HALO[1][0], 0x320, 0x750)
+LAMP_RED = (0xF11, 0xF88, 0xF65, SIG_HALO[2][0], 0x300, 0x900)
+LAMP_GREEN = (0x0E4, 0xBFB, BAR_P[0], SIG_HALO[0][0], 0x020, 0x050)
+OFF_STYLE = {LAMP_AMBER: "amber_off", LAMP_RED: "red_off", LAMP_GREEN: "green_off"}
+CALIB_BG = 0x124                # round 8: a flat navy field (no grid)
+# the red alarm band (round 8): a see-through dark-red glass (half the
+# scene, channels >> 1, plus BAND_TINT, half of 0x800) with hard 45 degree
+# red / white stripes BAND_STRIPE_H rows tall along its top and bottom
+BAND_TINT = 0x400                # half of dark red 0x800
+BAND_STRIPE = (0xF11, 0xFFF)
+BAND_STRIPE_H = 8
 
 
 # ----------------------------------------------------------------- the stamp faces (round 6)
@@ -726,7 +740,10 @@ X_CHARS = tuple("ABCDEFGHIKLMNOPRSTUVYZ!.")
 S_CHARS = tuple(".0123456789:ABCDEFHIKLMNOPRSTUVWY")     # what the instruction lines spell (tested)
 ARC_X = build_arcade(Size("X", 26, 5, 4, 2.6, 1.0, 3.0, 1, 0, 0, 3, (0, 8), ()), 2, 3, 0.25, X_CHARS)
 ARC_S = build_arcade(Size("S", 14, 2, 2, 1.5, 0.6, 2.0, 3, 0, 0, 2, (0, 8), ()), 1, 2, SLANT, S_CHARS)
-ARCADE = {"X": ARC_X, "S": ARC_S}
+# E (round 8): the EB plate's legend, round 2's D type with a 1 px black
+# outline and a 2 px hard shadow; two glyphs, in LUTs
+ARC_E = build_arcade([z for z in SIZES if z.name == "D"][0], 1, 2, SLANT, ("E", "B"))
+ARCADE = {"X": ARC_X, "S": ARC_S, "E": ARC_E}
 STAMP_FILL = {f: bands(f, ARC_X.size.cap) for f in ("yellow", "gold", "orange", "cyan", "red", "white")}
 FLASH_FILL = (0xFFF,) * ARC_X.size.cap
 STAMP_SLAM = 2                  # frames at double height (bt 0, 1): the punch-in

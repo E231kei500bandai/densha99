@@ -11,7 +11,10 @@ its start line, the terminus label, the departure card on the doors, the
 calibration page, the layout (no two cells of a size overlap on any row), the
 ROM budget, and the rule that no 8 x 8 glyph is drawn. Round 7 adds the
 flat rule (R93): one declared palette, a one-colour dial face, a straight
-strip edge, rectangular lamps, no corner over 2 px. Frames are compared by
+strip edge, rectangular lamps. Round 8 (R101): unlit lamps in their own
+family's dead glass, one 2 px bezel weight, chamfers up to 6 px, the slanted
+EB plate, the moulded dial rim, and the full-width see-through band of the
+red alarms (its stripes may cross the marker; the word and line may not). Frames are compared by
 counts, never by == on a whole frame.
 
 Drafted with generative AI (Claude Opus, Stage 5c coder session)."""
@@ -158,17 +161,17 @@ def test_one_declared_palette():
     colours, declared), and every ramp is at most MAX_STEPS (3) hard bands:
     round 2's tones come back stepped (R98), never as a smooth ramp."""
     P = set(A.PALETTE)
-    assert len(P) == A.PALETTE_N == 91 and MAGENTA not in P and A.MAX_STEPS == 3
+    assert len(P) == A.PALETTE_N == 96 and MAGENTA not in P and A.MAX_STEPS == 3
     ramps = [A.STYLES[n][s] for n in A.STYLE_NAMES for s in ("L", "M", "D", "K")]
     ramps += list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()) + [A.FLASH_FILL]
     ramps += [A.bar_rows(t, 34) for t in (A.BAR_P, A.BAR_OFF) + A.BAR_B]
     ramps += [t for t in A.SIG_LENS]
     tables = ramps + [A.VISOR_TRIM, A.SHELF_TRIM, A.BAR_RIM, A.LAMP_AMBER, A.LAMP_RED, A.LAMP_GREEN, A.SIG_OFF, A.SIG_OFF_HI,
                       tuple(c for h in A.SIG_HALO for c in h),
-                      tuple(x for _, c in A.DIAL_RIM for x in (c if isinstance(c, tuple) else (c,)))]
+                      tuple(c for _, c in A.DIAL_RIM), A.BAND_STRIPE]
     singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.TICK_RGB, A.TICK_HOT, A.ZONE_RGB,
-               A.MARK_RGB, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.HUB_RGB, A.HUB_DOT,
-               A.LAMP_OFF, A.CALIB_BG, A.CALIB_GRID, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
+               A.MARK_RGB, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.NEEDLE_HI, A.HUB_RGB, A.HUB_DOT, A.HUB_RING,
+               A.DIAL_ARC, A.CALIB_BG, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
                hud2.DOOR_BG, hud2.PLAQUE_FILL)
     for t in tables:
         assert set(t) <= P, [hex(c) for c in t if c not in P]
@@ -207,7 +210,7 @@ def test_every_pixel_of_the_face_is_a_palette_colour(k):
     stamp's punch-in and flash frames."""
     v = FLAT_VIEWS[k]
     P = set(A.PALETTE) | {MAGENTA}
-    P |= {int(hud2.tint(c)) for c in P}             # the dial's see-through face (R95): tested below
+    P |= {int(hud2.tint(c)) for c in P} | {int(hud2.band_glass(c)) for c in P}  # the glass: tested below
     sts = [None]
     if v.banner:
         st = hud2.settle(v.replace(banner=Banner.BN_NONE), 4)
@@ -229,6 +232,16 @@ def test_the_tint_never_carries():
         assert np.array_equal((t >> sh) & 15, ((v >> sh) & 15 >> 0) // 4 + ((A.DIAL_TINT >> sh) & 15))
 
 
+def test_the_band_glass_never_carries():
+    """The alarm band keeps 1/2 of each channel plus BAND_TINT, no channel
+    overflowing; over sky 0x15C it shows the sky's blue (the view reads)."""
+    v = np.arange(4096, dtype=np.int64)
+    t = hud2.band_glass(v)
+    for sh in (8, 4, 0):
+        assert np.array_equal((t >> sh) & 15, ((v >> sh) & 15) // 2 + ((A.BAND_TINT >> sh) & 15))
+    assert int(hud2.band_glass(0x15C)) == 0x426
+
+
 def test_the_dial_face_is_one_blend_ratio():
     """R95: inside the tick ring every face pixel is tint() of the pixel
     behind it (the scene, or the shelf below the shelf line) and nothing
@@ -243,7 +256,7 @@ def test_the_dial_face_is_one_blend_ratio():
     Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
     r2 = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y - A.GAUGE_CY) + 1) ** 2
     inside = r2 <= 4 * A.R_TICK_MAJOR * A.R_TICK_MAJOR
-    marks = {A.TICK_RGB, A.TICK_HOT, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.HUB_RGB, A.HUB_DOT, A.SHADOW_RGB,
+    marks = {A.TICK_RGB, A.TICK_HOT, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.NEEDLE_HI, A.HUB_RGB, A.HUB_DOT, A.SHADOW_RGB,
              A.STYLES["white"]["D"][0], A.STYLES["red"]["L"][0], A.STYLES["grey"]["L"][0]}
     tinted = img == hud2.tint(base)
     other = ~tinted & inside
@@ -290,7 +303,9 @@ def test_no_tick_on_the_dial_is_1_px_wide():
     major tick (every 20 km/h) holds a 3 x 3 square and runs about 10 px."""
     g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
     img, y0 = _gauge_only(g)
-    m = img == A.TICK_RGB
+    Y, X = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    face = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y + y0 - A.GAUGE_CY) + 1) ** 2 <= 4 * A.R_FACE ** 2
+    m = (img == A.TICK_RGB) & face                     # (the rim's white arc is not a tick)
     assert int((m & ~_opened(m, 2)).sum()) == 0
     for k in range(0, A.FULL_KMH + 1, 20):
         th = A.ANG_ZERO - k * A.ANG_PER_KMH
@@ -302,28 +317,52 @@ def test_no_tick_on_the_dial_is_1_px_wide():
         assert int(win.sum()) >= 30, (k, int(win.sum()))
 
 
-def test_the_rim_is_bold():
-    """Along the rays: 2 px black outside, a 4 px ring (white upper left,
-    blue-grey lower right), 1 px black inside, then the face."""
+def test_the_rim_is_a_moulded_bezel():
+    """Round 8: along every ray 2 px black outside, a 4 px body, 1 px black
+    inside, then the face; the body light steel blue but for one hard white
+    arc on the upper-left quarter (about 80 degrees about the 135 degree
+    ray), the only other tone in it."""
     g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
     img, y0 = _gauge_only(g)
+    steel = [0x000] * 2 + [0x9BD] * 4 + [0x000]
     left = list(img[A.GAUGE_CY - y0, A.GAUGE_CX - A.R_BEZEL:A.GAUGE_CX - A.R_FACE])
-    assert left == [0x000] * 2 + [0xFFF] * 4 + [0x000], [hex(c) for c in left]
+    assert left == steel, [hex(c) for c in left]
     right = list(img[A.GAUGE_CY - y0, A.GAUGE_CX + A.R_FACE:A.GAUGE_CX + A.R_BEZEL][::-1])
-    assert right == [0x000] * 2 + [0x9BD] * 4 + [0x000], [hex(c) for c in right]
+    assert right == steel, [hex(c) for c in right]
+    k = 62                                             # 135 degrees: (-62, -62) is 87.7 px out
+    assert img[A.GAUGE_CY - k - y0, A.GAUGE_CX - k] == A.DIAL_ARC
+    Y, X = np.mgrid[0:img.shape[0], 0:img.shape[1]]
+    r2 = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y + y0 - A.GAUGE_CY) + 1) ** 2
+    body = (r2 <= 4 * (A.R_BEZEL - 2) ** 2) & (r2 > 4 * (A.R_FACE + 1) ** 2)
+    arc = (img == A.DIAL_ARC) & body
+    ang = np.degrees(np.arctan2(-(Y[arc] + y0 - A.GAUGE_CY + 0.5), X[arc] - A.GAUGE_CX + 0.5))
+    assert 90 < ang.min() and ang.max() < 180 and 70 <= ang.max() - ang.min() <= 90, (ang.min(), ang.max())
+    assert set(int(c) for c in np.unique(img[body])) == {0x9BD, A.DIAL_ARC}
 
 
 def test_the_needle_is_bold_and_even():
     """Round 7b: 4 px of needle colour across its shaft all along, in a 1 px
-    black edge; never more than that anywhere (no taper to a hairline)."""
+    black edge; round 8: a lighter stripe of 1 or 2 px down its centre."""
     th = A.ANG_ZERO - 60 * A.ANG_PER_KMH              # 60 km/h: straight up
     s, c = hud2.sincos(th)
     g = hud2.Gauge(c, s, 0, 0, False, False)
-    for y in range(A.GAUGE_CY - A.R_NEEDLE + A.NEEDLE_TIP + 1, A.GAUGE_CY - A.R_HUB - 1):
+    for y in range(A.GAUGE_CY - A.R_NEEDLE + A.NEEDLE_TIP + 1, A.GAUGE_CY - A.R_RING - 2):
         row = hud2.needle_row(y, g, np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
-        n = np.nonzero(row == A.NEEDLE_RGB)[0]
+        n = np.nonzero((row == A.NEEDLE_RGB) | (row == A.NEEDLE_HI))[0]
         assert len(n) == 2 * A.NEEDLE_HALF and n[-1] - n[0] == len(n) - 1, (y, n)
         assert row[n[0] - 1] == 0x000 and row[n[-1] + 1] == 0x000, y
+        hi = np.nonzero(row == A.NEEDLE_HI)[0]
+        assert 1 <= len(hi) <= 2 and n[0] < hi[0] and hi[-1] < n[-1], (y, hi)
+
+
+def test_the_hub_is_ringed():
+    """Round 8: the black hub disc in a 2 px ring of the needle's colour, in
+    a 1 px black edge (along the row through the hub, left of centre)."""
+    s, c = hud2.sincos(A.ANG_ZERO - 60 * A.ANG_PER_KMH)  # the needle straight up
+    row = hud2.needle_row(A.GAUGE_CY, hud2.Gauge(c, s, 0, 0, False, False),
+                          np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
+    seg = list(row[A.GAUGE_CX - A.R_RING - 2:A.GAUGE_CX - A.R_HUB + 1])
+    assert seg == [MAGENTA, 0x000, A.HUB_RING, A.HUB_RING, 0x000], [hex(c) for c in seg]
 
 
 def test_lamp_legends_are_upright_and_g_is_not_6():
@@ -346,25 +385,129 @@ def test_lamp_legends_are_upright_and_g_is_not_6():
     assert resources.in_luts(f.rom.size, 1)          # the K face costs no block RAM
 
 
+ALL_LIT = CRUISING.replace(power_cut=1, gap_mask=0xFFFF, ats=1, overspeed=1, eb_armed=1, eb_dump=1,
+                           frame_ctr=0x04)
+
+
 def test_every_lamp_is_a_rectangle_and_a_lit_lamp_looks_lit():
     """A lamp is rectangles only (no slope, no chamfer). Lit (R98, backlit):
-    its lens is its body, a 1 px highlight, a brighter core band and the
-    black legend, nothing else, and a 1 px glow rings its frame."""
-    for x0, x1, label, flag, lit, bl in hud2.LAMPS + ((hud2.EB_BOX[0], hud2.EB_BOX[1], "EB", None,
-                                                       A.LAMP_RED, 0),):
+    inside its 2 px bezel its lens is its body, a 1 px highlight, a brighter
+    core band and the black legend, nothing else, and a 1 px glow rings it."""
+    for x0, x1, label, flag, lit, bl in hud2.LAMPS:
         for on in (False, True):
             for s in hud2.lamp(x0, hud2.LAMP_Y0, x1, hud2.LAMP_Y1, on, lit):
                 assert s.sl == 0 and s.sr == 0
-    v = CRUISING.replace(power_cut=1, gap_mask=0xFFFF, ats=1, overspeed=1, eb_armed=1, eb_dump=1,
-                         frame_ctr=0x04)
-    img = _face(v)
+    img = _face(ALL_LIT)
     for x0, x1, label, flag, lit, bl in hud2.LAMPS:
-        lens = img[hud2.LAMP_Y0 + 1:hud2.LAMP_Y1 - 1, x0 + 1:x1 - 1]
+        lens = img[hud2.LAMP_Y0 + 2:hud2.LAMP_Y1 - 2, x0 + 2:x1 - 2]
         cols = set(int(c) for c in np.unique(lens))
         assert cols == {lit[0], lit[1], lit[2], 0x000}, (label, [hex(c) for c in cols])
         assert int((img[hud2.LAMP_Y0 - 1, x0:x1] == lit[3]).sum()) == x1 - x0, label
-    eb = img[hud2.METER_BOT - 39:hud2.METER_BOT - 1, hud2.EB_BOX[0] + 1:hud2.EB_BOX[1] - 1]
-    assert set(int(c) for c in np.unique(eb)) == {A.LAMP_RED[0], A.LAMP_RED[1], A.LAMP_RED[2], 0x000}
+
+
+def _family(c):
+    """The channel a colour leans to (0 R, 1 G, 2 B) and its chroma."""
+    ch = ((c >> 8) & 15, (c >> 4) & 15, c & 15)
+    return ch.index(max(ch)), max(ch) - min(ch)
+
+
+def test_unlit_lamps_are_their_own_dead_glass_not_grey():
+    """Round 8: an unlit lamp's lens and legend lean to the lit lamp's own
+    channel (amber and red to red, green to green) with chroma, the legend
+    brighter than the lens, the lit lens far brighter still; on screen every
+    unlit lamp is that glass, its legend and black, and nothing slate blue."""
+    for lit in (A.LAMP_AMBER, A.LAMP_RED, A.LAMP_GREEN):
+        fam = _family(lit[0])[0]
+        for c in lit[4:6]:
+            f, chroma = _family(c)
+            assert f == fam and chroma >= 2, hex(c)
+        assert sum(_family(lit[5])) > sum(_family(lit[4]))
+        assert A.STYLE_FLAT[A.OFF_STYLE[lit]] == lit[5]
+    assert A.LAMP_AMBER[4:] != A.LAMP_RED[4:]
+    assert ((A.LAMP_AMBER[5] >> 4) & 15) > (A.LAMP_RED[5] >> 4) & 15      # amber keeps its green
+    img = _face(CRUISING.replace(frame_ctr=0x04))
+    for x0, x1, label, flag, lit, bl in hud2.LAMPS:
+        lens = img[hud2.LAMP_Y0 + 2:hud2.LAMP_Y1 - 2, x0 + 2:x1 - 2]
+        cols = set(int(c) for c in np.unique(lens))
+        assert {lit[4], lit[5]} <= cols <= {lit[4], lit[5], 0x000}, (label, [hex(c) for c in cols])
+    x0, x1, y0 = hud2.EB_PLATE
+    eb = img[y0 + 3:hud2.METER_BOT - 2, x0 + 10:x1 - 2]
+    assert set(int(c) for c in np.unique(eb)) == {A.LAMP_RED[4], A.LAMP_RED[5], 0x000}     # (the outline)
+
+
+def _black_run(line):
+    """The run of black from the first black pixel of a scan line."""
+    i = int(np.argmax(line == 0x000))
+    n = 0
+    while i + n < len(line) and line[i + n] == 0x000:
+        n += 1
+    return n
+
+
+def test_every_hardware_part_has_a_2_px_bezel():
+    """Round 8, one outline weight: scanning in from outside on a middle row
+    (and a middle column where the part is upright), the lamps, the meter
+    wells, the EB plate, the signal housing, the line-name plate, the result
+    panel and its plaque each meet exactly 2 px of black first."""
+    cases = []
+    for v in (CRUISING.replace(frame_ctr=0x04), ALL_LIT):
+        img = _face(v)
+        ym = (hud2.LAMP_Y0 + hud2.LAMP_Y1) >> 1
+        for x0, x1, label, *_ in hud2.LAMPS:
+            xm = (x0 + x1) >> 1
+            cases += [(label, img[ym, x0 - 2:xm]), (label, img[ym, xm:x1 + 2][::-1]),
+                      (label, img[hud2.LAMP_Y0 - 2:ym, x0 + 3]), (label, img[ym:hud2.LAMP_Y1 + 2, x0 + 3][::-1])]
+        for x0, x1 in hud2.WELLS:
+            ym = (hud2.WELL_Y[0] + hud2.WELL_Y[1]) >> 1
+            cases += [("well", img[ym, x0 - 6:x0 + 2]), ("well", img[ym, x1 - 2:x1 + 6][::-1]),
+                      ("well", img[hud2.WELL_Y[0] - 4:hud2.WELL_Y[0] + 2, x0 + 40])]
+        yp = hud2.METER_BOT - 30
+        cases += [("EB", img[yp, hud2.EB_PLATE[0] - 4:hud2.EB_PLATE[0] + 12]),
+                  ("EB", img[yp, hud2.EB_PLATE[1] - 4:hud2.EB_PLATE[1] + 12][::-1])]
+        sx0, sy0, sx1, sy1 = hud2.SIGNAL
+        cases += [("signal", img[(sy0 + sy1) >> 1, sx0 - 6:sx0 + 2]), ("signal", img[sy0 - 6:sy0 + 2, 49])]
+        cases += [("plate", img[(hud2.PLATE_Y[0] + hud2.PLATE_Y[1]) >> 1, 250:400])]
+    img = _face(PERFECT_STOP.replace(mode=Mode.M_RESULT, rank=1, frame_ctr=0x04))
+    x0, x1, y0, y1 = hud2.PANEL
+    px0, px1, py0, py1 = hud2.PLAQUE
+    cases += [("panel", img[(y0 + y1) >> 1, x0 - 6:x0 + 2]), ("panel", img[y0 - 6:y0 + 2, 400]),
+              ("plaque", img[(py0 + py1) >> 1, px0 - 6:px0 + 2])]
+    for name, line in cases:
+        assert _black_run(np.asarray(line)) == 2, (name, [hex(c) for c in line])
+
+
+def test_the_eb_plate_is_a_slanted_lamp_with_an_outlined_legend():
+    """Round 8: round 2's slanted plate as a hard parallelogram (the bars'
+    lean); lit, bright red with a lighter top band and white letters in a
+    1 px black outline (every pixel beside, above or below a white one is
+    white or black)."""
+    x0, x1, y0 = hud2.EB_PLATE
+    for on in (False, True):
+        for s in hud2.eb_plate(on):
+            assert s.sl == s.sr == -hud2.METER_LEAN
+    img = _face(ALL_LIT)
+    top = np.nonzero(img[y0, 480:600] == 0x000)[0][0]
+    foot = np.nonzero(img[hud2.METER_BOT - 1, 480:600] == 0x000)[0][0]
+    assert top - foot >= 6
+    inner = img[y0 + 2:hud2.METER_BOT - 2, x0 + 2:x1 + 6]
+    assert set(int(c) for c in np.unique(inner)) <= {A.LAMP_RED[0], A.LAMP_RED[1], A.LAMP_RED[2], 0xFFF,
+                                                     0x000, A.LAMP_RED[3], A.PANEL_FILL}
+    assert (img[y0 + 5, x0 + 12:x0 + 20] == A.LAMP_RED[2]).all()          # the lighter top band
+    w = img == 0xFFF
+    ring = np.zeros_like(w)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        ring |= np.roll(np.roll(w, dy, 0), dx, 1)
+    ring &= ~w
+    box = (slice(y0, hud2.METER_BOT), slice(x0, x1 + 10))
+    assert int(w[box].sum()) > 200
+    assert set(int(c) for c in np.unique(img[box][ring[box]])) == {0x000}
+    f = A.ARC_E                                         # two glyphs, 2-bit codes: in LUTs, no block RAM
+    assert f.rom.shape[0] == 2 and resources.in_luts(f.rom.shape[0] * f.rows, 2 * f.cell)
+    run = hud2.eb_legend(True)
+    bx = hud2.arun_box(run)
+    mid = (bx[0] + bx[2]) / 2.0
+    plate_mid = (x0 + x1) / 2.0 + hud2.METER_LEAN * (hud2.METER_BOT - (bx[1] + bx[3]) / 2.0) / 16.0
+    assert abs(mid - plate_mid) <= 3, (mid, plate_mid)
 
 
 @pytest.mark.parametrize("aspect", [0, 1, 2])
@@ -384,13 +527,14 @@ def test_the_lit_signal_lens_glows(aspect):
     assert set(int(c) for c in np.unique(on[diff])) <= set(A.SIG_HALO[aspect])
 
 
-def test_no_corner_is_cut_or_rounded_over_2_px():
-    """box() refuses a cut over MAX_CUT (2 px) except in a letter's own form;
-    every view's shapes set up under that rule; the only discs are the
+def test_no_corner_is_rounded_and_no_chamfer_is_over_6_px():
+    """box() refuses a cut over MAX_CUT (6 px: round 8's hard 45 degree
+    chamfers on the wells and the signal housing) except in a letter's own
+    form; every view's shapes set up under that rule; the only discs are the
     signal head's lenses."""
-    assert hud2.MAX_CUT == 2
+    assert hud2.MAX_CUT == 6 and hud2.WELL_CUT <= hud2.MAX_CUT
     with pytest.raises(AssertionError):
-        hud2.box(0, 0, 40, 40, 3, ("solid", 0))
+        hud2.box(0, 0, 40, 40, 7, ("solid", 0))
     for v in FLAT_VIEWS + WORST:
         fs = hud2.frame_setup(v, _settled(v))
         for s in fs.shapes:
@@ -577,6 +721,15 @@ def test_the_stamp_block_never_hides_the_marker_or_the_sight(b):
                     assert not hud2._overlap(box, sight), (b, bt, box, sight)
                 for h in hulls:
                     assert not hud2._overlap(box, h), (b.name, bt, box, h)
+            # round 8 (R101, amended): the WORD and the line (above) stay clear
+            # of the board and the sight; the alarm band's body is one blend
+            # ratio (tested below) and its 8 px stripes MAY cross the board:
+            # in an alarm the driver is not placing the train
+            band = fs.banner[3]
+            assert (band is not None) == (b in hud2.ALARMS)
+            if band is not None:
+                for sb in hud2.band_stripes(band):
+                    assert sb[1] >= hud2.VISOR_ROWS and sb[3] <= hud2.SHELF_TOP
 
 
 def test_the_brake_zone_block_starts_under_the_strip():
@@ -584,6 +737,57 @@ def test_the_brake_zone_block_starts_under_the_strip():
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
     x, line = (hud2.arun_box(r) for r in fs.banner[1])
     assert 88 <= x[1] <= 92 and line[1] <= x[3]
+
+
+def test_only_the_red_alarms_carry_the_band():
+    """Round 8: the band is behind the red banners game.py raises while the
+    train runs (ATS, the emergency brake); the red results (OVERRUN, BUFFER
+    COLLISION, TIME OVER) and the yellow family are stamps alone."""
+    assert set(hud2.ALARMS) == {Banner.BN_EMERGENCY, Banner.BN_ATS}
+    for b in hud2.ALARMS:
+        assert C.BANNERS[b].attr == C.A_RED
+    for b in Banner:
+        v = CRUISING.replace(banner=b, frame_ctr=0x04)
+        fs = hud2.frame_setup(v, hud2.settle(v, 20))
+        band = fs.banner[3] if fs.banner else None
+        assert (band is not None) == (b in hud2.ALARMS), b.name
+    # it hugs the word and its line under the strip; the stripes 8 px deep
+    b0, b1 = hud2.ALARM_BAND
+    assert b0 == hud2.VISOR_ROWS and b0 + A.BAND_STRIPE_H <= hud2.STAMP_Y[hud2.WARN]
+    assert hud2.STAMP_Y[hud2.WARN] + hud2.SUB_DY + A.ARC_S.rows <= b1 - A.BAND_STRIPE_H
+    assert A.BAND_STRIPE_H == 8
+
+
+def test_the_alarm_band_is_one_blend_ratio_with_hard_stripes():
+    """Round 8: over a noisy scene, every band pixel that is not the word,
+    its line or a stripe is band_glass(scene), half the scene plus half of
+    dark red: one ratio, no gradient,
+    hard edges; the stripes are red and white only, in 45 degree runs of 8,
+    across the full width."""
+    v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
+    fs = hud2.frame_setup(v, hud2.settle(v, 30))
+    rng = np.random.RandomState(8)
+    b0, b1 = hud2.ALARM_BAND
+    h = A.BAND_STRIPE_H
+    boxes = [hud2.arun_box(r) for r in fs.banner[1]]
+    for y in range(b0 - 2, b1 + 2):
+        base = rng.randint(0, 4096, C.H_ACTIVE).astype(np.int64)
+        out = hud2.overlay(y, fs, base)
+        if not (b0 <= y < b1):
+            if y >= hud2.VISOR_ROWS:
+                assert np.array_equal(out, base), y
+            continue
+        free = np.ones(C.H_ACTIVE, dtype=bool)
+        for bx in boxes:
+            if bx[1] <= y < bx[3]:
+                free[bx[0]:bx[2]] = False
+        stripe_row = y < b0 + h or y >= b1 - h
+        glass = free & (not stripe_row)
+        assert np.array_equal(out[glass], hud2.band_glass(base[glass])), y
+        if stripe_row:
+            want = np.where(((np.arange(C.H_ACTIVE) + y) >> 3) & 1, A.BAND_STRIPE[1], A.BAND_STRIPE[0])
+            assert np.array_equal(out[free], want[free]), y
+    assert hud2.BAND_X1 == C.H_ACTIVE
 
 
 def _marker_box(view):
@@ -720,6 +924,29 @@ def test_departure_card_rides_on_the_doors():
     v = CRUISING.replace(mode=Mode.M_DEPART, wipe=600, banner=Banner.BN_READY_GO)
     fs = hud2.frame_setup(v, hud2.settle(v, 3))
     assert "NEXT STOP" not in _texts(fs)
+
+
+def test_the_calibration_page_speaks_the_lamp_language():
+    """Round 8: a flat navy field (no grid) inside the border; every switch
+    is lamp glass in a black bezel (green or red, never grey); the START
+    plate is an amber lamp, dead while it waits, lit once both banks are set."""
+    for v, ok in ((CALIBRATION, False), (CALIBRATION.replace(sw=0x03FF, frame_ctr=0x04), True)):
+        st = hud2.settle(v, 10)
+        fs = hud2.frame_setup(v, st)
+        img = _face(v, st)
+        b = C.CALIB_BORDER
+        assert set(int(c) for c in np.unique(img[300:330, b:C.H_ACTIVE - b])) == {A.CALIB_BG}
+        y = hud2.CAL_SW[4]
+        glass = set()
+        for k in range(16):
+            x = hud2._cal_switch_x(k)
+            glass |= set(int(c) for c in np.unique(img[y:y + hud2.CAL_SW[3], x:x + hud2.CAL_SW[2]]))
+        lamps = set(A.LAMP_GREEN[:5]) | set(A.LAMP_RED[:5]) | {0x000}
+        assert glass <= lamps, [hex(c) for c in glass - lamps]
+        plate = set(int(c) for c in np.unique(img[534:576, 152:648]))
+        want = set(A.LAMP_AMBER[:3]) | {0x000} if ok else {A.LAMP_AMBER[4], A.LAMP_AMBER[5]}
+        assert want <= plate | {0x000} and plate <= want | {0x000}, (ok, [hex(c) for c in plate])
+        assert ("{TRI} PRESS START TO PLAY" in _texts(fs)) == ok
 
 
 def test_calibration_shows_switches_once_and_fills_the_page():
