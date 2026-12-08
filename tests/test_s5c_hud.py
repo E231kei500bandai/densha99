@@ -233,13 +233,14 @@ def test_the_tint_never_carries():
 
 
 def test_the_band_glass_never_carries():
-    """The alarm band keeps 1/2 of each channel plus BAND_TINT, no channel
-    overflowing; over sky 0x15C it shows the sky's blue (the view reads)."""
+    """The alarm band keeps 3/8 of each channel (1/4 + 1/8) plus BAND_TINT,
+    no channel overflowing; it reads red over the sky and a cloud."""
     v = np.arange(4096, dtype=np.int64)
     t = hud2.band_glass(v)
     for sh in (8, 4, 0):
-        assert np.array_equal((t >> sh) & 15, ((v >> sh) & 15) // 2 + ((A.BAND_TINT >> sh) & 15))
-    assert int(hud2.band_glass(0x15C)) == 0x426
+        assert np.array_equal((t >> sh) & 15, ((v >> sh) & 15) // 4 + ((v >> sh) & 15) // 8
+                              + ((A.BAND_TINT >> sh) & 15))
+    assert int(hud2.band_glass(0x15C)) == 0x714 and int(hud2.band_glass(0xFFF)) == 0xB44
 
 
 def test_the_dial_face_is_one_blend_ratio():
@@ -760,8 +761,8 @@ def test_only_the_red_alarms_carry_the_band():
 
 def test_the_alarm_band_is_one_blend_ratio_with_hard_stripes():
     """Round 8: over a noisy scene, every band pixel that is not the word,
-    its line or a stripe is band_glass(scene), half the scene plus half of
-    dark red: one ratio, no gradient,
+    its line or a stripe is band_glass(scene), 3/8 of the scene plus
+    BAND_TINT: one ratio, no gradient,
     hard edges; the stripes are red and white only, in 45 degree runs of 8,
     across the full width."""
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)

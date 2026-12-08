@@ -48,10 +48,11 @@ def tint(b):
 
 
 def band_glass(b):
-    """The red alarm band's glass (round 8): half the pixel behind (a shift
-    and a mask) plus BAND_TINT, half of dark red 0x800: the view and the
-    marker read through it. One uniform ratio; no channel carries."""
-    return ((b >> 1) & 0x777) + A.BAND_TINT
+    """The red alarm band's glass (round 8b): 3/8 of the pixel behind (two
+    shifts and masks, 1/4 + 1/8) plus BAND_TINT: red over the sky, the view
+    and the marker still read through. One uniform ratio; no channel
+    carries (3 + 1 + 7 <= 15)."""
+    return ((b >> 2) & 0x333) + ((b >> 3) & 0x111) + A.BAND_TINT
 
 
 # ================================================================ shapes
