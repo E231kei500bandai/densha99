@@ -379,16 +379,20 @@ R_TICK_OUT = 79                 # ticks run inward from here
 R_TICK_MINOR = 74
 R_TICK_MAJOR = 70
 R_ZONE_IN = 80                  # the overspeed zone and the track: R_ZONE_IN .. R_FACE
-R_HUB = 7                       # round 7b: a flat black hub disc ...
-R_CAP = 2                       # ... and its small flat cap
+R_HUB = 9                       # round 9 (R103): round 2's graded hub ...
+R_CAP = 3                       # ... and its small dark cap
 R_NEEDLE = 43                   # tip: inside the figures' ring (R80 item 11)
-R_TAIL = 10
+R_TAIL = 12
 R_FIG_IN = 48                   # every figure's nearest pixel to the hub: the needle never reaches them
 FIG_TRACK = 2                   # the figures' digits are set this much tighter than the type's advance
 # ticks every 5 km/h; folded into one octant, k = 0 and 4 are the 20 km/h ticks
 # (45-degree multiples), k = 2 the 10 km/h ticks, k = 1, 3 the 5 km/h ticks
 TICK_CLASS = (0, 2, 1, 2)       # by k mod 4: 0 major, 1 medium, 2 minor
-TICK_SHAPE = ((R_TICK_MAJOR - 1, 2.0), (72, 1.4), (R_TICK_MINOR, 1.25))   # inner radius, half width (round 7b: major 4 px x 10, minor 2+ px x 5)
+TICK_SHAPE = ((R_TICK_MAJOR - 1, 2.0), (72, 1.4), (R_TICK_MINOR, 1.25))   # inner radius, half width (round 7b's bold ticks: major 4 px x 10, minor 2+ px x 5)
+# round 9 (R103): the dial is round 2's soft glass again; its ticks keep round
+# 7b's bold shape, anti-aliased at round 2's three coverage steps
+DIAL_THRESH = (12, 32, 52)      # of SS * SS samples
+DIAL_ALPHA8 = (0, 3, 5, 8)      # coverage code -> alpha in eighths
 OCT_U0 = 44                     # the octant ROM covers |dx| >> 1 in OCT_U0 .. OCT_U0 + 63
 OCT_N = 64
 
@@ -416,33 +420,8 @@ def _tick_rom():
                 lo, half = TICK_SHAPE[cls]
                 hit |= (d <= half) & (along >= lo) & (r <= R_TICK_OUT) & (along > 0)
             cov = int(hit.sum())
-            rom[ui, v] = sum(cov >= t for t in THRESH)
-    return _no_hairline(rom)
-
-
-def _no_hairline(rom):
-    """Round 7b: drop every tick pixel that lies in no 2 x 2 square of tick
-    pixels (the lone stair pixels of a diagonal), judged on the whole dial:
-    the quadrant from the octant by its diagonal mirror, padded by the axis
-    mirror (offline)."""
-    q = OCT_U0 + OCT_N
-    m = np.zeros((q + 1, q + 1), dtype=bool)               # [u + 1][v + 1]; row/col 0 mirror u, v = 0
-    for u in range(OCT_U0, q):
-        for v in range(min(u + 1, OCT_N)):
-            if rom[u - OCT_U0, v]:
-                m[u + 1, v + 1] = m[v + 1, u + 1] = True
-    m[0, :] = m[1, :]
-    m[:, 0] = m[:, 1]
-    sq = m[:-1, :-1] & m[1:, :-1] & m[:-1, 1:] & m[1:, 1:]
-    keep = np.zeros_like(m)
-    for dy in (0, 1):
-        for dx in (0, 1):
-            keep[dy:dy + q, dx:dx + q] |= sq
-    out = rom.copy()
-    for u in range(OCT_U0, q):
-        for v in range(min(u + 1, OCT_N)):
-            out[u - OCT_U0, v] = rom[u - OCT_U0, v] if keep[u + 1, v + 1] else 0
-    return out
+            rom[ui, v] = sum(cov >= t for t in DIAL_THRESH)
+    return rom
 
 
 TICK_ROM = _tick_rom()
@@ -464,10 +443,8 @@ END_S = -SINE[ANG_QUARTER >> 1]  # the 120 km/h ray (-45 degrees): sin, cos as 1
 END_C = SINE[ANG_QUARTER >> 1]
 MARK_TIP, MARK_BASE, MARK_K = 82, 91, 36      # limit marker, seated in the bezel: px along its ray; half width K/64 a px
 NEEDLE_SHADOW = (2, 3)          # px, down and right
-NEEDLE_HALF = 2                 # round 7b: constant half width px (a 4 px needle) ...
-NEEDLE_TIP = 6                  # ... narrowing to a point over its last 6 px
-NEEDLE_TIP_K = 85               # half width a px along the tip: K/256 (= NEEDLE_HALF / NEEDLE_TIP)
-NEEDLE_EDGE_PX = 1              # its black edge
+NEEDLE_HW0 = 26                 # round 2's needle: half width at the hub, eighths of a px ...
+NEEDLE_TAPER = 48               # ... losing TAPER/1024 px of half width a px towards the tip
 
 # ----------------------------------------------------------------- colour tables
 # Round 7 (rulings R92, R93): THE FLAT RULE. Every colour the face draws is
@@ -635,20 +612,22 @@ SHELF_TRIM = (0x000, 0x000, 0x0DF, 0x0DF)           # rows 500 .. 503
 PANEL_FILL, PANEL_EDGE = 0x112, 0x358               # wells and pages: flat, a crisp 1 px edge
 DIAL_TINT = 0x013               # the dial's face (R95): see-through, one uniform ratio over the whole
                                 # face, round 2's (the scene's channels >> 2, plus this tint)
-# the rim (round 8, a moulded bezel): 2 px black outside, a 4 px body in
-# light steel blue with one hard-stepped white arc on its upper-left quarter,
-# a 1 px black inner line; then the face. (outer radius, colour)
-DIAL_RIM = ((R_BEZEL, 0x000), (R_BEZEL - 2, 0x9BD), (R_FACE + 1, 0x000))
-DIAL_ARC = 0xFFF                # the arc: body pixels with -(X + Y) > ARC_T (half px), ...
-ARC_T = 2 * (R_BEZEL - 4) * 35 >> 5     # ... about 80 degrees about the 135 degree ray
-TICK_RGB, TICK_HOT = 0xFFF, 0xF11
-ZONE_RGB = 0xF11
-MARK_RGB = 0xFD0
-NEEDLE_RGB, NEEDLE_EDGE = 0xF51, 0x000
-NEEDLE_HI = 0xF96               # round 8: a 1 px lighter stripe down the needle's centre
-HUB_RGB, HUB_DOT = 0x000, 0xF51       # the hub disc black, its cap the needle's colour
-HUB_RING = 0xF51                # round 8: a 2 px ring round the hub (in a 1 px black edge)
-R_RING = R_HUB + 2
+# the dial (round 9, R103: round 2's body; exempt from the flat rule and the
+# palette count): a chrome bezel graded by X + Y (lit from the upper left),
+# a dark lip, the see-through face (DIAL_TINT), a soft sheen, the track and
+# the overspeed zone, anti-aliased ticks, the limit marker
+CHROME = (0xCDF, 0xFFF, 0xDEF, 0x9AC, 0x678, 0x456, 0x345, 0x567, 0x789)  # bezel by (X + Y)
+LIP_RGB = 0x001
+SHEEN_DX, SHEEN_DY, SHEEN_R = 9, 13, 84
+SHEEN_RGB = 0xBDF
+TRACK_RGB = 0x9AB
+ZONE_RGB = 0xE12
+TICK_RGB, TICK_HOT = 0xFFF, 0xF54           # round 7's punchier white (round 2: 0xEEF)
+MARK_RGB, MARK_EDGE = 0xFE3, 0x001
+NEEDLE_LO, NEEDLE_HI = 0xD32, 0xF96         # round 2's needle: two tones across it
+NEEDLE_SHADE = 0x000
+HUB_GRAD = grad(((0, 0xEEF), (0.4, 0xABC), (1, 0x345)), 10)
+CAP_RGB = 0x223
 # pilot lamps (round 8): (lit lens, its 1 px top-left highlight, a brighter
 # core band, a 1 px glow outside the frame, the unlit glass, the unlit legend)
 LAMP_AMBER = (0xFB0, 0xFF8, 0xFD0, SIG_HALO[1][0], 0x320, 0x750)
@@ -775,7 +754,7 @@ def roms():
         k, r, c = f.rom.shape
         out.append(("HUD outlined " + n, k * r * c, 2, 2,
                     "{} glyphs x {} rows x {} px, codes none/black/fill; ports: this cell, the one before".format(k, r, c)))
-    out.append(("HUD gauge ticks", OCT_N * OCT_N, 1, 1, "one octant, 1-bit"))
+    out.append(("HUD gauge ticks", OCT_N * OCT_N, 2, 1, "one octant, 2-bit coverage (round 9)"))
     out.append(("HUD sine", ANG_QUARTER + 1, TRIG_BITS + 1, 2, "quarter wave; ports: sin, cos"))
     return out
 

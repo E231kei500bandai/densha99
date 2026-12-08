@@ -1283,30 +1283,67 @@ def frame_setup(view, st, sight=None):
 
 # ================================================================ the gauge
 def _disc_a(r2, radius):
-    """A disc, hard edged (round 7): one compare of X^2 + Y^2 (half px units)
+    """A disc, hard edged (round 7; the signal head): one compare of X^2 + Y^2 (half px units)
     with (2 radius)^2: 8 inside, 0 outside."""
     return np.where(r2 <= 4 * radius * radius, 8, 0)
 
 
 TICK = np.asarray(A.TICK_ROM, dtype=np.int64)
+DA8 = np.asarray(A.DIAL_ALPHA8, dtype=np.int64)
+CHROME = np.asarray(A.CHROME, dtype=np.int64)
+HUB_GRAD = np.asarray(A.HUB_GRAD, dtype=np.int64)
+
+
+# ---- round 9 (R103): the dial is round 2's soft glass again ----------------------
+def lerp8(b, f, a):
+    """Per 4-bit channel (b * (8 - a) + f * a + 4) >> 3; a = 0 .. 8 (3-bit
+    alpha: shift-adds, no DSP). The dial only."""
+    out = 0
+    for sh in (8, 4, 0):
+        cb = (b >> sh) & 15
+        cf = (f >> sh) & 15
+        out = out | (((cb * (8 - a) + cf * a + 4) >> 3) << sh)
+    return np.asarray(out, dtype=np.int64)
+
+
+def _disc_cov(r2, radius):
+    """Round 2's soft disc edge: coverage in eighths from four compares of
+    X^2 + Y^2 with A.ring_table(radius). The dial only (the signal head's
+    discs stay hard: _disc_a)."""
+    n = np.zeros(r2.shape, dtype=np.int64)
+    for t in A.ring_table(radius):
+        n = n + (r2 <= t)
+    return n << 1
+
+
+def _clip8(a):
+    return np.where(a < 0, 0, np.where(a > 8, 8, a))
 
 
 def gauge_row(y, g, out):
-    """The dial over row y (round 7, flat): the rim's rings, one flat face,
-    the red zone as a flat band, the ticks, the limit pip. Every test is a
-    compare; every pixel takes one palette colour."""
+    """The dial over row y (round 2's, R103): the chrome bezel graded by
+    X + Y, a dark lip, the see-through face (tint(), the scene behind at 1/4
+    plus DIAL_TINT), a soft sheen, the track and overspeed zone, the
+    anti-aliased bold ticks, the limit marker."""
     if not (GY - A.R_BEZEL - 1 <= y <= GY + A.R_BEZEL):
         return out
     Y = 2 * (y - GY) + 1
     X = 2 * (COLS - GX) + 1
     r2 = X * X + Y * Y                     # VHDL: += 4X + 4 a column from Y^2 + (first X)^2
-    behind = out                           # the scene (or the shelf) behind the glass
-    for rad, rgb in A.DIAL_RIM:
-        out = np.where(r2 <= 4 * rad * rad, rgb, out)
-    body = (r2 <= 4 * (A.R_BEZEL - 2) * (A.R_BEZEL - 2)) & (r2 > 4 * (A.R_FACE + 1) * (A.R_FACE + 1))
-    out = np.where(body & (X + Y < -A.ARC_T), A.DIAL_ARC, out)    # the one hard arc, upper left
-    face = r2 <= 4 * A.R_FACE * A.R_FACE
-    out = np.where(face, tint(behind), out)
+    a_bez = _disc_cov(r2, A.R_BEZEL)
+    if not a_bez.any():
+        return out
+    a_face = _disc_cov(r2, A.R_FACE)
+    chrome = CHROME[_clip8((X + Y + 288) >> 6)]
+    face = tint(out)                       # the face darkens the picture, not the chrome
+    out = lerp8(out, chrome, a_bez - a_face)
+    out = lerp8(out, A.LIP_RGB, _disc_cov(r2, A.R_FACE + 1) - a_face)
+    out = lerp8(out, face, a_face)
+    # sheen: the face outside a disc moved down-right
+    Xs = X - 2 * A.SHEEN_DX
+    Ys = Y - 2 * A.SHEEN_DY
+    a_sh = a_face - _disc_cov(Xs * Xs + Ys * Ys, A.SHEEN_R)
+    out = lerp8(out, A.SHEEN_RGB, np.where(a_sh > 0, a_sh, 0) >> 2)
     # the dial: everything but the gap below the 225 and -45 degree rays
     ax = np.where(X < 0, -X, X)
     d = Y - ax
@@ -1315,14 +1352,17 @@ def gauge_row(y, g, out):
     if g.lim_on:
         e_lim = g.lc * Y + g.ls * X                              # cross(d_lim, p), half px << 14
         e_end = A.END_C * Y + A.END_S * X
-        past = e_lim > 0
-        if g.wide:
-            beyond = past | (e_end < 0)
-        else:
-            beyond = past & (e_end < 0)
         lim = e_lim
-        zone = face & (r2 > 4 * A.R_ZONE_IN * A.R_ZONE_IN) & (d < 0) & beyond
-        out = np.where(zone, A.ZONE_RGB, out)
+        a_end = _clip8(4 - ((d * 45) >> 4))
+        a_zone = a_face - _disc_cov(r2, A.R_ZONE_IN)
+        a_zone = np.where(a_zone < a_end, a_zone, a_end)
+        a_zone = np.where(a_zone > 0, a_zone, 0)
+        az = _clip8((e_lim >> 12) + 4)
+        end_side = e_end < 0
+        sel = np.where(end_side, 8, az) if g.wide else np.where(end_side, az, 0)
+        a_red = (a_zone * sel) >> 3
+        out = lerp8(out, A.TRACK_RGB, (a_zone - a_red) >> 1)
+        out = lerp8(out, A.ZONE_RGB, a_red)
     # ticks: the octant ROM at (|X| >> 1, |Y| >> 1), the larger first
     u = ax >> 1
     v = np.where(Y < 0, -Y, Y) >> 1
@@ -1333,53 +1373,53 @@ def gauge_row(y, g, out):
     t = np.where(ok, TICK[np.where(ok, ui, 0), np.where(ok, lo_, 0)], 0)
     tick_rgb = np.full(C.H_ACTIVE, A.TICK_RGB, dtype=np.int64)
     if lim is not None:
+        # a tick is red when its ray is past the limit; the end ray's own tick
+        # (120) counts as inside the zone: 3 px of tolerance on that side
         e_e = A.END_C * Y + A.END_S * X
         past = lim > -(1 << 15)
         stop = e_e < (3 << 15)
         red_t = (past | stop) if g.wide else (past & stop)
         tick_rgb = np.where(red_t, A.TICK_HOT, tick_rgb)
-        # a tick inside the red band stays white on it
-        tick_rgb = np.where(out == A.ZONE_RGB, A.TICK_RGB, tick_rgb)
-    out = np.where(t > 0, tick_rgb, out)
-    # the limit pip: a triangle on the rim pointing in at the limit, a black edge
+    out = lerp8(out, tick_rgb, DA8[t])
+    # the limit marker: a triangle on the bezel pointing in at the limit
     if lim is not None:
         f_lim = g.lc * X - g.ls * Y                              # along the ray, half px << 14
         half = ((f_lim - (A.MARK_TIP << 15)) * A.MARK_K) >> 6
         ae = np.where(lim < 0, -lim, lim)
         on = (f_lim >= ((A.MARK_TIP - 1) << 15)) & (f_lim <= ((A.MARK_BASE + 1) << 15))
-        for grow, rgb in ((1 << 15, 0x000), (0, A.MARK_RGB)):
-            out = np.where(on & (ae <= half + grow), rgb, out)
+        for grow, rgb in (((1 << 15) + (1 << 14), A.MARK_EDGE), (0, A.MARK_RGB)):
+            am = _clip8(((half + grow - ae) >> 12) + 4)
+            out = lerp8(out, rgb, np.where(on, am, 0))
     return out
 
 
 def needle_row(y, g, out):
-    """Round 7b: a bold needle of constant width (2 NEEDLE_HALF px) with a
-    short pointed tip and a short tail, flat orange-red in a 1 px black edge;
-    then the flat black hub and its small cap. The tip's half width is
-    (tip - f) x NEEDLE_TIP_K >> 8: a constant multiply (shift-adds)."""
+    """The needle (round 2's, R103): its soft shadow, then the tapered
+    needle in two tones across it, then the graded hub and its small dark
+    cap, over row y."""
     if not (GY - A.R_NEEDLE - 8 <= y <= GY + A.R_NEEDLE + 8):
         return out
     Y = 2 * (y - GY) + 1
     X = 2 * (COLS - GX) + 1
-    f = g.nc * X - g.ns * Y                                      # along, half px << 14 (1 px = 1 << 15)
-    e = g.nc * Y + g.ns * X                                      # across
-    ae = np.where(e < 0, -e, e)
-    for grow, rgb in ((A.NEEDLE_EDGE_PX, A.NEEDLE_EDGE), (0, A.NEEDLE_RGB)):
-        tip = ((((A.R_NEEDLE + 3 * grow) << 15) - f) * A.NEEDLE_TIP_K) >> 8
-        half = (A.NEEDLE_HALF + grow) << 15
-        half = np.where(tip < half, tip, half)
-        span = f >= -((A.R_TAIL + grow) << 15)
-        out = np.where(span & (ae <= half), rgb, out)
-    # round 8: a 1 px lighter stripe down the centre, stopping 1 px short
-    # of where the tip narrows to it
-    tip = (((A.R_NEEDLE << 15) - f) * A.NEEDLE_TIP_K) >> 8
-    out = np.where((f >= -((A.R_TAIL - 1) << 15)) & (ae <= (3 << 13)) & (tip >= (2 << 15)), A.NEEDLE_HI, out)
+    for sh in (1, 0):
+        Xo = X - 2 * A.NEEDLE_SHADOW[0] * sh
+        Yo = Y - 2 * A.NEEDLE_SHADOW[1] * sh
+        f = g.nc * Xo - g.ns * Yo                                # along, half px << 14
+        e = g.nc * Yo + g.ns * Xo                                # across
+        ae = np.where(e < 0, -e, e)
+        half = (A.NEEDLE_HW0 << 12) - ((f * A.NEEDLE_TAPER) >> 10)
+        a = _clip8(((half - ae) >> 12) + 4)
+        a = np.where((f >= -(A.R_TAIL << 15)) & (f <= (A.R_NEEDLE << 15)), a, 0)
+        if sh:
+            out = lerp8(out, A.NEEDLE_SHADE, (a * 5) >> 3)
+        else:
+            t = _clip8((e >> 12) + 4)                            # two tones, a px blend at the ridge
+            col = lerp8(np.full(C.H_ACTIVE, A.NEEDLE_LO, dtype=np.int64), A.NEEDLE_HI, t)
+            out = lerp8(out, col, a)
     r2 = X * X + Y * Y
-    # the hub: a 2 px ring of the needle's colour in a 1 px black edge, round the black disc
-    out = np.where(r2 <= 4 * (A.R_RING + 1) * (A.R_RING + 1), A.NEEDLE_EDGE, out)
-    out = np.where(r2 <= 4 * A.R_RING * A.R_RING, A.HUB_RING, out)
-    out = np.where(r2 <= 4 * A.R_HUB * A.R_HUB, A.HUB_RGB, out)
-    out = np.where(r2 <= 4 * A.R_CAP * A.R_CAP, A.HUB_DOT, out)
+    hi = np.where((Y + 2 * A.R_HUB) >> 2 < 0, 0, np.where((Y + 2 * A.R_HUB) >> 2 > 9, 9, (Y + 2 * A.R_HUB) >> 2))
+    out = lerp8(out, HUB_GRAD[hi], _disc_cov(r2, A.R_HUB))
+    out = lerp8(out, A.CAP_RGB, _disc_cov(r2, A.R_CAP))
     return out
 
 

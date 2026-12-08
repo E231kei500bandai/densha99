@@ -168,10 +168,9 @@ def test_one_declared_palette():
     ramps += [t for t in A.SIG_LENS]
     tables = ramps + [A.VISOR_TRIM, A.SHELF_TRIM, A.BAR_RIM, A.LAMP_AMBER, A.LAMP_RED, A.LAMP_GREEN, A.SIG_OFF, A.SIG_OFF_HI,
                       tuple(c for h in A.SIG_HALO for c in h),
-                      tuple(c for _, c in A.DIAL_RIM), A.BAND_STRIPE]
-    singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.TICK_RGB, A.TICK_HOT, A.ZONE_RGB,
-               A.MARK_RGB, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.NEEDLE_HI, A.HUB_RGB, A.HUB_DOT, A.HUB_RING,
-               A.DIAL_ARC, A.CALIB_BG, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
+                      A.BAND_STRIPE]
+    # round 9 (R103): the dial is exempt (round 2's soft glass); 96 without it
+    singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.CALIB_BG, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
                hud2.DOOR_BG, hud2.PLAQUE_FILL)
     for t in tables:
         assert set(t) <= P, [hex(c) for c in t if c not in P]
@@ -205,9 +204,10 @@ FLAT_VIEWS = (
 
 @pytest.mark.parametrize("k", range(len(FLAT_VIEWS)))
 def test_every_pixel_of_the_face_is_a_palette_colour(k):
-    """No blend anywhere: over a magenta scene every pixel is the scene or a
-    PALETTE colour (no edge feathering, no glass, no glow), also on the
-    stamp's punch-in and flash frames."""
+    """No blend anywhere but the dial (round 9, R103: round 2's soft dial is
+    exempt): over a magenta scene every other pixel is the scene or a
+    PALETTE colour (no edge feathering, no glow), also on the stamp's
+    punch-in and flash frames."""
     v = FLAT_VIEWS[k]
     P = set(A.PALETTE) | {MAGENTA}
     P |= {int(hud2.tint(c)) for c in P} | {int(hud2.band_glass(c)) for c in P}  # the glass: tested below
@@ -217,9 +217,11 @@ def test_every_pixel_of_the_face_is_a_palette_colour(k):
         for _ in range(A.STAMP_FLASH + 1):
             st = hud2.step(st, v)
             sts.append(st)
+    Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
+    dial = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y - A.GAUGE_CY) + 1) ** 2 <= 4 * (A.R_BEZEL + 3) ** 2      # (and its limit pip)
     for st in sts:
         img = _face(v, st)
-        bad = set(int(c) for c in np.unique(img)) - P
+        bad = set(int(c) for c in np.unique(img[~dial])) - P
         assert not bad, [hex(c) for c in sorted(bad)][:10]
 
 
@@ -243,11 +245,11 @@ def test_the_band_glass_never_carries():
     assert int(hud2.band_glass(0x15C)) == 0x714 and int(hud2.band_glass(0xFFF)) == 0xB44
 
 
-def test_the_dial_face_is_one_blend_ratio():
-    """R95: inside the tick ring every face pixel is tint() of the pixel
-    behind it (the scene, or the shelf below the shelf line) and nothing
-    else; every other colour there is a mark, a figure, the needle or the
-    readout. One uniform ratio, a hard edge: no sheen, no gradient."""
+def test_the_dial_face_is_see_through():
+    """R95, round 9: round 2's glass. Away from the sheen, the ticks, the
+    figures and the needle, a face pixel is tint() of the pixel behind it
+    (the scene, or the shelf below the shelf line): most of the face is, and
+    both the view and the shelf show through."""
     v = CRUISING
     st = _settled(v)
     fs = hud2.frame_setup(v, st)
@@ -257,13 +259,8 @@ def test_the_dial_face_is_one_blend_ratio():
     Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
     r2 = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y - A.GAUGE_CY) + 1) ** 2
     inside = r2 <= 4 * A.R_TICK_MAJOR * A.R_TICK_MAJOR
-    marks = {A.TICK_RGB, A.TICK_HOT, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.NEEDLE_HI, A.HUB_RGB, A.HUB_DOT, A.SHADOW_RGB,
-             A.STYLES["white"]["D"][0], A.STYLES["red"]["L"][0], A.STYLES["grey"]["L"][0]}
     tinted = img == hud2.tint(base)
-    other = ~tinted & inside
-    assert set(int(c) for c in np.unique(img[other])) <= marks
     assert int((tinted & inside).sum()) * 2 > int(inside.sum())
-    # both the view and the shelf show through (the round 2 horizon)
     assert (tinted & inside & (Y < hud2.SHELF_TOP)).any() and (tinted & inside & (Y >= hud2.SHELF_TOP + 4)).any()
 
 
@@ -299,15 +296,15 @@ def _opened(m, k):
     return out
 
 
-def test_no_tick_on_the_dial_is_1_px_wide():
-    """Round 7b: every tick pixel lies in a 2 x 2 square of tick; each
-    major tick (every 20 km/h) holds a 3 x 3 square and runs about 10 px."""
+def test_the_ticks_sit_on_their_rays_and_read_bold():
+    """Round 9: the bold ticks of round 7b, anti-aliased (round 2's three
+    coverage steps): each major tick (every 20 km/h) holds a 3 x 3 square of
+    full coverage at 74 px on its ray, and the ROM uses all three codes."""
     g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
     img, y0 = _gauge_only(g)
     Y, X = np.mgrid[0:img.shape[0], 0:img.shape[1]]
-    face = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y + y0 - A.GAUGE_CY) + 1) ** 2 <= 4 * A.R_FACE ** 2
-    m = (img == A.TICK_RGB) & face                     # (the rim's white arc is not a tick)
-    assert int((m & ~_opened(m, 2)).sum()) == 0
+    face = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y + y0 - A.GAUGE_CY) + 1) ** 2 <= 4 * A.R_TICK_OUT ** 2
+    m = (img == A.TICK_RGB) & face
     for k in range(0, A.FULL_KMH + 1, 20):
         th = A.ANG_ZERO - k * A.ANG_PER_KMH
         s, c = hud2.sincos(th if th >= 0 else th + A.ANG_TURN)
@@ -315,55 +312,53 @@ def test_no_tick_on_the_dial_is_1_px_wide():
         cy = A.GAUGE_CY - ((s * 74) >> A.TRIG_BITS) - y0
         win = m[cy - 7:cy + 8, cx - 7:cx + 8]
         assert _opened(win, 3).any(), k
-        assert int(win.sum()) >= 30, (k, int(win.sum()))
+    assert set(int(c) for c in np.unique(A.TICK_ROM)) == {0, 1, 2, 3}
+    assert A.DIAL_ALPHA8 == (0, 3, 5, 8)
 
 
-def test_the_rim_is_a_moulded_bezel():
-    """Round 8: along every ray 2 px black outside, a 4 px body, 1 px black
-    inside, then the face; the body light steel blue but for one hard white
-    arc on the upper-left quarter (about 80 degrees about the 135 degree
-    ray), the only other tone in it."""
+def _lum(c):
+    return (c >> 8) + ((c >> 4) & 15) + (c & 15)
+
+
+def test_the_rim_is_round_2s_chrome():
+    """Round 9 (R103): no hard black rings; the bezel is chrome graded by
+    X + Y (bright upper left, dark lower right) with a soft outer edge."""
     g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
     img, y0 = _gauge_only(g)
-    steel = [0x000] * 2 + [0x9BD] * 4 + [0x000]
-    left = list(img[A.GAUGE_CY - y0, A.GAUGE_CX - A.R_BEZEL:A.GAUGE_CX - A.R_FACE])
-    assert left == steel, [hex(c) for c in left]
-    right = list(img[A.GAUGE_CY - y0, A.GAUGE_CX + A.R_FACE:A.GAUGE_CX + A.R_BEZEL][::-1])
-    assert right == steel, [hex(c) for c in right]
-    k = 62                                             # 135 degrees: (-62, -62) is 87.7 px out
-    assert img[A.GAUGE_CY - k - y0, A.GAUGE_CX - k] == A.DIAL_ARC
-    Y, X = np.mgrid[0:img.shape[0], 0:img.shape[1]]
-    r2 = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y + y0 - A.GAUGE_CY) + 1) ** 2
-    body = (r2 <= 4 * (A.R_BEZEL - 2) ** 2) & (r2 > 4 * (A.R_FACE + 1) ** 2)
-    arc = (img == A.DIAL_ARC) & body
-    ang = np.degrees(np.arctan2(-(Y[arc] + y0 - A.GAUGE_CY + 0.5), X[arc] - A.GAUGE_CX + 0.5))
-    assert 90 < ang.min() and ang.max() < 180 and 70 <= ang.max() - ang.min() <= 90, (ang.min(), ang.max())
-    assert set(int(c) for c in np.unique(img[body])) == {0x9BD, A.DIAL_ARC}
+    k = 62                                              # 87.7 px out on the 135 and 315 degree rays
+    ul = int(img[A.GAUGE_CY - k - y0, A.GAUGE_CX - k])
+    lr = int(img[A.GAUGE_CY + k - 1 - y0, A.GAUGE_CX + k - 1])
+    assert _lum(ul) > _lum(lr) + 12, (hex(ul), hex(lr))
+    row = img[A.GAUGE_CY - y0, A.GAUGE_CX - A.R_BEZEL - 1:A.GAUGE_CX - A.R_FACE]
+    assert 0x000 not in set(int(c) for c in row)
+    diag = [int(img[A.GAUGE_CY - y0 - k, A.GAUGE_CX - k]) for k in range(60, 70)]
+    soft = [c for c in diag if c != MAGENTA and c not in A.CHROME]       # the outer edge: a blend
+    assert soft, [hex(c) for c in diag]
 
 
-def test_the_needle_is_bold_and_even():
-    """Round 7b: 4 px of needle colour across its shaft all along, in a 1 px
-    black edge; round 8: a lighter stripe of 1 or 2 px down its centre."""
+def test_the_needle_tapers_and_reads():
+    """Round 9: round 2's needle, tapering from the hub to the tip in two
+    warm tones over a soft shadow; at 60 km/h each row of the shaft holds at
+    least 2 px of near-opaque needle, never wider towards the tip."""
     th = A.ANG_ZERO - 60 * A.ANG_PER_KMH              # 60 km/h: straight up
     s, c = hud2.sincos(th)
     g = hud2.Gauge(c, s, 0, 0, False, False)
-    for y in range(A.GAUGE_CY - A.R_NEEDLE + A.NEEDLE_TIP + 1, A.GAUGE_CY - A.R_RING - 2):
-        row = hud2.needle_row(y, g, np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
-        n = np.nonzero((row == A.NEEDLE_RGB) | (row == A.NEEDLE_HI))[0]
-        assert len(n) == 2 * A.NEEDLE_HALF and n[-1] - n[0] == len(n) - 1, (y, n)
-        assert row[n[0] - 1] == 0x000 and row[n[-1] + 1] == 0x000, y
-        hi = np.nonzero(row == A.NEEDLE_HI)[0]
-        assert 1 <= len(hi) <= 2 and n[0] < hi[0] and hi[-1] < n[-1], (y, hi)
+    widths = []
+    for y in range(A.GAUGE_CY - A.R_NEEDLE + 6, A.GAUGE_CY - A.R_HUB - 1):
+        row = hud2.needle_row(y, g, np.full(C.H_ACTIVE, 0x000, dtype=np.int64))
+        widths.append(int((((row >> 8) & 15) >= 11).sum()))
+    assert min(widths) >= 2 and all(a <= b for a, b in zip(widths, widths[1:])), widths
 
 
-def test_the_hub_is_ringed():
-    """Round 8: the black hub disc in a 2 px ring of the needle's colour, in
-    a 1 px black edge (along the row through the hub, left of centre)."""
-    s, c = hud2.sincos(A.ANG_ZERO - 60 * A.ANG_PER_KMH)  # the needle straight up
-    row = hud2.needle_row(A.GAUGE_CY, hud2.Gauge(c, s, 0, 0, False, False),
-                          np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
-    seg = list(row[A.GAUGE_CX - A.R_RING - 2:A.GAUGE_CX - A.R_HUB + 1])
-    assert seg == [MAGENTA, 0x000, A.HUB_RING, A.HUB_RING, 0x000], [hex(c) for c in seg]
+def test_the_hub_is_quiet():
+    """Round 9: round 2's small graded hub and its dark cap; no orange ring
+    (R103)."""
+    s, c = hud2.sincos(A.ANG_ZERO - 60 * A.ANG_PER_KMH)
+    g = hud2.Gauge(c, s, 0, 0, False, False)
+    row = hud2.needle_row(A.GAUGE_CY, g, np.full(C.H_ACTIVE, 0x000, dtype=np.int64))
+    assert int(row[A.GAUGE_CX]) == A.CAP_RGB
+    seg = row[A.GAUGE_CX - A.R_HUB - 3:A.GAUGE_CX]
+    assert not any(((int(x) >> 8) & 15) >= 12 and ((int(x) >> 4) & 15) <= 6 for x in seg), [hex(x) for x in seg]
 
 
 def test_lamp_legends_are_upright_and_g_is_not_6():

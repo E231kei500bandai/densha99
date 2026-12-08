@@ -527,6 +527,15 @@ def parts_3way(frames, rnd):
     save(np.concatenate(pics, axis=0), "lamps_3x", rnd)
 
 
+def dial_3way(frames, rnd):
+    """Round 9 (R103): the dial at 3x over the same scene: rounds 2, 8 and this."""
+    g = (slice(400, 600), slice(600, 800))
+    gap = np.zeros((600, 12, 3), dtype=np.uint8)
+    crs = (_r2("cruising"), _png(8, "cruising"), frames["cruising"])
+    save(_cap(np.concatenate([_zoom(crs[0][g], 3), gap, _zoom(crs[1][g], 3), gap, _zoom(crs[2][g], 3)], axis=1),
+              "the dial at 3x: round 2, round 8, round {} (left to right)".format(rnd)), "dial_3x", rnd)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--round", type=int, default=1)
@@ -537,12 +546,17 @@ def main(argv):
     pics = []
     frames = {}
     for name, cap, v, st in moments(views, sts):
-        if a.only and a.only not in (name, "r7", "r8"):
+        if a.only and a.only not in (name, "r7", "r8", "r9"):
             continue
         img = rgb8(frame(v, st))
         save(img, name, a.round)
         pics.append((cap, img))
         frames[name] = img
+    if a.only == "r9":
+        vs_round(frames, 8, a.round)
+        vs_round(frames, 2, a.round)
+        dial_3way(frames, a.round)
+        return 0
     if a.only == "r8":
         vs_round(frames, 7, a.round)
         vs_round(frames, 2, a.round)
