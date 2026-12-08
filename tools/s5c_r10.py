@@ -480,6 +480,175 @@ def sight(cv, geom):
             cv.rect(lx0 - g, mid - g, lx1 + g, mid + 1 + g, col)
 
 
+
+# ------------------------------------------------------------------ candidate E (R107)
+# a heavy condensed arcade numeral face, 7 x 14 with 2 px strokes (original),
+# leaned 1 px every 4 rows (14 degrees) on its own grid before any scaling
+_NUM = {
+    "0": [" ##### ", "#######"] + ["##   ##"] * 10 + ["#######", " ##### "],
+    "1": ["  ###  ", " ####  ", "#####  "] + ["  ###  "] * 9 + ["#######", "#######"],
+    "2": [" ##### ", "#######", "##   ##", "     ##", "     ##", "    ###", "   ### ", "  ###  ", " ###   ",
+          "###    ", "##     ", "##     ", "#######", "#######"],
+    "3": ["###### ", "#######", "     ##", "     ##", "     ##", "  #### ", "  #### ", "     ##", "     ##",
+          "     ##", "     ##", "##   ##", "#######", " ##### "],
+    "4": ["    ###", "   ####", "  ## ##", "  ## ##", " ##  ##", " ##  ##", "##   ##", "#######", "#######",
+          "     ##", "     ##", "     ##", "     ##", "     ##"],
+    "5": ["#######", "#######", "##     ", "##     ", "##     ", "###### ", "#######", "     ##", "     ##",
+          "     ##", "     ##", "##   ##", "#######", " ##### "],
+    "6": [" ##### ", "#######", "##   ##", "##     ", "##     ", "###### ", "#######", "##   ##", "##   ##",
+          "##   ##", "##   ##", "##   ##", "#######", " ##### "],
+    "7": ["#######", "#######", "     ##", "     ##", "    ## ", "    ## ", "   ##  ", "   ##  "] + ["  ##   "] * 6,
+    "8": [" ##### ", "#######", "##   ##", "##   ##", "##   ##", " ##### ", " ##### ", "##   ##", "##   ##",
+          "##   ##", "##   ##", "##   ##", "#######", " ##### "],
+    "9": [" ##### ", "#######", "##   ##", "##   ##", "##   ##", "##   ##", "#######", " ######", "     ##",
+          "     ##", "     ##", "##   ##", "#######", " ##### "],
+    "P": ["###### ", "#######", "##   ##", "##   ##", "##   ##", "##   ##", "#######", "###### "] + ["##     "] * 6,
+    "B": ["###### ", "#######", "##   ##", "##   ##", "##   ##", "###### ", "###### ", "##   ##", "##   ##",
+          "##   ##", "##   ##", "##   ##", "#######", "###### "],
+    ":": ["  "] * 3 + ["##"] * 2 + ["  "] * 4 + ["##"] * 2 + ["  "] * 3,
+    ".": ["  "] * 12 + ["##"] * 2,
+    "+": ["     "] * 4 + ["  #  "] * 2 + ["#####"] + ["  #  "] * 2 + ["     "] * 5,
+    " ": ["   "] * 14,
+}
+NUM = {k: np.array([[c == "#" for c in r] for r in v], dtype=bool) for k, v in _NUM.items()}
+
+
+def num_mask(s, scale=1):
+    """Numbers in the E face: leaned 1 px every 4 rows, then scaled."""
+    return slant(text_mask(s, 1, gap=1, font=NUM), 4).repeat(scale, 0).repeat(scale, 1)
+
+
+def bands3(n, cols):
+    a = n // 3
+    return (cols[0],) * a + (cols[1],) * (n - 2 * a) + (cols[2],) * a
+
+
+HERO_F = (0xFF0, 0xFC0, 0xF80)          # yellow to orange
+CLOCK_F = (0xFFF, 0xCEF, 0x9CF)          # white to pale blue
+P_F = (0xBFB, 0x0F0, 0x0B0)
+B_F = (0xFD0, 0xF80, 0xD40)
+BHOT_F = (0xF88, 0xF11, 0xB00)
+
+
+def num(cv, s, x, y, cols, scale=1, align="l"):
+    m = num_mask(s, scale)
+    return cv.text(None, x, y, bands3(m.shape[0], cols), outline=True, shadow=1, align=align, mask=m)
+
+
+def label(cv, s, x, y, col, align="l"):
+    """Heavy caps, a slight lean (1 px over the 7 rows), a hard black outline and shadow."""
+    m = slant(text_mask(s, 1, bold=True, gap=1), 6)
+    return cv.text(None, x, y, col, outline=True, shadow=1, align=align, mask=m)
+
+
+def lamp_e(cv, x, y, w, text, on, fam):
+    """Lamps as before, upright legends; unlit, a 1 px frame in the dim legend colour."""
+    lit = A.LAMP_AMBER if fam == "amber" else A.LAMP_RED
+    lamp(cv, x, y, w, text, on, fam)
+    if not on:
+        cv.rect(x, y, x + w, y + 1, lit[5])
+        cv.rect(x, y + 10, x + w, y + 11, lit[5])
+        cv.rect(x, y, x + 1, y + 11, lit[5])
+        cv.rect(x + w - 1, y, x + w, y + 11, lit[5])
+
+
+def strip_e(cv, view, val):
+    signal(cv, view.aspect)
+    label(cv, ("CLEAR", "CAUTION", "STOP")[int(view.aspect)], 52, 4, (GRN, YEL, RED)[int(view.aspect)])
+    label(cv, "LIMIT", 52, 22, ORG)
+    num(cv, "{:02x}".format(view.limit_bcd & 0xFF), 90, 19, (0xFFF, 0xFFF, 0xCCC))
+    label(cv, "KM/H", 112, 26, CYN)
+    name = text_mask(hud2.TRAIN)
+    cv.rect(200 - (name.shape[1] >> 1) - 2, 1, 200 + ((name.shape[1] + 1) >> 1) + 2, 10, CYN)
+    cv.text(hud2.TRAIN, 200, 2, 0x000, align="c")
+    label(cv, ("NEXT", "AT")[val("arrived")], 146, 15, YEL)
+    label(cv, hud2.STATIONS[view.leg], 146, 27, WHT)
+    d = digits(view.dist_bcd & 0xFFFF, 4, top=3).replace(" ", "")
+    num(cv, d, 268, 10, HERO_F, scale=2, align="r")
+    label(cv, "M", 272, 29, YEL)
+    t = view.time_bcd
+    ts = ("+" if view.time_late else "") + "{:x}:{:x}{:x}.{:x}".format((t >> 12) & 15, (t >> 8) & 15,
+                                                                     (t >> 4) & 15, t & 15)
+    label(cv, "TIME", 290, 4, RED)
+    num(cv, ts, 396, 2, CLOCK_F, align="r")
+    label(cv, "SCORE", 290, 24, GRN)
+    num(cv, "{:06x}".format(view.score_bcd & 0xFFFFFF), 396, 21, (0xFFF, 0xFFF, 0xDDD), align="r")
+
+
+def shelf_e(cv, view, val, blink):
+    y0 = SHELF
+    label(cv, "POWER", 4, y0 + 2, GRN)
+    num(cv, "P{:x}".format(view.p_notch), 4, y0 + 14, P_F)
+    bx = 40
+    for i in range(6):
+        h = 6 + 2 * i
+        on = view.p_notch > i
+        cv.rect(bx + i * 10, y0 + 30 - h, bx + i * 10 + 8, y0 + 30, A.BAR_P[1] if on else 0x031)
+        if on:
+            cv.rect(bx + i * 10, y0 + 30 - h, bx + i * 10 + 8, y0 + 31 - h, A.BAR_P[0])
+    x = 4
+    for x0, x1, text, flag, lit, bl in hud2.LAMPS:
+        if flag in ("power_cut", "gap_p"):
+            w = lamp_w(text)
+            lamp_e(cv, x, y0 + 36, w, text, val(flag) == 1 and (blink or not bl), "amber")
+            x += w + 3
+    xb = 108
+    label(cv, "BRAKE", xb, y0 + 2, ORG)
+    num(cv, "B{:x}".format(view.b_notch), xb, y0 + 14, BHOT_F if view.b_notch >= 7 else B_F)
+    bx = xb + 34
+    for i in range(8):
+        h = 4 + 2 * i
+        on = view.b_notch > i
+        cv.rect(bx + i * 10, y0 + 30 - h, bx + i * 10 + 8, y0 + 30, A.BAR_B[i][1] if on else 0x310)
+        if on:
+            cv.rect(bx + i * 10, y0 + 30 - h, bx + i * 10 + 8, y0 + 31 - h, A.BAR_B[i][0])
+    x = xb
+    for x0, x1, text, flag, lit, bl in hud2.LAMPS:
+        if flag in ("gap_b", "ats", "overspeed"):
+            w = lamp_w(text)
+            lamp_e(cv, x, y0 + 36, w, text, val(flag) == 1 and (blink or not bl),
+                   "amber" if lit is A.LAMP_AMBER else "red")
+            x += w + 3
+    xe = 234
+    label(cv, "EMERGENCY", xe, y0 + 2, RED)
+    on = view.eb_dump == 1 and blink
+    plate = np.zeros((20, 62), dtype=bool)
+    for r in range(20):
+        o = (19 - r) // 3
+        plate[r, o:o + 56] = True
+    cv.put(plate, xe + 2, y0 + 13, A.LAMP_RED[0] if on else A.LAMP_RED[4])
+    if on:
+        top = plate.copy()
+        top[5:] = False
+        cv.put(top, xe + 2, y0 + 13, A.LAMP_RED[2])
+    else:
+        cv.put(plate & ~np.pad(plate, 1)[2:, 1:-1] | plate & ~np.pad(plate, 1)[:-2, 1:-1], xe + 2, y0 + 13,
+               A.LAMP_RED[5])
+    m = slant(text_mask("EB", 1, bold=True, gap=1), 4).repeat(2, 0).repeat(2, 1)
+    cv.text(None, xe + 33, y0 + 16, WHT if on else A.LAMP_RED[5], outline=on, shadow=1 if on else 0,
+            align="c", mask=m)
+    lamp_e(cv, xe + 10, y0 + 36, lamp_w("ARMED"), "ARMED", val("eb_armed") == 1 and blink, "amber")
+
+
+def sky_above(heading):
+    """Rows 0 .. 79 as the procedural sky would continue them: the gradient
+    extended above VIEW_TOP (t negative, each 6-bit channel clamped at 0
+    and 63), the clouds and their tint by the same per-row terms, the same
+    dither: what the board's sky layer computes if asked for those rows."""
+    from densha.gpu import sky
+    orig = sky.gradient
+
+    def grad(y):
+        t = y - G.VIEW_TOP
+        return tuple(min(63, max(0, sky.TOP6[c] + (((sky.BOT6[c] - sky.TOP6[c]) * t * sky.GRAD_K) >> sky.GRAD_SHIFT)))
+                     for c in range(3))
+    sky.gradient = grad
+    try:
+        return np.stack([sky.row(y, heading) for y in range(G.VIEW_TOP)])
+    finally:
+        sky.gradient = orig
+
+
 def compose(view, st, cand):
     """One 800 x 600 frame of candidate `cand`."""
     from densha import tables
@@ -490,9 +659,12 @@ def compose(view, st, cand):
     for y, r in rows.items():
         base[y] = r
     scene_l = base[::2, ::2].copy()
-    if cand == "D":                                     # the sky's first row continues up behind the strip
-        scene_l[:STRIP] = scene_l[STRIP]
+    if cand in ("D", "E2"):                             # the view's top row held up behind the strip
         base[:2 * STRIP] = base[2 * STRIP]
+        scene_l = base[::2, ::2].copy()
+    if cand == "E":                                     # the sky as the sky layer would continue it
+        base[:2 * STRIP] = sky_above(buf.heading)
+        scene_l = base[::2, ::2].copy()
     cv = Canvas(scene_l)
     blink = (view.frame_ctr >> hud2.BLINK_BIT) & 1
     derived = hud2._derived(view, st)
@@ -503,7 +675,7 @@ def compose(view, st, cand):
     fr.view, fr.derived = view, derived
     val = hud2._val_fn(fr, derived)
     # the bands
-    if cand != "D":
+    if cand not in ("D", "E", "E2"):
         cv.rect(0, 0, W, STRIP, 0x000)
     shelf_col = 0x555 if cand == "C" else 0x000
     cv.rect(0, SHELF, W, H, shelf_col)
@@ -512,12 +684,16 @@ def compose(view, st, cand):
     if rf.sight:
         far, near, xl, xr = scene.sight(look.eye_h)
         sight(cv, (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2))
-    strip(cv, view, val, cand)
-    blocks = shelf(Canvas(scene_l), view, val, blink, cand)       # dry run for the blocks
-    if cand == "C":
-        for x0, y0, x1, y1 in blocks:
-            cv.rect(x0, y0, x1, y1, 0x000)
-    shelf(cv, view, val, blink, cand)
+    if cand in ("E", "E2"):
+        strip_e(cv, view, val)
+        shelf_e(cv, view, val, blink)
+    else:
+        strip(cv, view, val, cand)
+        blocks = shelf(Canvas(scene_l), view, val, blink, cand)       # dry run for the blocks
+        if cand == "C":
+            for x0, y0, x1, y1 in blocks:
+                cv.rect(x0, y0, x1, y1, 0x000)
+        shelf(cv, view, val, blink, cand)
     if cand == "B":
         coarse_dial(cv, view, val)
     stamp(cv, view, st, val, blink)
@@ -525,19 +701,32 @@ def compose(view, st, cand):
     on = cv.on.repeat(2, 0).repeat(2, 1)
     out = np.where(on, big, base)
     if cand != "B":
-        out = fine_dial(out, view, st, val, cv)
+        out = fine_dial(out, view, st, val, cv, e=cand in ("E", "E2"))
         # the stamp and the bar over the dial's rows never meet (rows 80 .. 147)
     return out
 
 
-def fine_dial(out, view, st, val, cv):
+def fine_dial(out, view, st, val, cv, e=False):
     """Candidates A, C, D: round 9's dial (round 2's chrome ring and glass,
     its figures) at full resolution, with the coarse hero speed in it."""
     fs = hud2.frame_setup(view, st)
     figs = fs.runs[-len(hud2.FIG_RUNS):]
     sp = digits(view.speed_bcd & 0xFFF, 3, top=2).replace(" ", "")
     hero = Canvas(cv.scene)
-    hero.text(None, GXL, GYL + 5, WHT, outline=True, align="c", mask=text_mask(sp, 3, gap=1, font=HERO))
+    if e:
+        # E: the 0 and 120 figures move just outside the bezel, so the speed
+        # (hero face x2, 28 rows) has the face's lower half to itself; KM/H above the hub
+        figs = [r for (k, _), r in zip(hud2.FIG_RUNS, figs) if k not in (0, 120)]
+        lim = val("lim")
+        for k, xo in ((0, -1), (120, 1)):
+            a = math.radians(225 - 2.25 * k)
+            rr = 51
+            hero.text(None, GXL + int(round(rr * math.cos(a))), GYL - int(round(rr * math.sin(a))) - 3,
+                      RED if 0 < lim < k else WHT, outline=True, align="c", mask=text_mask(str(k)))
+        num(hero, sp, GXL + 1, GYL + 6, HERO_F, scale=2, align="c")
+        label(hero, "KM/H", GXL + 1, GYL - 17, CYN, align="c")
+    else:
+        hero.text(None, GXL, GYL + 5, WHT, outline=True, align="c", mask=text_mask(sp, 3, gap=1, font=HERO))
     hb = hero.rgb.repeat(2, 0).repeat(2, 1)
     ho = hero.on.repeat(2, 0).repeat(2, 1)
     for y in range(A.GAUGE_CY - A.R_BEZEL - 2, min(A.GAUGE_CY + A.R_BEZEL + 2, C.V_ACTIVE)):
@@ -551,9 +740,10 @@ def fine_dial(out, view, st, val, cv):
 
 # ------------------------------------------------------------------ pictures
 VIEWS = ("cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop")
-CANDS = ("A", "B", "C", "D")
+CANDS = ("A", "B", "C", "D", "E")
 CAPS = {"A": "A: coarse, dial kept", "B": "B: coarse, dial coarse", "C": "C: as A, grey shelf, tight black blocks",
-        "D": "D: as A, no top band (the sky continues)"}
+        "D": "D: as A, no top band (the view's top row held)",
+        "E": "E: D's layout, slanted banded numbers, the sky continued"}
 
 
 def main():
@@ -567,6 +757,8 @@ def main():
             img = L.rgb8(compose(v, st, c))
             L.save(img, "{}_{}".format(c, name), 10)
             frames[(c, name)] = img
+        if name in ("cruising", "brake_zone"):
+            L.save(L.rgb8(compose(v, st, "E2")), "E2_{}".format(name), 10)
     rows = []
     for name in VIEWS:
         cells = [L._cap(L._png(9, name), "{}: round 9".format(name))]
