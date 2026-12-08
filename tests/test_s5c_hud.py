@@ -154,24 +154,28 @@ MAGENTA = 0xF0F                 # a scene colour no palette holds
 
 
 def test_one_declared_palette():
-    """Every colour table of the face is drawn from PALETTE (PALETTE_N flat
-    colours), and every ramp is at most three hard bands."""
+    """Every colour table of the face is drawn from PALETTE (PALETTE_N
+    colours, declared), and every ramp is at most MAX_STEPS (3) hard bands:
+    round 2's tones come back stepped (R98), never as a smooth ramp."""
     P = set(A.PALETTE)
-    assert len(P) == A.PALETTE_N == 26 and MAGENTA not in P
-    tables = [A.STYLES[n][s] for n in A.STYLE_NAMES for s in ("L", "M", "D")]
-    tables += list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()) + [A.FLASH_FILL]
-    tables += [A.VISOR_TRIM, A.SHELF_TRIM, A.SEG_B, A.LAMP_AMBER, A.LAMP_RED, A.SIG_LIT, A.SIG_HI,
-               A.SIG_OFF, tuple(c for _, c in A.DIAL_RIM)]
-    singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.DIAL_FACE, A.TICK_RGB, A.TICK_HOT, A.ZONE_RGB,
-               A.MARK_RGB, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.HUB_RGB, A.HUB_DOT, A.SEG_P, A.SEG_OFF, A.SEG_EDGE,
+    assert len(P) == A.PALETTE_N == 91 and MAGENTA not in P and A.MAX_STEPS == 3
+    ramps = [A.STYLES[n][s] for n in A.STYLE_NAMES for s in ("L", "M", "D", "K")]
+    ramps += list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()) + [A.FLASH_FILL]
+    ramps += [A.bar_rows(t, 34) for t in (A.BAR_P, A.BAR_OFF) + A.BAR_B]
+    ramps += [t for t in A.SIG_LENS]
+    tables = ramps + [A.VISOR_TRIM, A.SHELF_TRIM, A.BAR_RIM, A.LAMP_AMBER, A.LAMP_RED, A.LAMP_GREEN, A.SIG_OFF, A.SIG_OFF_HI,
+                      tuple(c for h in A.SIG_HALO for c in h),
+                      tuple(x for _, c in A.DIAL_RIM for x in (c if isinstance(c, tuple) else (c,)))]
+    singles = (A.VISOR_TONE, A.PANEL_FILL, A.PANEL_EDGE, A.TICK_RGB, A.TICK_HOT, A.ZONE_RGB,
+               A.MARK_RGB, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.HUB_RGB, A.HUB_DOT,
                A.LAMP_OFF, A.CALIB_BG, A.CALIB_GRID, A.SHADOW_RGB, hud2.SIGHT_RGB, hud2.SIGHT_KEY,
                hud2.DOOR_BG, hud2.PLAQUE_FILL)
     for t in tables:
         assert set(t) <= P, [hex(c) for c in t if c not in P]
     for c in singles:
         assert c in P, hex(c)
-    for t in list(A.RANK_FACE.values()) + list(A.STAMP_FILL.values()):
-        assert sum(1 for a, b in zip(t, t[1:]) if a != b) <= 2
+    for t in ramps:
+        assert len(set(t)) <= A.MAX_STEPS and sum(1 for a, b in zip(t, t[1:]) if a != b) <= A.MAX_STEPS - 1
 
 
 def _face(v, st=None):
@@ -203,6 +207,7 @@ def test_every_pixel_of_the_face_is_a_palette_colour(k):
     stamp's punch-in and flash frames."""
     v = FLAT_VIEWS[k]
     P = set(A.PALETTE) | {MAGENTA}
+    P |= {int(hud2.tint(c)) for c in P}             # the dial's see-through face (R95): tested below
     sts = [None]
     if v.banner:
         st = hud2.settle(v.replace(banner=Banner.BN_NONE), 4)
@@ -215,18 +220,37 @@ def test_every_pixel_of_the_face_is_a_palette_colour(k):
         assert not bad, [hex(c) for c in sorted(bad)][:10]
 
 
-def test_the_dial_face_is_one_colour():
-    """Inside the tick ring the face is DIAL_FACE; every other colour there
-    is a mark, a figure, the needle or the readout."""
-    img = _face(CRUISING)
+def test_the_tint_never_carries():
+    """The face keeps 1/4 of each channel plus DIAL_TINT: no channel overflows
+    into the next, so the ratio is the same for every colour behind."""
+    v = np.arange(4096, dtype=np.int64)
+    t = hud2.tint(v)
+    for sh in (8, 4, 0):
+        assert np.array_equal((t >> sh) & 15, ((v >> sh) & 15 >> 0) // 4 + ((A.DIAL_TINT >> sh) & 15))
+
+
+def test_the_dial_face_is_one_blend_ratio():
+    """R95: inside the tick ring every face pixel is tint() of the pixel
+    behind it (the scene, or the shelf below the shelf line) and nothing
+    else; every other colour there is a mark, a figure, the needle or the
+    readout. One uniform ratio, a hard edge: no sheen, no gradient."""
+    v = CRUISING
+    st = _settled(v)
+    fs = hud2.frame_setup(v, st)
+    img = _face(v, st)
+    base = np.stack([hud2.background(y, fs) if (y < hud2.VISOR_ROWS or y >= hud2.SHELF_TOP)
+                     else np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64) for y in range(C.V_ACTIVE)])
     Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
     r2 = (2 * (X - A.GAUGE_CX) + 1) ** 2 + (2 * (Y - A.GAUGE_CY) + 1) ** 2
     inside = r2 <= 4 * A.R_TICK_MAJOR * A.R_TICK_MAJOR
     marks = {A.TICK_RGB, A.TICK_HOT, A.NEEDLE_RGB, A.NEEDLE_EDGE, A.HUB_RGB, A.HUB_DOT, A.SHADOW_RGB,
              A.STYLES["white"]["D"][0], A.STYLES["red"]["L"][0], A.STYLES["grey"]["L"][0]}
-    cols = set(int(c) for c in np.unique(img[inside]))
-    assert cols - marks == {A.DIAL_FACE}, [hex(c) for c in cols - marks]
-    assert int((img[inside] == A.DIAL_FACE).sum()) * 2 > int(inside.sum())
+    tinted = img == hud2.tint(base)
+    other = ~tinted & inside
+    assert set(int(c) for c in np.unique(img[other])) <= marks
+    assert int((tinted & inside).sum()) * 2 > int(inside.sum())
+    # both the view and the shelf show through (the round 2 horizon)
+    assert (tinted & inside & (Y < hud2.SHELF_TOP)).any() and (tinted & inside & (Y >= hud2.SHELF_TOP + 4)).any()
 
 
 @pytest.mark.parametrize("v", [CRUISING, STATION_STOP, PERFECT_STOP.replace(mode=Mode.M_RESULT)])
@@ -240,9 +264,92 @@ def test_the_strip_ends_on_one_straight_row(v):
     assert int((img[80:120] != MAGENTA).sum()) == 0
 
 
-def test_every_lamp_is_a_rectangle_and_a_lit_lens_is_one_colour():
-    """A lamp is rectangles only (no slope, no chamfer); a lit lens is one
-    colour apart from its legend (black) and its 1 px highlight."""
+def _gauge_only(g):
+    """The dial alone (gauge_row) over a magenta scene, rows of its box."""
+    y0, y1 = A.GAUGE_CY - A.R_BEZEL - 1, A.GAUGE_CY + A.R_BEZEL + 1
+    return np.stack([hud2.gauge_row(y, g, np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
+                     for y in range(y0, y1)]), y0
+
+
+def _opened(m, k):
+    """Pixels of mask m that lie in some k x k square wholly inside m."""
+    h, w = m.shape
+    sq = np.ones((h - k + 1, w - k + 1), dtype=bool)
+    for dy in range(k):
+        for dx in range(k):
+            sq &= m[dy:h - k + 1 + dy, dx:w - k + 1 + dx]
+    out = np.zeros_like(m)
+    for dy in range(k):
+        for dx in range(k):
+            out[dy:h - k + 1 + dy, dx:w - k + 1 + dx] |= sq
+    return out
+
+
+def test_no_tick_on_the_dial_is_1_px_wide():
+    """Round 7b: every tick pixel lies in a 2 x 2 square of tick; each
+    major tick (every 20 km/h) holds a 3 x 3 square and runs about 10 px."""
+    g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
+    img, y0 = _gauge_only(g)
+    m = img == A.TICK_RGB
+    assert int((m & ~_opened(m, 2)).sum()) == 0
+    for k in range(0, A.FULL_KMH + 1, 20):
+        th = A.ANG_ZERO - k * A.ANG_PER_KMH
+        s, c = hud2.sincos(th if th >= 0 else th + A.ANG_TURN)
+        cx = A.GAUGE_CX + ((c * 74) >> A.TRIG_BITS)
+        cy = A.GAUGE_CY - ((s * 74) >> A.TRIG_BITS) - y0
+        win = m[cy - 7:cy + 8, cx - 7:cx + 8]
+        assert _opened(win, 3).any(), k
+        assert int(win.sum()) >= 30, (k, int(win.sum()))
+
+
+def test_the_rim_is_bold():
+    """Along the rays: 2 px black outside, a 4 px ring (white upper left,
+    blue-grey lower right), 1 px black inside, then the face."""
+    g = hud2.Gauge(1 << 14, 0, 0, 0, False, False)
+    img, y0 = _gauge_only(g)
+    left = list(img[A.GAUGE_CY - y0, A.GAUGE_CX - A.R_BEZEL:A.GAUGE_CX - A.R_FACE])
+    assert left == [0x000] * 2 + [0xFFF] * 4 + [0x000], [hex(c) for c in left]
+    right = list(img[A.GAUGE_CY - y0, A.GAUGE_CX + A.R_FACE:A.GAUGE_CX + A.R_BEZEL][::-1])
+    assert right == [0x000] * 2 + [0x9BD] * 4 + [0x000], [hex(c) for c in right]
+
+
+def test_the_needle_is_bold_and_even():
+    """Round 7b: 4 px of needle colour across its shaft all along, in a 1 px
+    black edge; never more than that anywhere (no taper to a hairline)."""
+    th = A.ANG_ZERO - 60 * A.ANG_PER_KMH              # 60 km/h: straight up
+    s, c = hud2.sincos(th)
+    g = hud2.Gauge(c, s, 0, 0, False, False)
+    for y in range(A.GAUGE_CY - A.R_NEEDLE + A.NEEDLE_TIP + 1, A.GAUGE_CY - A.R_HUB - 1):
+        row = hud2.needle_row(y, g, np.full(C.H_ACTIVE, MAGENTA, dtype=np.int64))
+        n = np.nonzero(row == A.NEEDLE_RGB)[0]
+        assert len(n) == 2 * A.NEEDLE_HALF and n[-1] - n[0] == len(n) - 1, (y, n)
+        assert row[n[0] - 1] == 0x000 and row[n[-1] + 1] == 0x000, y
+
+
+def test_lamp_legends_are_upright_and_g_is_not_6():
+    """Round 7b: the lamps' face K is upright; its G has a flat top and an
+    open right side above the spur (a 6 has neither), and differs from the 6
+    in at least 20 pixels; its O has square sides (a rounded rectangle)."""
+    f = A.FONTS["K"]
+    assert set(f.off) == {0}
+    g = f.rom[f.slots[A.CODES["G"]]]
+    six = f.rom[f.slots[A.CODES["6"]]]
+    assert int((g != six).sum()) >= 20
+    ink = np.nonzero(g.any(axis=0))[0]
+    right = ink[-1]
+    assert g[0, right] and not g[2:4, right].any()
+    o = f.rom[f.slots[A.CODES["O"]]]
+    lo, hi = np.nonzero(o.any(axis=0))[0][[0, -1]]
+    assert o[2:8, lo].all() and o[2:8, hi].all()
+    for lab in ("P-CUT", "GAP", "ATS", "OVERSPEED", "ARMED"):
+        assert A.text_width("K", lab) <= 100, lab
+    assert resources.in_luts(f.rom.size, 1)          # the K face costs no block RAM
+
+
+def test_every_lamp_is_a_rectangle_and_a_lit_lamp_looks_lit():
+    """A lamp is rectangles only (no slope, no chamfer). Lit (R98, backlit):
+    its lens is its body, a 1 px highlight, a brighter core band and the
+    black legend, nothing else, and a 1 px glow rings its frame."""
     for x0, x1, label, flag, lit, bl in hud2.LAMPS + ((hud2.EB_BOX[0], hud2.EB_BOX[1], "EB", None,
                                                        A.LAMP_RED, 0),):
         for on in (False, True):
@@ -254,10 +361,27 @@ def test_every_lamp_is_a_rectangle_and_a_lit_lens_is_one_colour():
     for x0, x1, label, flag, lit, bl in hud2.LAMPS:
         lens = img[hud2.LAMP_Y0 + 1:hud2.LAMP_Y1 - 1, x0 + 1:x1 - 1]
         cols = set(int(c) for c in np.unique(lens))
-        assert cols == {lit[0], lit[1], 0x000}, (label, [hex(c) for c in cols])
-        assert int((lens == lit[0]).sum()) * 2 > lens.size, label
+        assert cols == {lit[0], lit[1], lit[2], 0x000}, (label, [hex(c) for c in cols])
+        assert int((img[hud2.LAMP_Y0 - 1, x0:x1] == lit[3]).sum()) == x1 - x0, label
     eb = img[hud2.METER_BOT - 39:hud2.METER_BOT - 1, hud2.EB_BOX[0] + 1:hud2.EB_BOX[1] - 1]
-    assert set(int(c) for c in np.unique(eb)) == {A.LAMP_RED[0], A.LAMP_RED[1], 0x000}
+    assert set(int(c) for c in np.unique(eb)) == {A.LAMP_RED[0], A.LAMP_RED[1], A.LAMP_RED[2], 0x000}
+
+
+@pytest.mark.parametrize("aspect", [0, 1, 2])
+def test_the_lit_signal_lens_glows(aspect):
+    """R98: the lit lens differs from the same lens unlit beyond its core
+    disc: a halo of two flat rings (no blur), in the head's housing."""
+    from densha.view import Aspect
+    other = (aspect + 1) % 3
+    on = _face(CRUISING.replace(aspect=Aspect(aspect)))
+    off = _face(CRUISING.replace(aspect=Aspect(other)))
+    cx, cy = hud2.SIG_LAMPS[aspect], (hud2.SIGNAL[1] + hud2.SIGNAL[3]) >> 1
+    Y, X = np.mgrid[0:C.V_ACTIVE, 0:C.H_ACTIVE]
+    r2 = (2 * (X - cx) + 1) ** 2 + (2 * (Y - cy) + 1) ** 2
+    ring = (r2 > 4 * 9 * 9) & (r2 <= 4 * 13 * 13)
+    diff = (on != off) & ring
+    assert int(diff.sum()) > 0
+    assert set(int(c) for c in np.unique(on[diff])) <= set(A.SIG_HALO[aspect])
 
 
 def test_no_corner_is_cut_or_rounded_over_2_px():
@@ -271,7 +395,8 @@ def test_no_corner_is_cut_or_rounded_over_2_px():
         fs = hud2.frame_setup(v, _settled(v))
         for s in fs.shapes:
             if isinstance(s, hud2.Disc):
-                assert s.cx in hud2.SIG_LAMPS and s.r <= 9, s
+                assert s.cx in hud2.SIG_LAMPS or s.cx + 3 in hud2.SIG_LAMPS, s
+                assert s.r <= 13, s
 
 
 # ------------------------------------------------------------------ needle
@@ -556,7 +681,7 @@ def _settled(v):
 def test_no_two_cells_of_a_size_overlap_on_a_row(k):
     v = WORST[k]
     fs = hud2.frame_setup(v, _settled(v))
-    for size in ("L", "M", "D"):
+    for size in ("L", "M", "D", "K"):
         f = A.FONTS[size]
         span = f.size.rows + f.size.shadow
         for y in range(C.V_ACTIVE):

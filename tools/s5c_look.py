@@ -390,6 +390,46 @@ def vs_r2(frames, rnd):
     save(np.concatenate(rows, axis=0), "vs_r2", rnd)
 
 
+def _r2_modules():
+    """Round 2's hud2 and hudart2 (0d01631d), loaded beside this round's."""
+    import importlib.util
+    import subprocess
+    import types
+    from densha import gpu
+    mods = {}
+    for name in ("hudart2", "hud2"):
+        src = subprocess.run(["git", "show", "0d01631d:work/cpe-487/final-project/tools/densha/gpu/{}.py"
+                              .format(name)], cwd=PROJECT, capture_output=True, text=True, check=True).stdout
+        src = src.replace("from . import hudart2 as A", "from . import hudart2_r2 as A")
+        m = types.ModuleType("densha.gpu.{}_r2".format(name))
+        m.__package__ = "densha.gpu"
+        sys.modules[m.__name__] = m
+        setattr(gpu, name + "_r2", m)
+        exec(compile(src, m.__name__, "exec"), m.__dict__)
+        mods[name] = m
+    return mods["hud2"]
+
+
+def _shelf(h, v):
+    """Rows 500 .. 599, columns 0 .. 609 of a face module over its own background."""
+    st = h.settle(v)
+    fs = h.frame_setup(v, st)
+    rows = [h.overlay(y, fs, h.background(y, fs))[:610] for y in range(500, 600)]
+    return rgb8(np.stack(rows))
+
+
+def _bars_sheet():
+    """Round 2's bars above this round's, for P0 B0, P3 B4, P5 B8, at 3x."""
+    from densha.fixtures import CRUISING as V
+    h2 = _r2_modules()
+    out = []
+    for pn, bn in ((0, 0), (3, 4), (5, 8)):
+        v = V.replace(p_notch=pn, b_notch=bn, frame_ctr=0x04)
+        out.append(_cap(_zoom(_shelf(h2, v), 3), "P{} B{}: round 2".format(pn, bn)))
+        out.append(_cap(_zoom(_shelf(hud2, v), 3), "P{} B{}: round 7".format(pn, bn)))
+    return np.concatenate(out, axis=0)
+
+
 def parts_3x(frames, rnd):
     """The dial, the bars, the strip (round 2 beside / above this round) and
     the lamps (all off, then each lit), three times size."""
@@ -398,10 +438,7 @@ def parts_3x(frames, rnd):
     gap = np.zeros((600, 12, 3), dtype=np.uint8)
     save(_cap(np.concatenate([_zoom(cr2[g], 3), gap, _zoom(cr[g], 3)], axis=1),
               "the dial at 3x: round 2 (left), round {} (right)".format(rnd)), "dial_3x", rnd)
-    b = (slice(500, 600), slice(0, 610))
-    em2, em = _r2("emergency"), frames["emergency"]
-    save(_cap(np.concatenate([_zoom(cr2[b], 3), _zoom(cr[b], 3), _zoom(em2[b], 3), _zoom(em[b], 3)], axis=0),
-              "the shelf at 3x: cruising r2, r{0}; emergency r2, r{0}".format(rnd)), "bars_3x", rnd)
+    save(_bars_sheet(), "bars_3x", rnd)
     t = (slice(0, 110), slice(0, 800))
     save(_cap(np.concatenate([_zoom(cr2[t], 2), _zoom(cr[t], 2)], axis=0),
               "the top strip at 2x (800 px wide: 3x would be 2400): round 2 above, round {} below".format(rnd)),

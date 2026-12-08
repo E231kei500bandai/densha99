@@ -296,10 +296,12 @@ def _icon_inside(size, name):
 Font = namedtuple("Font", "size slots rom adv off ph")
 
 
-def build_font(size):
+def build_font(size, override=(), upright=False):
     """The ROM of one size: slots (code -> slot or -1), rom (n, rows, cell) codes,
-    adv (per code, px; 0 for codes not stored), off and ph (per row)."""
+    adv (per code, px; 0 for codes not stored), off and ph (per row);
+    override: the size's own forms of some characters; upright: no lean."""
     sk = {s[0]: s for s in SKELETONS}
+    sk.update({s[0]: s for s in override})
     slots = [-1] * 64
     glyphs = []
     adv = [0] * 64
@@ -320,10 +322,27 @@ def build_font(size):
         adv[code] = a
     rom = np.stack(glyphs)
     off, ph = shear(size)
+    if upright:
+        off = (0,) * size.rows
     return Font(size, tuple(slots), rom, tuple(adv), off, ph)
 
 
 FONTS = {s.name: build_font(s) for s in SIZES}
+
+# K: the pilot lamps' legends (round 7b): upright heavy block capitals, 3 px
+# stems at a 10 px cap, 1 px corner cuts (O a plain rounded rectangle, G with
+# a flat top, an open right side and a long spur: not a 6). Small enough for
+# LUTs (in_luts); 6 is stored only so the pair can be held apart by test.
+K_CHARS = tuple("ACDEGMNOPRSTUV-6")
+K_FORMS = (
+    ("O", 4.4, ("0,4 0,0* 4.4,0* 4.4,8* 0,8* 0,4",)),
+    ("D", 4, ("0,8 0,0 4,0* 4,8* 0,8",)),
+    ("S", 4, ("4,0 0,0* 0,3.9* 4,3.9* 4,8* 0,8",)),
+    ("G", 4, ("4,0 0,0* 0,8* 4,8 4,4.4 2.8,4.4",)),
+    ("C", 4, ("4,0 0,0* 0,8* 4,8",)),
+)
+SIZE_K = Size("K", 10, 3, 2, 1.25, 0.4, 1.0, 1, 11, 11, 0, (0, 8), K_CHARS)
+FONTS["K"] = build_font(SIZE_K, K_FORMS, upright=True)
 
 
 def text_width(size_name, text):
@@ -360,15 +379,16 @@ R_TICK_OUT = 79                 # ticks run inward from here
 R_TICK_MINOR = 74
 R_TICK_MAJOR = 70
 R_ZONE_IN = 80                  # the overspeed zone and the track: R_ZONE_IN .. R_FACE
-R_HUB = 9
+R_HUB = 7                       # round 7b: a flat black hub disc ...
+R_CAP = 2                       # ... and its small flat cap
 R_NEEDLE = 43                   # tip: inside the figures' ring (R80 item 11)
-R_TAIL = 12
+R_TAIL = 10
 R_FIG_IN = 48                   # every figure's nearest pixel to the hub: the needle never reaches them
 FIG_TRACK = 2                   # the figures' digits are set this much tighter than the type's advance
 # ticks every 5 km/h; folded into one octant, k = 0 and 4 are the 20 km/h ticks
 # (45-degree multiples), k = 2 the 10 km/h ticks, k = 1, 3 the 5 km/h ticks
 TICK_CLASS = (0, 2, 1, 2)       # by k mod 4: 0 major, 1 medium, 2 minor
-TICK_SHAPE = ((R_TICK_MAJOR, 1.5), (72, 1.0), (R_TICK_MINOR, 0.75))   # inner radius, half width
+TICK_SHAPE = ((R_TICK_MAJOR - 1, 2.0), (72, 1.4), (R_TICK_MINOR, 1.25))   # inner radius, half width (round 7b: major 4 px x 10, minor 2+ px x 5)
 OCT_U0 = 44                     # the octant ROM covers |dx| >> 1 in OCT_U0 .. OCT_U0 + 63
 OCT_N = 64
 
@@ -397,7 +417,32 @@ def _tick_rom():
                 hit |= (d <= half) & (along >= lo) & (r <= R_TICK_OUT) & (along > 0)
             cov = int(hit.sum())
             rom[ui, v] = sum(cov >= t for t in THRESH)
-    return rom
+    return _no_hairline(rom)
+
+
+def _no_hairline(rom):
+    """Round 7b: drop every tick pixel that lies in no 2 x 2 square of tick
+    pixels (the lone stair pixels of a diagonal), judged on the whole dial:
+    the quadrant from the octant by its diagonal mirror, padded by the axis
+    mirror (offline)."""
+    q = OCT_U0 + OCT_N
+    m = np.zeros((q + 1, q + 1), dtype=bool)               # [u + 1][v + 1]; row/col 0 mirror u, v = 0
+    for u in range(OCT_U0, q):
+        for v in range(min(u + 1, OCT_N)):
+            if rom[u - OCT_U0, v]:
+                m[u + 1, v + 1] = m[v + 1, u + 1] = True
+    m[0, :] = m[1, :]
+    m[:, 0] = m[:, 1]
+    sq = m[:-1, :-1] & m[1:, :-1] & m[:-1, 1:] & m[1:, 1:]
+    keep = np.zeros_like(m)
+    for dy in (0, 1):
+        for dx in (0, 1):
+            keep[dy:dy + q, dx:dx + q] |= sq
+    out = rom.copy()
+    for u in range(OCT_U0, q):
+        for v in range(min(u + 1, OCT_N)):
+            out[u - OCT_U0, v] = rom[u - OCT_U0, v] if keep[u + 1, v + 1] else 0
+    return out
 
 
 TICK_ROM = _tick_rom()
@@ -419,27 +464,107 @@ END_S = -SINE[ANG_QUARTER >> 1]  # the 120 km/h ray (-45 degrees): sin, cos as 1
 END_C = SINE[ANG_QUARTER >> 1]
 MARK_TIP, MARK_BASE, MARK_K = 82, 91, 36      # limit marker, seated in the bezel: px along its ray; half width K/64 a px
 NEEDLE_SHADOW = (2, 3)          # px, down and right
-NEEDLE_HW0 = 26                 # half width at the hub, eighths of a px
-NEEDLE_TAPER = 48               # loses TAPER/1024 px of half width a px towards the tip
+NEEDLE_HALF = 2                 # round 7b: constant half width px (a 4 px needle) ...
+NEEDLE_TIP = 6                  # ... narrowing to a point over its last 6 px
+NEEDLE_TIP_K = 85               # half width a px along the tip: K/256 (= NEEDLE_HALF / NEEDLE_TIP)
+NEEDLE_EDGE_PX = 1              # its black edge
 
 # ----------------------------------------------------------------- colour tables
 # Round 7 (rulings R92, R93): THE FLAT RULE. Every colour the face draws is
 # one of PALETTE: flat fills with hard edges; where a shape needs form, at
 # most three flat tones in hard steps (a family: highlight, body, shade).
 # No ramps, no blends: the pixel stage selects, it does not mix.
-PALETTE = (
+def grad(stops, n):
+    """n 12-bit colours through stops ((t 0..1, rgb12), ...), each channel
+    rounded (offline: round 2's ramps, sampled below into hard steps)."""
+    out = []
+    for i in range(n):
+        t = i / max(n - 1, 1)
+        k = 0
+        while k + 1 < len(stops) - 1 and t >= stops[k + 1][0]:
+            k += 1
+        (t0, a), (t1, b) = stops[k], stops[k + 1]
+        f = 0.0 if t1 == t0 else min(max((t - t0) / (t1 - t0), 0.0), 1.0)
+        c = 0
+        for sh in (8, 4, 0):
+            ca, cb = (a >> sh) & 15, (b >> sh) & 15
+            c |= int(round(ca + (cb - ca) * f)) << sh
+        out.append(c)
+    return tuple(out)
+
+
+def over_black(c, a8):
+    """c at a8 eighths over black, per channel (offline: a halo's step)."""
+    out = 0
+    for sh in (8, 4, 0):
+        out |= (((c >> sh & 15) * a8 + 4) >> 3) << sh
+    return out
+
+
+def tones(stops, n, at):
+    """Round 2's ramp of n rows, sampled at rows `at`: the tones of a hard step."""
+    g = grad(stops, n)
+    return tuple(g[k] for k in at)
+
+
+# Round 7c (ruling R98: light and depth, drawn with hard steps): round 2's
+# tones come back as hard-stepped bands. Every ramp is at most THREE flat
+# bands (MAX_STEPS); the dial's glass is one uniform ratio (hud2.tint).
+MAX_STEPS = 3
+R2_TYPE = {                     # round 2's text ramps: (top, mid, foot) at D; L and M take the mid
+    "cyan": ((0, 0xBFF), (0.5, 0x5EF), (1, 0x2AD)),
+    "gold": ((0, 0xFFA), (0.45, 0xFD4), (1, 0xE90)),
+    "green": ((0, 0xCFC), (0.5, 0x5E7), (1, 0x2A4)),
+    "yellow": ((0, 0xFFC), (0.5, 0xFE4), (1, 0xFB1)),
+    "amber": ((0, 0xFE9), (0.5, 0xFB3), (1, 0xE71)),
+    "red": ((0, 0xFCC), (0.45, 0xF65), (1, 0xD22)),
+}
+TYPE_TONES = {n: tones(st, 28, (3, 13, 24)) for n, st in R2_TYPE.items()}
+TYPE_MID = {n: grad(st, 18)[9] for n, st in R2_TYPE.items()}
+# the notch bars: round 2's ramps, as a light top band (rows 0 .. 2), a body
+# (3 .. 14) and a foot (15 ..)
+_BAR_AT = (1, 10, 24)
+BAR_P = tones(((0, 0x9F9), (1, 0x1A3)), 40, _BAR_AT)
+BAR_B = tuple(tones(((0, c0), (1, c1)), 40, _BAR_AT) for c0, c1 in (
+    (0xFF8, 0xDA0), (0xFE7, 0xD90), (0xFD6, 0xD70), (0xFC6, 0xD50),
+    (0xFB6, 0xD40), (0xF96, 0xC30), (0xF86, 0xC20), (0xF76, 0xB11)))
+BAR_OFF = tones(((0, 0x245), (1, 0x123)), 40, _BAR_AT)
+BAR_RIM = (0x6BD, 0x235)        # round 2's crisp 1 px rim: lit, unlit
+
+
+def bar_rows(t, h):
+    """A segment's rows: the light top band, the body, the foot."""
+    return (t[0],) * 3 + (t[1],) * 12 + (t[2],) * max(h - 15, 0)
+
+
+# the signal head: round 2's glow as two stepped rings (its 3/8 halo, and
+# a 5/8 step inside it), its lit lenses' ramps as three hard bands, its
+# unlit lenses and their small highlight
+SIG_GLOW = (0x0F6, 0xFC0, 0xF20)
+SIG_HALO = tuple((over_black(c, 3), over_black(c, 5)) for c in SIG_GLOW)
+SIG_LENS = tuple(tones(st, 16, (2, 8, 13)) for st in (
+    ((0, 0xCFD), (0.5, 0x3F7), (1, 0x0A4)), ((0, 0xFFC), (0.5, 0xFD3), (1, 0xC80)),
+    ((0, 0xFCC), (0.5, 0xF54), (1, 0xB11))))
+SIG_OFF = (0x122, 0x221, 0x211)
+SIG_OFF_HI = (0x567, 0x666, 0x666)      # round 2's highlight: 0x9AB at 1/2 over the lens
+
+_BASE = (
     0x000,                      # black: outlines, hard shadows, dark legends
-    0x112, 0x124, 0x235, 0x358,     # navy: dial face and wells, visor and shelf, unlit, rules
+    0x112, 0x124, 0x235, 0x358,     # navy: wells, visor and shelf, unlit, rules
     0x346, 0x68A, 0x9BD,        # blue-grey type: dim, legend, label
     0xFFF,                      # white
     0xFF8, 0xFD0, 0xFB0, 0xF80, 0xF51,     # yellow, amber, orange, the needle's orange-red
     0xBFF, 0x0DF, 0x08B,        # cyan family
     0xF88, 0xF11, 0x900,        # red family
     0xBFB, 0x0E4, 0x072,        # green family
-    0x031, 0x320, 0x300,        # the signal head's dark lenses
+    0xF65,                      # a lit red lamp's core band
 )
-PALETTE_N = 26
-assert len(PALETTE) == PALETTE_N and len(set(PALETTE)) == PALETTE_N
+_DERIVED = (tuple(c for t in TYPE_TONES.values() for c in t) + tuple(TYPE_MID.values()) + BAR_P
+            + tuple(c for t in BAR_B for c in t) + BAR_OFF + BAR_RIM
+            + tuple(c for t in SIG_HALO for c in t) + tuple(c for t in SIG_LENS for c in t) + SIG_OFF + SIG_OFF_HI)
+PALETTE = tuple(sorted(set(_BASE + _DERIVED)))
+PALETTE_N = 91                  # declared: the count every face pixel is drawn from (tested)
+assert len(PALETTE) == PALETTE_N, len(PALETTE)
 
 FAMILY = {                      # hard-stepped fills: (top, body, foot)
     "yellow": (0xFF8, 0xFD0, 0xF80),
@@ -474,12 +599,18 @@ STYLE_NAMES = tuple(sorted(STYLE_FLAT))
 
 
 def _styles():
+    """Round 7c: round 2's text colours: L and M its ramp's middle tone, D its
+    ramp in three hard bands (TYPE_TONES); the others one colour."""
     out = {}
     for name, c in STYLE_FLAT.items():
         per = {}
-        for s in SIZES:
-            if s.name == "D" and name in FAMILY and name != "white":
-                g = bands(name, s.cap)
+        for s in SIZES + (SIZE_K,):
+            if name in TYPE_TONES and s.name == "D":
+                t, m, f = TYPE_TONES[name]
+                a = s.cap >> 2
+                g = (t,) * a + (m,) * (s.cap - 2 * a) + (f,) * a
+            elif name in TYPE_MID and s.name in ("L", "M"):
+                g = (TYPE_MID[name],) * s.cap
             else:
                 g = (c,) * s.cap
             per[s.name] = g + (g[-1],) * (s.rows - s.cap)
@@ -498,22 +629,23 @@ VISOR_TONE = 0x124                                  # visor and shelf: one tone
 VISOR_TRIM = (0x0DF, 0x0DF, 0x000, 0x000)           # rows 76 .. 79: the strip's one cyan rule, a hard edge
 SHELF_TRIM = (0x000, 0x000, 0x0DF, 0x0DF)           # rows 500 .. 503
 PANEL_FILL, PANEL_EDGE = 0x112, 0x358               # wells and pages: flat, a crisp 1 px edge
-DIAL_FACE = 0x112                                   # the dial: one flat matte face
-DIAL_RIM = ((R_BEZEL, 0x000), (R_BEZEL - 1, 0xFFF), (R_BEZEL - 4, 0x0DF), (R_FACE + 1, 0x000))
+DIAL_TINT = 0x013               # the dial's face (R95): see-through, one uniform ratio over the whole
+                                # face, round 2's (the scene's channels >> 2, plus this tint)
+# the rim (round 7b): a 2 px black outline, a 4 px ring in two flat tones split
+# on the diagonal (white upper left, light blue-grey lower right), a 1 px black
+# inner line; then the face. (outer radius, colour or (upper-left, lower-right))
+DIAL_RIM = ((R_BEZEL, 0x000), (R_BEZEL - 2, (0xFFF, 0x9BD)), (R_FACE + 1, 0x000))
 TICK_RGB, TICK_HOT = 0xFFF, 0xF11
 ZONE_RGB = 0xF11
 MARK_RGB = 0xFD0
 NEEDLE_RGB, NEEDLE_EDGE = 0xF51, 0x000
-HUB_RGB, HUB_DOT = 0xF51, 0x000
-SEG_P = 0x0E4                                       # power: one green
-SEG_B = (0xFD0, 0xFD0, 0xFB0, 0xFB0, 0xF80, 0xF80, 0xF51, 0xF51)   # brake: yellow to orange-red, by notch
-SEG_OFF, SEG_EDGE = 0x235, 0x000
-LAMP_AMBER = (0xFB0, 0xFF8)                         # pilot lamps lit: lens, its 1 px highlight
-LAMP_RED = (0xF11, 0xF88)
-LAMP_OFF = 0x235                                    # an unlit lens; its legend 0x68A
-SIG_LIT = (0x0E4, 0xFD0, 0xF11)                     # the signal head: lit lenses
-SIG_HI = (0xBFB, 0xFF8, 0xF88)                      # and their hard highlight
-SIG_OFF = (0x031, 0x320, 0x300)
+HUB_RGB, HUB_DOT = 0x000, 0xF51       # the hub disc black, its cap the needle's colour
+# pilot lamps lit (round 7c, R98: backlit): (lens, its 1 px top-left
+# highlight, a brighter core band, a 1 px glow outside the frame)
+LAMP_AMBER = (0xFB0, 0xFF8, 0xFD0, SIG_HALO[1][0])
+LAMP_RED = (0xF11, 0xF88, 0xF65, SIG_HALO[2][0])
+LAMP_GREEN = (0x0E4, 0xBFB, BAR_P[0], SIG_HALO[0][0])     # the calibration page's OK
+LAMP_OFF = 0x112                                    # an unlit lens (darker than the panel); its legend 0x68A
 CALIB_BG = 0x112
 CALIB_GRID = 0x124
 

@@ -39,6 +39,14 @@ X16 = COLS << 4
 BLINK_BIT = 2                   # frame_ctr bit for blinking (7.5 Hz), as the flat HUD
 
 
+# ================================================================ the dial's tint
+def tint(b):
+    """The dial's see-through face (ruling R95, round 2's ratio): each 4-bit
+    channel of the pixel behind kept at 1/4 (a shift and a mask), plus
+    DIAL_TINT. One uniform ratio, never graded; no channel carries."""
+    return ((b >> 2) & 0x333) + A.DIAL_TINT
+
+
 # ================================================================ shapes
 # A shape spans rows y0 .. y1 - 1; its left and right edges are at xl, xr
 # (1/16 px) on row y0's centre line and move by sl, sr each row. A pixel's
@@ -557,12 +565,19 @@ LAMPS = (
 
 
 def lamp(x0, y0, x1, y1, on, lit):
-    """A pilot lamp: a black frame, then the lens: lit, one solid colour with
-    a hard 1 px highlight along its top and left edges; unlit, dark."""
-    s = rect(x0, y0, x1, y1, ("solid", 0x000))
+    """A pilot lamp (round 7c: backlit): a black frame; lit, a 1 px glow
+    outside the frame, the lens with a hard 1 px highlight along its top and
+    left edges and a brighter core band across its middle third; unlit, a
+    dark lens. Rectangles only."""
+    s = []
     if on:
+        s += rect(x0 - 1, y0 - 1, x1 + 1, y1 + 1, ("solid", lit[3]))
+    s += rect(x0, y0, x1, y1, ("solid", 0x000))
+    if on:
+        t = ((y1 - y0) * 85) >> 8                      # a third, by a constant multiply
         s += rect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, ("solid", lit[1]))
         s += rect(x0 + 2, y0 + 2, x1 - 1, y1 - 1, ("solid", lit[0]))
+        s += rect(x0 + 2, y0 + t, x1 - 1, y1 - t, ("solid", lit[2]))
     else:
         s += rect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, ("solid", A.LAMP_OFF))
     return s
@@ -573,23 +588,25 @@ def _tiles(val, blink):
     for x0, x1, label, flag, lit, bl in LAMPS:
         on = val(flag) == 1 and (blink or not bl)
         s += lamp(x0, LAMP_Y0, x1, LAMP_Y1, on, lit)
-        it.append(item("L", ((x0 + x1) >> 1) + 1, LAMP_Y0 + 4, label, style="ink" if on else "legend",
+        it.append(item("K", ((x0 + x1) >> 1) + 1, LAMP_Y0 + 4, label, style="ink" if on else "legend",
                        align="c"))
     return s, it
 
 
 def _meters(view, val, blink):
-    """The notch bars: each segment one flat colour in a hard black edge
-    (unlit: flat dark); the EB plate is the big red lamp."""
+    """The notch bars (round 7c: round 2's tones): each segment its ramp in
+    three hard bands (a light top band, the body, the foot) inside round 2's
+    crisp 1 px rim; the EB plate is the big red lamp."""
     s = []
     for (x0, pitch, w, hts), n, brake in ((P_SEG, view.p_notch, 0), (B_SEG, view.b_notch, 1)):
         for i, h in enumerate(hts):
             xa = x0 + i * pitch
             on = n > i
-            fill = (A.SEG_B[i] if brake else A.SEG_P) if on else A.SEG_OFF
-            s += box(xa - 1, METER_BOT - h - 1, xa + w + 1, METER_BOT + 1, 0, ("solid", A.SEG_EDGE),
+            t = (A.BAR_B[i] if brake else A.BAR_P) if on else A.BAR_OFF
+            s += box(xa - 1, METER_BOT - h - 1, xa + w + 1, METER_BOT + 1, 0,
+                     ("solid", A.BAR_RIM[0] if on else A.BAR_RIM[1]), lean=METER_LEAN)
+            s += box(xa, METER_BOT - h, xa + w, METER_BOT, 0, ("grad", METER_BOT - h, A.bar_rows(t, h)),
                      lean=METER_LEAN)
-            s += box(xa, METER_BOT - h, xa + w, METER_BOT, 0, ("solid", fill), lean=METER_LEAN)
     # the EB plate: a big lamp, red and strobing while the emergency brake holds
     x0, x1 = EB_BOX
     on = view.eb_dump == 1 and blink
@@ -604,17 +621,26 @@ def _eb_items():
 
 
 def _signal(view):
-    """The signal head's lenses: solid discs in a black ring; the lit one
-    bright with one hard highlight (no halo)."""
+    """The signal head (round 7c: round 2's glow, stepped): the lit lens's
+    halo as two flat rings, every lens in a black ring; the lit lens round
+    2's ramp in three hard bands with a 2 x 2 white highlight; an unlit lens
+    dark with round 2's small highlight."""
     out = []
     cy = (SIGNAL[1] + SIGNAL[3]) >> 1
     for i, cx in enumerate(SIG_LAMPS):
+        if int(view.aspect) == i:
+            out.append(Disc(cx, cy, 13, ("solid", A.SIG_HALO[i][0])))
+            out.append(Disc(cx, cy, 11, ("solid", A.SIG_HALO[i][1])))
+    for i, cx in enumerate(SIG_LAMPS):
         lit = int(view.aspect) == i
         out.append(Disc(cx, cy, 9, ("solid", 0x000)))
-        out.append(Disc(cx, cy, 8, ("solid", A.SIG_LIT[i] if lit else A.SIG_OFF[i])))
         if lit:
-            out += rect(cx - 5, cy - 5, cx - 2, cy - 3, ("solid", A.SIG_HI[i]))
-            out += rect(cx - 5, cy - 3, cx - 3, cy - 1, ("solid", A.SIG_HI[i]))
+            t, m, f = A.SIG_LENS[i]
+            out.append(Disc(cx, cy, 8, ("grad", cy - 8, (t,) * 4 + (m,) * 8 + (f,) * 4)))
+            out += rect(cx - 5, cy - 5, cx - 3, cy - 3, ("solid", 0xFFF))
+        else:
+            out.append(Disc(cx, cy, 8, ("solid", A.SIG_OFF[i])))
+            out.append(Disc(cx - 3, cy - 3, 2, ("solid", A.SIG_OFF_HI[i])))
     return out
 
 
@@ -881,7 +907,7 @@ def _calib(view, val, blink):
         it.append(item("M", 66, y + 2, label, style="white"))
         it.append(item("L", 230, y + 8, swl, style="grey"))
         okv = val(ok)
-        s += lamp(640, y, 736, y + 30, True, (0x0E4, 0xBFB) if okv else A.LAMP_RED)
+        s += lamp(640, y, 736, y + 30, True, A.LAMP_GREEN if okv else A.LAMP_RED)
         it.append(item("M", 689, y + 7, "OK" if okv else "NG", style="ink", align="c"))
     it.append(item("M", 400, 260, (Sel("all_ok", ("SET THE SWITCHES SHOWN IN RED",
                                                   "BOTH BANKS VERIFIED")),),
@@ -1077,10 +1103,13 @@ def gauge_row(y, g, out):
     Y = 2 * (y - GY) + 1
     X = 2 * (COLS - GX) + 1
     r2 = X * X + Y * Y                     # VHDL: += 4X + 4 a column from Y^2 + (first X)^2
+    behind = out                           # the scene (or the shelf) behind the glass
     for rad, rgb in A.DIAL_RIM:
+        if isinstance(rgb, tuple):                       # two flat tones on the diagonal
+            rgb = np.where(X + Y < 0, rgb[0], rgb[1])
         out = np.where(r2 <= 4 * rad * rad, rgb, out)
     face = r2 <= 4 * A.R_FACE * A.R_FACE
-    out = np.where(face, A.DIAL_FACE, out)
+    out = np.where(face, tint(behind), out)
     # the dial: everything but the gap below the 225 and -45 degree rays
     ax = np.where(X < 0, -X, X)
     d = Y - ax
@@ -1121,28 +1150,32 @@ def gauge_row(y, g, out):
         half = ((f_lim - (A.MARK_TIP << 15)) * A.MARK_K) >> 6
         ae = np.where(lim < 0, -lim, lim)
         on = (f_lim >= ((A.MARK_TIP - 1) << 15)) & (f_lim <= ((A.MARK_BASE + 1) << 15))
-        for grow, rgb in (((1 << 15) + (1 << 14), 0x000), (0, A.MARK_RGB)):
+        for grow, rgb in ((1 << 15, 0x000), (0, A.MARK_RGB)):
             out = np.where(on & (ae <= half + grow), rgb, out)
     return out
 
 
 def needle_row(y, g, out):
-    """The needle (a black edge, then the flat needle), then the flat hub."""
+    """Round 7b: a bold needle of constant width (2 NEEDLE_HALF px) with a
+    short pointed tip and a short tail, flat orange-red in a 1 px black edge;
+    then the flat black hub and its small cap. The tip's half width is
+    (tip - f) x NEEDLE_TIP_K >> 8: a constant multiply (shift-adds)."""
     if not (GY - A.R_NEEDLE - 8 <= y <= GY + A.R_NEEDLE + 8):
         return out
     Y = 2 * (y - GY) + 1
     X = 2 * (COLS - GX) + 1
-    f = g.nc * X - g.ns * Y                                      # along, half px << 14
+    f = g.nc * X - g.ns * Y                                      # along, half px << 14 (1 px = 1 << 15)
     e = g.nc * Y + g.ns * X                                      # across
     ae = np.where(e < 0, -e, e)
-    half = (A.NEEDLE_HW0 << 12) - ((f * A.NEEDLE_TAPER) >> 10)
-    span = (f >= -(A.R_TAIL << 15)) & (f <= (A.R_NEEDLE << 15))
-    out = np.where(span & (ae <= half + (3 << 14)), A.NEEDLE_EDGE, out)
-    out = np.where(span & (ae <= half), A.NEEDLE_RGB, out)
+    for grow, rgb in ((A.NEEDLE_EDGE_PX, A.NEEDLE_EDGE), (0, A.NEEDLE_RGB)):
+        tip = ((((A.R_NEEDLE + 3 * grow) << 15) - f) * A.NEEDLE_TIP_K) >> 8
+        half = (A.NEEDLE_HALF + grow) << 15
+        half = np.where(tip < half, tip, half)
+        span = f >= -((A.R_TAIL + grow) << 15)
+        out = np.where(span & (ae <= half), rgb, out)
     r2 = X * X + Y * Y
-    out = np.where(r2 <= 4 * (A.R_HUB + 1) * (A.R_HUB + 1), 0x000, out)
     out = np.where(r2 <= 4 * A.R_HUB * A.R_HUB, A.HUB_RGB, out)
-    out = np.where(r2 <= 4 * 3 * 3, A.HUB_DOT, out)
+    out = np.where(r2 <= 4 * A.R_CAP * A.R_CAP, A.HUB_DOT, out)
     return out
 
 
@@ -1201,7 +1234,7 @@ def overlay(y, fs, base):
     if fs.gauge is not None:
         out = gauge_row(y, fs.gauge, out)
     out = banner_row(y, fs, out)
-    for size in ("L", "M", "D"):
+    for size in ("L", "M", "D", "K"):
         out = text_row(y, fs.runs, size, out)
     if fs.gauge is not None:
         out = needle_row(y, fs.gauge, out)
