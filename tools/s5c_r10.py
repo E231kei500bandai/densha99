@@ -794,5 +794,316 @@ def vs_refs(frames):
     L.save(np.concatenate([pad(a), np.zeros((12, w, 3), dtype=np.uint8), pad(b)], axis=0), "vs_refs", 10)
 
 
+# ------------------------------------------------------------------ candidate F (R111)
+# E's composition and character at the screen's own 800 x 600: no grid, no
+# stepped edges. The type is the project's own skeleton face (hudart2's
+# strokes, a rectangular pen with chamfered corners), drawn 4 x 4 supersampled,
+# sheared as a true italic, given a 2 px black outline and a 2 px hard shadow
+# by dilation at the supersampled grid, and averaged down: anti-aliased edges.
+from scipy import ndimage                               # noqa: E402
+
+SS = 4
+TypeSpec = __import__("collections").namedtuple("TypeSpec", "cap stem bar sx slant outline shadow gap")
+LABEL_T = TypeSpec(15, 3.4, 3.0, 2.1, 0.22, 2, 2, 2.5)            # 0.025 of 600
+WORK_T = TypeSpec(30, 6.0, 5.0, 3.6, 0.26, 2, 2, 3.0)             # 0.05
+HERO_T = TypeSpec(54, 10.5, 8.5, 6.2, 0.26, 2, 3, 4.0)            # 0.09
+SMALL_T = TypeSpec(13, 3.0, 2.6, 1.9, 0.0, 2, 0, 2.0)             # the dial's 0 and 120
+RAMP = {"hero": (0xFF6, 0xF70), "clock": (0xFFF, 0x8CF), "white": (0xFFF, 0xAAB), "p": (0xCFC, 0x0B2),
+        "b": (0xFE6, 0xE50), "hot": (0xFAA, 0xD10)}
+
+
+def _glyph_hulls(spec, ch, x0):
+    sz = A.Size("v", spec.cap * SS, spec.stem * SS, spec.bar * SS, spec.sx * SS, 0.35 * SS * spec.stem / 3,
+                0.45 * spec.stem * SS, 0, 0, 0, 0, (0, 8), ())
+    sk = {k[0]: k for k in A.SKELETONS}[ch]
+    return [[(x + x0, y) for x, y in h] for h in A._hulls(sz, sk)], sk[1]
+
+
+def vtext_mask(s, spec):
+    """(ink alpha, black alpha) at screen px for string s, and its ink width."""
+    hulls = []
+    x = 0.0
+    dig = 3.4
+    for ch in s:
+        if ch == " ":
+            x += (2 * spec.sx + spec.stem) * SS
+            continue
+        h, units = _glyph_hulls(spec, ch, x)
+        hulls += h
+        u = dig if ch in "0123456789" else units
+        x += (u * spec.sx + spec.stem + spec.gap) * SS
+    ink_w = x - spec.gap * SS
+    capS = spec.cap * SS
+    pad = (spec.outline + spec.shadow + 2) * SS
+    W = int(ink_w + spec.slant * capS + 2 * pad) + SS
+    Hh = int(capS + 2 * pad) + SS
+    W += (-W) % SS
+    Hh += (-Hh) % SS
+    Y, X = np.mgrid[0:Hh, 0:W] + 0.5
+    ink = np.zeros((Hh, W), dtype=bool)
+    for h in hulls:
+        hh = [(px + pad + spec.slant * (capS - py), py + pad) for px, py in h]
+        xs = [q[0] for q in hh]
+        ys = [q[1] for q in hh]
+        y0, y1 = int(max(min(ys) - 1, 0)), int(min(max(ys) + 2, Hh))
+        x0, x1 = int(max(min(xs) - 1, 0)), int(min(max(xs) + 2, W))
+        ink[y0:y1, x0:x1] |= A._inside_hull(hh, X[y0:y1, x0:x1], Y[y0:y1, x0:x1])
+    r = spec.outline * SS
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    blk = ndimage.binary_dilation(ink, structure=(xx * xx + yy * yy <= r * r + r))
+    if spec.shadow:
+        k = spec.shadow * SS
+        sh = np.zeros_like(blk)
+        sh[k:, k:] = blk[:-k, :-k]
+        blk = blk | sh
+
+    def down(m):
+        return m.reshape(Hh // SS, SS, W // SS, SS).mean(axis=(1, 3))
+    return down(ink), down(blk), ink_w / SS, pad // SS
+
+
+def _ch(c):
+    return np.array([(c >> 8) & 15, (c >> 4) & 15, c & 15], dtype=float)
+
+
+def vtext(img, s, x, y, spec, fill, align="l"):
+    """Draw s with its cap's top at row y; fill a colour or a RAMP name (a
+    two-stop vertical ramp over the cap)."""
+    ai, ab, w, pad = vtext_mask(s, spec)
+    if align == "c":
+        x -= w / 2.0 + spec.slant * spec.cap / 2.0
+    elif align == "r":
+        x -= w + spec.slant * spec.cap
+    x0, y0 = int(round(x)) - pad, y - pad
+    h, ww = ai.shape
+    if isinstance(fill, str):
+        t0, t1 = RAMP[fill]
+        rows = np.clip((np.arange(h) - pad) / max(spec.cap - 1, 1), 0, 1)[:, None]
+        col = _ch(t0)[None, None, :] * (1 - rows[..., None]) + _ch(t1)[None, None, :] * rows[..., None]
+    else:
+        col = np.broadcast_to(_ch(fill), (h, ww, 3))
+    ys, xs = slice(max(y0, 0), min(y0 + h, img.shape[0])), slice(max(x0, 0), min(x0 + ww, img.shape[1]))
+    sub = img[ys, xs]
+    oy, ox = ys.start - y0, xs.start - x0
+    a_i = ai[oy:oy + sub.shape[0], ox:ox + sub.shape[1]][..., None]
+    a_b = ab[oy:oy + sub.shape[0], ox:ox + sub.shape[1]][..., None]
+    c = col[oy:oy + sub.shape[0], ox:ox + sub.shape[1]]
+    rgb = np.stack([(sub >> 8) & 15, (sub >> 4) & 15, sub & 15], axis=-1).astype(float)
+    rgb = rgb * (1 - a_b)
+    rgb = rgb * (1 - a_i) + c * a_i
+    q = np.clip(np.round(rgb), 0, 15).astype(np.int64)
+    img[ys, xs] = (q[..., 0] << 8) | (q[..., 1] << 4) | q[..., 2]
+
+
+def _labels_f(img, view, val):
+    asp = int(view.aspect)
+    vtext(img, ("CLEAR", "CAUTION", "STOP")[asp], 104, 10, LABEL_T, (GRN, YEL, RED)[asp])
+    vtext(img, "LIMIT", 104, 48, LABEL_T, ORG)
+    lim = "{:x}".format(view.limit_bcd & 0xFF)
+    vtext(img, lim, 212, 40, WORK_T, "white", align="r")
+    vtext(img, "KM/H", 218, 52, LABEL_T, CYN)
+    vtext(img, ("NEXT", "AT")[val("arrived")], 286, 30, LABEL_T, YEL)
+    vtext(img, hud2.STATIONS[view.leg], 286, 54, LABEL_T, WHT)
+    d = digits(view.dist_bcd & 0xFFFF, 4, top=3).replace(" ", "")
+    vtext(img, d, 562, 16, HERO_T, "hero", align="r")
+    vtext(img, "M", 566, 56, LABEL_T, YEL)
+    t = view.time_bcd
+    ts = ("+" if view.time_late else "") + "{:x}:{:x}{:x}.{:x}".format((t >> 12) & 15, (t >> 8) & 15,
+                                                                     (t >> 4) & 15, t & 15)
+    vtext(img, "TIME", 590, 8, LABEL_T, RED)
+    vtext(img, ts, 790, 4, WORK_T, "hot" if view.time_late else "clock", align="r")
+    vtext(img, "SCORE", 590, 48, LABEL_T, GRN)
+    vtext(img, "{:06x}".format(view.score_bcd & 0xFFFFFF), 790, 42, WORK_T, "white", align="r")
+    y0 = 500
+    vtext(img, "POWER", 8, y0 + 6, LABEL_T, GRN)
+    vtext(img, "P{:x}".format(view.p_notch), 8, y0 + 28, WORK_T, "p")
+    vtext(img, "BRAKE", 216, y0 + 6, LABEL_T, ORG)
+    vtext(img, "B{:x}".format(view.b_notch), 216, y0 + 28, WORK_T, "hot" if view.b_notch >= 7 else "b")
+    vtext(img, "EMERGENCY", 466, y0 + 6, LABEL_T, RED)
+
+
+def _dial_type_f(img, view, val):
+    sp = digits(view.speed_bcd & 0xFFF, 3, top=2).replace(" ", "")
+    vtext(img, sp, A.GAUGE_CX + 2, A.GAUGE_CY + 12, HERO_T, "hot" if view.overspeed else "hero", align="c")
+    vtext(img, "KM/H", A.GAUGE_CX + 2, A.GAUGE_CY - 36, LABEL_T, CYN, align="c")
+    lim = val("lim")
+    for k in (0, 120):
+        a = math.radians(225 - 2.25 * k)
+        vtext(img, str(k), A.GAUGE_CX + int(round(103 * math.cos(a))), A.GAUGE_CY - int(round(103 * math.sin(a))) - 6,
+              SMALL_T, RED if 0 < lim < k else WHT, align="c")
+
+
+F_BARS_P = (80, 20, 16, tuple(12 + 4 * i for i in range(6)))
+F_BARS_B = (290, 20, 16, tuple(8 + 4 * i for i in range(8)))
+F_FOOT = 562
+F_LAMP_Y = (574, 592)
+F_EB = (470, 586, 528)
+
+
+def _shapes_f(view, val, blink):
+    s = []
+    # the signal head, round 9's glow, in a plain black housing (no keyline)
+    s += hud2.box(*hud2.SIGNAL, hud2.WELL_CUT, ("solid", 0x000))
+    s += hud2._signal(view)
+    # the train name on a flat cyan tile
+    w = A.text_width("L", hud2.TRAIN)
+    s += hud2.rect(400 - (w >> 1) - 7, 3, 400 + (w >> 1) + 7, 21, ("solid", 0x0DF))
+    # bars: round 9's ramps in their crisp rim, leaning with the type
+    for (x0, pitch, bw, hts), n, brake in ((F_BARS_P, view.p_notch, 0), (F_BARS_B, view.b_notch, 1)):
+        for i, h in enumerate(hts):
+            xa = x0 + i * pitch
+            on = n > i
+            t = (A.BAR_B[i] if brake else A.BAR_P) if on else A.BAR_OFF
+            s += hud2.box(xa - 1, F_FOOT - h - 1, xa + bw + 1, F_FOOT + 1, 0,
+                          ("solid", A.BAR_RIM[0] if on else A.BAR_RIM[1]), lean=hud2.METER_LEAN)
+            s += hud2.box(xa, F_FOOT - h, xa + bw, F_FOOT, 0, ("grad", F_FOOT - h, A.bar_rows(t, h)),
+                          lean=hud2.METER_LEAN)
+    # the slanted EB plate (round 9's lamp)
+    x0, x1, y0 = F_EB
+    on = view.eb_dump == 1 and blink
+    L = dict(lean=hud2.METER_LEAN, base=F_FOOT)
+    if on:
+        s += hud2.box(x0 - 1, y0 - 1, x1 + 1, F_FOOT + 1, 0, ("solid", A.LAMP_RED[3]), **L)
+    s += hud2.box(x0, y0, x1, F_FOOT, 0, ("solid", 0x000), **L)
+    if on:
+        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", A.LAMP_RED[0]), **L)
+        s += hud2.box(x0 + 2, y0 + 3, x1 - 2, y0 + 12, 0, ("solid", A.LAMP_RED[2]), **L)
+        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, y0 + 3, 0, ("solid", A.LAMP_RED[1]), **L)
+    else:
+        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", A.LAMP_RED[4]), **L)
+    # lamps: round 9's glass at full resolution, legends in the K face
+    items = [hud2.item("L", 400 + 1, 7, hud2.TRAIN, style="ink", align="c")]
+    for x, row in ((8, ("power_cut", "gap_p")), (216, ("gap_b", "ats", "overspeed")), (488, ("eb_armed",))):
+        for lx0, lx1, label, flag, lit, bl in hud2.LAMPS:
+            if flag not in row:
+                continue
+            w = A.text_width("K", label) + 14
+            lit_on = val(flag) == 1 and (blink or not bl)
+            s += hud2.lamp(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], lit_on, lit)
+            items.append(hud2.item("K", x + (w >> 1) + 1, F_LAMP_Y[0] + 4, label,
+                                   style="ink" if lit_on else A.OFF_STYLE[lit], align="c"))
+            x += w + 6
+    eb = hud2._arun("E", "EB", y0 + 3, (0xFFF if on else A.LAMP_RED[5],) * A.ARC_E.size.cap, 1,
+                    400 - ((x0 + x1) >> 1) - 6)
+    return s, items, eb
+
+
+def compose_f(view, st, top):
+    """One 800 x 600 frame of candidate F; top: 0 black band, 1 the sky
+    continued, 2 the frame's top row held."""
+    look = G.LOOK_DEFAULT
+    buf = L.buf_of(view)
+    rows = scanout.scene_rows(buf.colour, buf.heading, look)
+    img = np.zeros((C.V_ACTIVE, C.H_ACTIVE), dtype=np.int64)
+    for y, r in rows.items():
+        img[y] = r
+    if top == 1:
+        img[:STRIP * 2] = sky_above(buf.heading)
+    elif top == 2:
+        img[:STRIP * 2] = img[STRIP * 2]
+    img[SHELF * 2:] = 0
+    blink = (view.frame_ctr >> hud2.BLINK_BIT) & 1
+    p = __import__("densha.tables", fromlist=["DEFAULT"]).DEFAULT
+    rf = render.frame_setup(view, p)
+    geom = None
+    if rf.sight:
+        far, near, xl, xr = scene.sight(look.eye_h)
+        geom = (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2)
+    fs = hud2.frame_setup(view, st, geom)
+    derived = hud2._derived(view, st)
+
+    class _V(object):
+        pass
+    fr = _V()
+    fr.view, fr.derived = view, derived
+    val = hud2._val_fn(fr, derived)
+    shapes, items, eb = _shapes_f(view, val, blink)
+    if geom is not None:
+        shapes = hud2.sight_shapes(geom) + shapes
+    runs = hud2.lay_out(items, val, blink)
+    figs = [r._replace(style="red" if 0 < derived["lim"] < k else "white")
+            for (k, _), r in zip(hud2.FIG_RUNS, fs.runs[-len(hud2.FIG_RUNS):]) if k not in (0, 120)]
+    fsb = fs._replace(plates=(eb,))
+    for y in range(C.V_ACTIVE):
+        r = hud2.shapes_row(y, shapes, img[y])
+        r = hud2.banner_row(y, fsb, r)
+        for size in ("L", "K"):
+            r = hud2.text_row(y, runs, size, r)
+        r = hud2.gauge_row(y, fs.gauge, r)
+        r = hud2.text_row(y, figs, "L", r)
+        img[y] = r
+    _labels_f(img, view, val)
+    _dial_type_f(img, view, val)
+    for y in range(A.GAUGE_CY - A.R_NEEDLE - 8, A.GAUGE_CY + A.R_NEEDLE + 9):
+        img[y] = hud2.needle_row(y, fs.gauge, img[y])
+    return img
+
+
+def type_sheet_f():
+    """The numerals and labels at 3 x (nearest), on black and on a sky tone."""
+    out = np.zeros((150, 560), dtype=np.int64)
+    out[75:] = 0x6AE
+    for y0 in (0, 75):
+        vtext(out, "1900", 8, y0 + 8, HERO_T, "hero")
+        vtext(out, "B8 1:32.4", 160, y0 + 8, WORK_T, "b")
+        vtext(out, "LIMIT KM/H", 160, y0 + 46, LABEL_T, ORG)
+        vtext(out, "BRAKE", 400, y0 + 8, LABEL_T, ORG)
+        vtext(out, "0 120", 400, y0 + 34, SMALL_T, WHT)
+    big = out.repeat(3, 0).repeat(3, 1)
+    return L.rgb8(big)
+
+
+def main_f():
+    views, sts = L.game()
+    want = ("cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop")
+    frames = {}
+    for name, cap, v, st in L.moments(views, sts):
+        if name not in want:
+            continue
+        st = st if st is not None else hud2.settle(v)
+        img = L.rgb8(compose_f(v, st, 1))
+        L.save(img, name, "10F")
+        frames[name] = img
+        if name in ("cruising", "brake_zone"):
+            for t, tag in ((0, "F0"), (2, "F2")):
+                frames[(tag, name)] = L.rgb8(compose_f(v, st, t))
+    rows = []
+    gap = lambda h: np.zeros((h, 8, 3), dtype=np.uint8)
+    for name in want:
+        cells = [L._cap(L._png(9, name), name + ": round 9"), L._cap(L._png(10, "E_" + name), name + ": E"),
+                 L._cap(frames[name], name + ": F (full resolution)")]
+        rows.append(np.concatenate([cells[0], gap(620), cells[1], gap(620), cells[2]], axis=1))
+    L.save(np.concatenate(rows, axis=0), "vs", "10F")
+    rows = []
+    for name in ("cruising", "brake_zone"):
+        cells = [L._cap(frames[("F0", name)], name + ": F0 black band"), L._cap(frames[name], name + ": F sky continued"),
+                 L._cap(frames[("F2", name)], name + ": F2 top row held")]
+        rows.append(np.concatenate([cells[0], gap(620), cells[1], gap(620), cells[2]], axis=1))
+    L.save(np.concatenate(rows, axis=0), "tops", "10F")
+    L.save(type_sheet_f(), "type_3x", "10F")
+    # with the captures (untracked)
+    frames_r = {(c, "cruising"): L._png(10, c + "_cruising") for c in CANDS}
+    top = [L._png(9, "cruising")] + [frames_r[(c, "cruising")] for c in CANDS] + [frames["cruising"]]
+    ref = os.path.join(L.PROJECT, "docs", "references")
+    caps = []
+    for f in sorted(os.listdir(ref)):
+        im = Image.open(os.path.join(ref, f)).convert("RGB")
+        w = int(round(im.size[0] * 600.0 / im.size[1]))
+        caps.append(np.asarray(im.resize((w, 600), Image.NEAREST)))
+
+    def row(ims):
+        out = []
+        for im in ims:
+            out += [im, np.zeros((600, 8, 3), dtype=np.uint8)]
+        return np.concatenate(out[:-1], axis=1)
+    a, b = row(top), row(caps)
+    w = max(a.shape[1], b.shape[1])
+    pad = lambda m: np.concatenate([m, np.zeros((m.shape[0], w - m.shape[1], 3), dtype=np.uint8)], axis=1)
+    L.save(np.concatenate([pad(a), np.zeros((12, w, 3), dtype=np.uint8), pad(b)], axis=0), "vs_refs", 10)
+
+
 if __name__ == "__main__":
-    main()
+    if "--f" in sys.argv:
+        main_f()
+    else:
+        main()
