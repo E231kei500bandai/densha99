@@ -876,7 +876,14 @@ def vtext(img, s, x, y, spec, fill, align="l"):
         x -= w + spec.slant * spec.cap
     x0, y0 = int(round(x)) - pad, y - pad
     h, ww = ai.shape
-    if isinstance(fill, str):
+    if isinstance(fill, tuple):
+        t = np.clip((np.arange(h) - pad) / float(spec.cap), 0, 0.999)
+        if fill[0] == "split":                          # a hard split at a fraction of the cap
+            pick = np.where(t < fill[1], fill[2], fill[3])
+        else:                                           # three hard bands (round 9's stamps)
+            pick = np.asarray(fill)[(t * len(fill)).astype(int)]
+        col = np.stack([np.broadcast_to(_ch(int(c)), (ww, 3)) for c in pick])
+    elif isinstance(fill, str):
         t0, t1 = RAMP[fill]
         rows = np.clip((np.arange(h) - pad) / max(spec.cap - 1, 1), 0, 1)[:, None]
         col = _ch(t0)[None, None, :] * (1 - rows[..., None]) + _ch(t1)[None, None, :] * rows[..., None]
@@ -905,7 +912,62 @@ F_NUM_R = 792
 F_PLATE = (F_MID_X, 2, F_MID_X + 175, 18)
 
 
+# ------------------------------------------------------------------ candidate G (R114)
+# F's shapes and italic in round 9's colours (read from hud2 / hudart2 at
+# HEAD = round 9b), LIMIT on one line; G2 also takes round 9's shelf tone
+_G = {"on": False, "shelf": 0x000}
+R9 = {
+    "aspect": (A.TYPE_MID["green"], A.TYPE_MID["yellow"], A.TYPE_MID["red"]),     # M size: ramp mid
+    "label": A.STYLE_FLAT["grey"],              # LIMIT NEXT TIME SCORE POWER BRAKE EMERGENCY KM/H
+    "white": A.STYLE_FLAT["white"],             # limit value, station, clock, speed
+    "late": A.TYPE_MID["red"],                  # the clock when late, red figures
+    "gold": A.TYPE_MID["gold"],                 # M (unit), score (M size)
+    "shelf": A.VISOR_TONE,                      # G2's shelf
+}
+# D-size numbers: round 9 drew them in three hard bands (TYPE_TONES top, mid,
+# foot); G keeps the upper two as a slight two-stop ramp inside the hue
+RAMP.update({"g_dist": A.TYPE_TONES["gold"][:2], "g_p": A.TYPE_TONES["green"][:2],
+             "g_b": A.TYPE_TONES["amber"][:2], "g_hot": A.TYPE_TONES["red"][:2]})
+HERO_G = HERO_T._replace(sx=5.2, gap=2.8)
+WORK_G = WORK_T._replace(sx=2.8, gap=2.4)
+G_X = 92                        # the left group, 6 px clear of the signal housing
+G_MID_X = 291                   # NEXT / the station
+G_DIST_R = 565                  # the distance's right edge (slant included), M after it
+G_LAB_R = 674                   # TIME and SCORE right-aligned here
+G_PLATE = (206, 2, 381, 18)     # the line-name plate rides above the LIMIT row and NEXT
+
+
+def _strip_texts_g(view, val, lim=None):
+    asp = int(view.aspect)
+    lim = "{:x}".format(view.limit_bcd & 0xFF) if lim is None else lim
+    d = digits(view.dist_bcd & 0xFFFF, 4, top=3).replace(" ", "")
+    t = view.time_bcd
+    ts = ("+" if view.time_late else "") + "{:x}:{:x}{:x}.{:x}".format((t >> 12) & 15, (t >> 8) & 15,
+                                                                     (t >> 4) & 15, t & 15)
+    # one line, "LIMIT 95 KM/H": each item starts 2 px past the last one's box
+    xn = vbox("LIMIT", G_X, 54, LABEL_T, "l")[2] + 4
+    xk = vbox(lim, xn, 41, WORK_G, "l")[2] + 4
+    return [(("CLEAR", "CAUTION", "STOP")[asp], G_X, 3, LABEL_T, R9["aspect"][asp], "l"),
+            ("LIMIT", G_X, 54, LABEL_T, R9["label"], "l"),
+            (lim, xn, 41, WORK_G, R9["white"], "l"),
+            ("KM/H", xk, 54, LABEL_T, R9["label"], "l"),
+            (("NEXT", "AT")[val("arrived")], G_MID_X, 32, LABEL_T, R9["label"], "l"),
+            (hud2.STATIONS[view.leg], G_MID_X, 56, LABEL_T, R9["white"], "l"),
+            (d, G_DIST_R, 21, HERO_G, "g_dist", "r"),
+            ("M", G_DIST_R + 8, 61, LABEL_T, R9["gold"], "l"),
+            ("TIME", G_LAB_R, 12, LABEL_T, R9["label"], "r"),
+            (ts, F_NUM_R, 4, WORK_G, R9["late"] if view.time_late else R9["white"], "r"),
+            ("SCORE", G_LAB_R, 54, LABEL_T, R9["label"], "r"),
+            ("{:06x}".format(view.score_bcd & 0xFFFFFF), F_NUM_R, 46, WORK_G, R9["gold"], "r")]
+
+
 def _strip_texts(view, val, lim=None):
+    if _G["on"]:
+        return _strip_texts_g(view, val, lim)
+    return _strip_texts_f(view, val, lim)
+
+
+def _strip_texts_f(view, val, lim=None):
     """(text, x, y, spec, fill, align) of every strip item this frame (lim:
     the limit's figures, to check a 3-digit limit the 8-bit field cannot hold)."""
     asp = int(view.aspect)
@@ -951,7 +1013,7 @@ def f_layout_check():
     v = CRUISING.replace(aspect=Aspect(1), limit_bcd=0x95, leg=1, dist_bcd=0x9999, time_late=1,
                          time_bcd=0x9599, score_bcd=0x999999, p_notch=6, b_notch=8)
     boxes = [(t, vbox(t, x, y, sp, al)) for t, x, y, sp, f, al in _strip_texts(v, lambda n: 0, "120")]
-    boxes.append(("plate", F_PLATE))
+    boxes.append(("plate", G_PLATE if _G["on"] else F_PLATE))
     boxes += [(t, vbox(t, x, y, sp, al)) for t, x, y, sp, f, al in _shelf_texts(v)]
     for i, (ta, a) in enumerate(boxes):
         assert a[0] >= 0 and a[2] <= C.H_ACTIVE and a[1] >= 0, (ta, a)
@@ -964,6 +1026,12 @@ def f_layout_check():
 def _shelf_texts(view):
     y0 = 500
     nb = 530                    # the notch figures' top: their foot on the bars' foot (562)
+    if _G["on"]:
+        return [("POWER", 8, y0 + 6, LABEL_T, R9["label"], "l"),
+                ("P{:x}".format(view.p_notch), 8, nb + 4, WORK_G, "g_p", "l"),
+                ("BRAKE", 216, y0 + 6, LABEL_T, R9["label"], "l"),
+                ("B{:x}".format(view.b_notch), 216, nb + 4, WORK_G, "g_hot" if view.b_notch >= 7 else "g_b", "l"),
+                ("EMERGENCY", 466, y0 + 6, LABEL_T, R9["label"], "l")]
     return [("POWER", 8, y0 + 6, LABEL_T, GRN, "l"),
             ("P{:x}".format(view.p_notch), 8, nb + 4, WORK_T, "p", "l"),
             ("BRAKE", 216, y0 + 6, LABEL_T, ORG, "l"),
@@ -978,13 +1046,18 @@ def _labels_f(img, view, val):
 
 def _dial_type_f(img, view, val):
     sp = digits(view.speed_bcd & 0xFFF, 3, top=2).replace(" ", "")
-    vtext(img, sp, A.GAUGE_CX + 2, A.GAUGE_CY + 12, HERO_T, "hot" if view.overspeed else "hero", align="c")
-    vtext(img, "KM/H", A.GAUGE_CX + 2, A.GAUGE_CY - 36, LABEL_T, CYN, align="c")
+    g = _G["on"]
+    if g:
+        vtext(img, sp, A.GAUGE_CX + 2, A.GAUGE_CY + 12, HERO_G, "g_hot" if view.overspeed else R9["white"],
+              align="c")
+    else:
+        vtext(img, sp, A.GAUGE_CX + 2, A.GAUGE_CY + 12, HERO_T, "hot" if view.overspeed else "hero", align="c")
+    vtext(img, "KM/H", A.GAUGE_CX + 2, A.GAUGE_CY - 36, LABEL_T, R9["label"] if g else CYN, align="c")
     lim = val("lim")
     for k in (0, 120):
         a = math.radians(225 - 2.25 * k)
         vtext(img, str(k), A.GAUGE_CX + int(round(103 * math.cos(a))), A.GAUGE_CY - int(round(103 * math.sin(a))) - 6,
-              SMALL_T, RED if 0 < lim < k else WHT, align="c")
+              SMALL_T, (R9["late"] if g else RED) if 0 < lim < k else WHT, align="c")
 
 
 F_BARS_P = (80, 20, 16, tuple(12 + 4 * i for i in range(6)))
@@ -999,13 +1072,48 @@ for _c in set(v[2] for v in F_OFF.values()):
     A.STYLES["f_off_" + str(_c)] = {n: (_c,) * f.size.rows for n, f in A.FONTS.items()}
 
 
+G_LAMP_ROWS = ((8, ("power_cut", "gap_p")), (216, ("gap_b", "ats", "overspeed")), (488, ("eb_armed",)))
+# the pilot lamps (R115): E's lamps redrawn at full resolution, E's
+# proportions doubled (22 px tall, legend 6 px in from each side, 6 px apart).
+# Unlit: dead glass (lit[4]) in a 2 px frame of the dim colour (lit[5]), the
+# legend in that dim colour in an upright regular face. Lit: solid bright
+# glass (lit[0]) with a 4 px highlight (lit[1]) along the top, black legend.
+LAMP_T = TypeSpec(12, 2.0, 1.8, 1.6, 0.0, 0, 0, 2.0)
+G_LAMP_Y = (572, 594)
+
+
+def g_lamp_w(label):
+    ai, ab, w, pad = vtext_mask(label, LAMP_T)
+    return int(math.ceil(w)) + 12
+
+
+def g_lamps(val, blink, force=None):
+    s, txt = [], []
+    y0, y1 = G_LAMP_Y
+    for x, row in G_LAMP_ROWS:
+        for lx0, lx1, label, flag, lit, bl in hud2.LAMPS:
+            if flag not in row:
+                continue
+            w = g_lamp_w(label)
+            on = (val(flag) == 1 and (blink or not bl)) if force is None else force
+            if on:
+                s += hud2.rect(x, y0, x + w, y1, ("solid", lit[0]))
+                s += hud2.rect(x, y0, x + w, y0 + 4, ("solid", lit[1]))
+            else:
+                s += hud2.rect(x, y0, x + w, y1, ("solid", lit[5]))
+                s += hud2.rect(x + 2, y0 + 2, x + w - 2, y1 - 2, ("solid", lit[4]))
+            txt.append((label, x + w / 2.0, y0 + 5, 0x000 if on else lit[5]))
+            x += w + 6
+    return s, txt
+
+
 def _shapes_f(view, val, blink):
     s = []
     # the signal head, round 9's glow, in a plain black housing (no keyline)
     s += hud2.box(*hud2.SIGNAL, hud2.WELL_CUT, ("solid", 0x000))
     s += hud2._signal(view)
     # the train name on a flat cyan tile
-    s += hud2.rect(*F_PLATE, ("solid", 0x0DF))
+    s += hud2.rect(*(G_PLATE if _G["on"] else F_PLATE), ("solid", 0x0DF))
     # bars: round 9's ramps in their crisp rim, leaning with the type
     for (x0, pitch, bw, hts), n, brake in ((F_BARS_P, view.p_notch, 0), (F_BARS_B, view.b_notch, 1)):
         for i, h in enumerate(hts):
@@ -1019,7 +1127,7 @@ def _shapes_f(view, val, blink):
     # the slanted EB plate (round 9's lamp, leaning 6/16 px a row lit and
     # unlit; unlit, dead red glass inside a 1 px frame of its dim red)
     x0, x1, y0 = F_EB
-    on = view.eb_dump == 1 and blink
+    on = (view.eb_dump == 1 and blink) or bool(_G.get("force"))
     L = dict(lean=F_EB_LEAN, base=F_FOOT)
     if on:
         s += hud2.box(x0 - 1, y0 - 1, x1 + 1, F_FOOT + 1, 0, ("solid", A.LAMP_RED[3]), **L)
@@ -1028,28 +1136,37 @@ def _shapes_f(view, val, blink):
         s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", A.LAMP_RED[0]), **L)
         s += hud2.box(x0 + 2, y0 + 3, x1 - 2, y0 + 12, 0, ("solid", A.LAMP_RED[2]), **L)
         s += hud2.box(x0 + 2, y0 + 2, x1 - 2, y0 + 3, 0, ("solid", A.LAMP_RED[1]), **L)
+    elif _G["on"]:                                  # E's unlit plate: dead glass in a 2 px frame of its dim red
+        s += hud2.box(x0, y0, x1, F_FOOT, 0, ("solid", A.LAMP_RED[5]), **L)
+        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", A.LAMP_RED[4]), **L)
     else:
         s += hud2.box(x0 + 1, y0 + 1, x1 - 1, F_FOOT - 1, 0, ("solid", F_OFF[A.LAMP_RED][1]), **L)
         s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", F_OFF[A.LAMP_RED][0]), **L)
     # lamps: lit, round 9's glass; unlit, dead glass in a 1 px frame of the
     # lamp's dim colour with a legend clearly lighter than the glass
-    items = [hud2.item("L", (F_PLATE[0] + F_PLATE[2]) // 2 + 1, 5, hud2.TRAIN, style="ink", align="c")]
-    for x, row in ((8, ("power_cut", "gap_p")), (216, ("gap_b", "ats", "overspeed")), (488, ("eb_armed",))):
+    pl = G_PLATE if _G["on"] else F_PLATE
+    items = [hud2.item("L", (pl[0] + pl[2]) // 2 + 1, 5, hud2.TRAIN, style="ink", align="c")]
+    if _G["on"]:
+        sl, _G["lamp_txt"] = g_lamps(val, blink, _G.get("force"))
+        s += sl
+    for x, row in ([] if _G["on"] else G_LAMP_ROWS):
         for lx0, lx1, label, flag, lit, bl in hud2.LAMPS:
             if flag not in row:
                 continue
             w = A.text_width("K", label) + 14
             lit_on = val(flag) == 1 and (blink or not bl)
-            if lit_on:
-                s += hud2.lamp(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], True, lit)
+            if lit_on or _G["on"]:                  # G: round 9's lamp, lit or dead
+                s += hud2.lamp(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], lit_on, lit)
             else:
                 glass, frame, legend = F_OFF[lit]
                 s += hud2.rect(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], ("solid", frame))
                 s += hud2.rect(x + 1, F_LAMP_Y[0] + 1, x + w - 1, F_LAMP_Y[1] - 1, ("solid", glass))
             items.append(hud2.item("K", x + (w >> 1) + 1, F_LAMP_Y[0] + 4, label,
-                                   style="ink" if lit_on else "f_off_" + str(F_OFF[lit][2]), align="c"))
+                                   style="ink" if lit_on else (A.OFF_STYLE[lit] if _G["on"] else
+                                                               "f_off_" + str(F_OFF[lit][2])), align="c"))
             x += w + 6
-    eb = hud2._arun("E", "EB", y0 + 3, (0xFFF if on else F_OFF[A.LAMP_RED][2],) * A.ARC_E.size.cap, 1,
+    off = A.LAMP_RED[5] if _G["on"] else F_OFF[A.LAMP_RED][2]
+    eb = hud2._arun("E", "EB", y0 + 3, (0xFFF if on else off,) * A.ARC_E.size.cap, 1,
                     400 - ((x0 + x1) >> 1) - 9)
     return s, items, eb
 
@@ -1107,6 +1224,8 @@ def _stamp_f(img, st, runs, geom):
     word = "".join(A.NAMES[c] for _, c in runs[0].cells)
     if flash:
         fill = 0xFFF
+    elif _G["on"]:                                  # round 9's stamp fills, its bands
+        fill = tuple(A.ALARM_FILL if b in hud2.ALARMS else A.STAMP_FILL[hud2.FAMILY_OF[C.BANNERS[b].attr]])
     elif b in hud2.ALARMS:
         fill = "alarm"
     else:
@@ -1130,7 +1249,7 @@ def compose_f(view, st, top):
         img[:STRIP * 2] = sky_above(buf.heading)
     elif top == 2:
         img[:STRIP * 2] = img[STRIP * 2]
-    img[SHELF * 2:] = 0
+    img[SHELF * 2:] = _G["shelf"]
     blink = (view.frame_ctr >> hud2.BLINK_BIT) & 1
     p = __import__("densha.tables", fromlist=["DEFAULT"]).DEFAULT
     rf = render.frame_setup(view, p)
@@ -1168,6 +1287,9 @@ def compose_f(view, st, top):
         r = hud2.text_row(y, figs, "L", r)
         img[y] = r
     _labels_f(img, view, val)
+    if _G["on"]:
+        for t, x, y, c in _G["lamp_txt"]:
+            vtext(img, t, x, y, LAMP_T, c, align="c")
     _dial_type_f(img, view, val)
     if stamp:
         _stamp_f(img, st, stamp, geom)
@@ -1262,8 +1384,50 @@ def main_f():
     L.save(np.concatenate([pad(a), np.zeros((12, w, 3), dtype=np.uint8), pad(b)], axis=0), "vs_refs", 10)
 
 
+def main_g():
+    """Candidate G (R114 - R116): F in round 9's colours, F's black shelf,
+    LIMIT on one line, E's lamps at full resolution."""
+    views, sts = L.game()
+    want = ("cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop")
+    frames, moments = {}, {}
+    _G["on"], _G["shelf"] = True, 0x000
+    f_layout_check()
+    for name, cap, v, st in L.moments(views, sts):
+        if name not in want:
+            continue
+        st = st if st is not None else hud2.settle(v)
+        moments[name] = (v, st)
+        frames[name] = L.rgb8(compose_f(v, st, 1))
+        L.save(frames[name], name, "10G")
+    _G["force"] = True
+    forced = L.rgb8(compose_f(*moments["cruising"], 1))
+    _G["force"] = None
+    _G["on"] = False
+    gap = lambda h: np.zeros((h, 8, 3), dtype=np.uint8)
+    rows = []
+    for name in want:
+        cells = [L._cap(L._png(9, name), name + ": round 9"), L._cap(L._png("10F", name), name + ": F"),
+                 L._cap(frames[name], name + ": G")]
+        out = []
+        for c in cells:
+            out += [c, gap(c.shape[0])]
+        rows.append(np.concatenate(out[:-1], axis=1))
+    L.save(np.concatenate(rows, axis=0), "vs", "10G")
+    # the lamp row and the EB plate at 3 x: unlit (cruising), the ats and
+    # emergency views, and G with every lamp and the plate forced lit
+    strips = []
+    crop = lambda im: im[518:600, 0:620].repeat(3, 0).repeat(3, 1)
+    for name in ("cruising", "ats", "emergency"):
+        for tag, im in (("E", L._png(10, "E_" + name)), ("F", L._png("10F", name)), ("G", frames[name])):
+            strips += [L._cap(crop(im), "{} {}".format(tag, name)), np.zeros((12, 1860, 3), dtype=np.uint8)]
+    strips.append(L._cap(crop(forced), "G every lamp and the EB plate forced lit"))
+    L.save(np.concatenate(strips, axis=0), "lamps_3x", "10G")
+
+
 if __name__ == "__main__":
-    if "--f" in sys.argv:
+    if "--g" in sys.argv:
+        main_g()
+    elif "--f" in sys.argv:
         main_f()
     else:
         main()
