@@ -805,7 +805,7 @@ from scipy import ndimage                               # noqa: E402
 SS = 4
 TypeSpec = __import__("collections").namedtuple("TypeSpec", "cap stem bar sx slant outline shadow gap")
 LABEL_T = TypeSpec(15, 3.4, 3.0, 2.1, 0.22, 2, 2, 2.5)            # 0.025 of 600
-WORK_T = TypeSpec(30, 6.0, 5.0, 3.6, 0.26, 2, 2, 3.0)             # 0.05
+WORK_T = TypeSpec(28, 5.6, 4.7, 3.4, 0.26, 2, 2, 3.0)             # 0.047
 HERO_T = TypeSpec(54, 10.5, 8.5, 6.2, 0.26, 2, 3, 4.0)            # 0.09
 SMALL_T = TypeSpec(13, 3.0, 2.6, 1.9, 0.0, 2, 0, 2.0)             # the dial's 0 and 120
 RAMP = {"hero": (0xFF6, 0xF70), "clock": (0xFFF, 0x8CF), "white": (0xFFF, 0xAAB), "p": (0xCFC, 0x0B2),
@@ -895,31 +895,85 @@ def vtext(img, s, x, y, spec, fill, align="l"):
     img[ys, xs] = (q[..., 0] << 8) | (q[..., 1] << 4) | q[..., 2]
 
 
-def _labels_f(img, view, val):
+# the strip (R112): three groups that never meet, checked at the widest
+# values (CAUTION, LIMIT 120, WEEHAWKEN, 9999 m, +9:59.9, 999999) by f_layout_check
+F_LIMIT_X = 100                 # the left group: the aspect word over LIMIT, then "120 KM/H" under it
+F_MID_X = 246                   # the centre group: the line-name plate over NEXT / the station
+F_DIST_R = 542                  # the distance's right edge (slant included), M after it
+F_LAB_R = 652                   # TIME and SCORE right-aligned here, their figures right-aligned at 792
+F_NUM_R = 792
+F_PLATE = (F_MID_X, 2, F_MID_X + 175, 18)
+
+
+def _strip_texts(view, val, lim=None):
+    """(text, x, y, spec, fill, align) of every strip item this frame (lim:
+    the limit's figures, to check a 3-digit limit the 8-bit field cannot hold)."""
     asp = int(view.aspect)
-    vtext(img, ("CLEAR", "CAUTION", "STOP")[asp], 104, 10, LABEL_T, (GRN, YEL, RED)[asp])
-    vtext(img, "LIMIT", 104, 48, LABEL_T, ORG)
-    lim = "{:x}".format(view.limit_bcd & 0xFF)
-    vtext(img, lim, 212, 40, WORK_T, "white", align="r")
-    vtext(img, "KM/H", 218, 52, LABEL_T, CYN)
-    vtext(img, ("NEXT", "AT")[val("arrived")], 286, 30, LABEL_T, YEL)
-    vtext(img, hud2.STATIONS[view.leg], 286, 54, LABEL_T, WHT)
+    lim = "{:x}".format(view.limit_bcd & 0xFF) if lim is None else lim
+    lw = vtext_mask(lim, WORK_T)[2] + WORK_T.slant * WORK_T.cap
     d = digits(view.dist_bcd & 0xFFFF, 4, top=3).replace(" ", "")
-    vtext(img, d, 562, 16, HERO_T, "hero", align="r")
-    vtext(img, "M", 566, 56, LABEL_T, YEL)
     t = view.time_bcd
     ts = ("+" if view.time_late else "") + "{:x}:{:x}{:x}.{:x}".format((t >> 12) & 15, (t >> 8) & 15,
                                                                      (t >> 4) & 15, t & 15)
-    vtext(img, "TIME", 590, 8, LABEL_T, RED)
-    vtext(img, ts, 790, 4, WORK_T, "hot" if view.time_late else "clock", align="r")
-    vtext(img, "SCORE", 590, 48, LABEL_T, GRN)
-    vtext(img, "{:06x}".format(view.score_bcd & 0xFFFFFF), 790, 42, WORK_T, "white", align="r")
+    return [(("CLEAR", "CAUTION", "STOP")[asp], F_LIMIT_X, 3, LABEL_T, (GRN, YEL, RED)[asp], "l"),
+            ("LIMIT", F_LIMIT_X, 25, LABEL_T, ORG, "l"),
+            (lim, F_LIMIT_X, 48, WORK_T, "white", "l"),
+            ("KM/H", F_LIMIT_X + int(lw) + 12, 61, LABEL_T, CYN, "l"),
+            (("NEXT", "AT")[val("arrived")], F_MID_X, 32, LABEL_T, YEL, "l"),
+            (hud2.STATIONS[view.leg], F_MID_X, 56, LABEL_T, WHT, "l"),
+            (d, F_DIST_R, 21, HERO_T, "hero", "r"),
+            ("M", F_DIST_R + 10, 61, LABEL_T, YEL, "l"),
+            ("TIME", F_LAB_R, 12, LABEL_T, RED, "r"),
+            (ts, F_NUM_R, 4, WORK_T, "hot" if view.time_late else "clock", "r"),
+            ("SCORE", F_LAB_R, 54, LABEL_T, GRN, "r"),
+            ("{:06x}".format(view.score_bcd & 0xFFFFFF), F_NUM_R, 46, WORK_T, "white", "r")]
+
+
+def vbox(text, x, y, spec, align):
+    """The screen box an item's ink, outline and shadow cover."""
+    ai, ab, w, pad = vtext_mask(text, spec)
+    full = w + spec.slant * spec.cap
+    if align == "c":
+        x -= full / 2.0
+    elif align == "r":
+        x -= full
+    m = ab > 0.02
+    ys, xs = np.nonzero(m)
+    x0 = int(round(x)) - pad
+    return (x0 + int(xs.min()), y - pad + int(ys.min()), x0 + int(xs.max()) + 1, y - pad + int(ys.max()) + 1)
+
+
+def f_layout_check():
+    """The widest strip and shelf values: no two items' boxes overlap or
+    touch (1 px apart at least), the plate clear of them, all on screen."""
+    from densha.fixtures import CRUISING
+    from densha.view import Aspect
+    v = CRUISING.replace(aspect=Aspect(1), limit_bcd=0x95, leg=1, dist_bcd=0x9999, time_late=1,
+                         time_bcd=0x9599, score_bcd=0x999999, p_notch=6, b_notch=8)
+    boxes = [(t, vbox(t, x, y, sp, al)) for t, x, y, sp, f, al in _strip_texts(v, lambda n: 0, "120")]
+    boxes.append(("plate", F_PLATE))
+    boxes += [(t, vbox(t, x, y, sp, al)) for t, x, y, sp, f, al in _shelf_texts(v)]
+    for i, (ta, a) in enumerate(boxes):
+        assert a[0] >= 0 and a[2] <= C.H_ACTIVE and a[1] >= 0, (ta, a)
+        assert a[1] >= 100 or a[3] <= 2 * STRIP, (ta, a)              # strip items stay in the strip
+        for tb, b in boxes[i + 1:]:
+            assert not (a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]), (ta, a, tb, b)
+    return boxes
+
+
+def _shelf_texts(view):
     y0 = 500
-    vtext(img, "POWER", 8, y0 + 6, LABEL_T, GRN)
-    vtext(img, "P{:x}".format(view.p_notch), 8, y0 + 28, WORK_T, "p")
-    vtext(img, "BRAKE", 216, y0 + 6, LABEL_T, ORG)
-    vtext(img, "B{:x}".format(view.b_notch), 216, y0 + 28, WORK_T, "hot" if view.b_notch >= 7 else "b")
-    vtext(img, "EMERGENCY", 466, y0 + 6, LABEL_T, RED)
+    nb = 530                    # the notch figures' top: their foot on the bars' foot (562)
+    return [("POWER", 8, y0 + 6, LABEL_T, GRN, "l"),
+            ("P{:x}".format(view.p_notch), 8, nb + 4, WORK_T, "p", "l"),
+            ("BRAKE", 216, y0 + 6, LABEL_T, ORG, "l"),
+            ("B{:x}".format(view.b_notch), 216, nb + 4, WORK_T, "hot" if view.b_notch >= 7 else "b", "l"),
+            ("EMERGENCY", 466, y0 + 6, LABEL_T, RED, "l")]
+
+
+def _labels_f(img, view, val):
+    for t, x, y, sp, f, al in _strip_texts(view, val) + _shelf_texts(view):
+        vtext(img, t, x, y, sp, f, align=al)
 
 
 def _dial_type_f(img, view, val):
@@ -937,7 +991,12 @@ F_BARS_P = (80, 20, 16, tuple(12 + 4 * i for i in range(6)))
 F_BARS_B = (290, 20, 16, tuple(8 + 4 * i for i in range(8)))
 F_FOOT = 562
 F_LAMP_Y = (574, 592)
-F_EB = (470, 586, 528)
+F_EB = (466, 582, 528)
+F_EB_LEAN = 6                   # 6/16 px a row: 12 px over the plate
+# unlit lamps on the black shelf (R112): (dead glass, 1 px frame, legend)
+F_OFF = {A.LAMP_AMBER: (0x320, 0x750, 0xC90), A.LAMP_RED: (0x300, 0x822, 0xE66)}
+for _c in set(v[2] for v in F_OFF.values()):
+    A.STYLES["f_off_" + str(_c)] = {n: (_c,) * f.size.rows for n, f in A.FONTS.items()}
 
 
 def _shapes_f(view, val, blink):
@@ -946,8 +1005,7 @@ def _shapes_f(view, val, blink):
     s += hud2.box(*hud2.SIGNAL, hud2.WELL_CUT, ("solid", 0x000))
     s += hud2._signal(view)
     # the train name on a flat cyan tile
-    w = A.text_width("L", hud2.TRAIN)
-    s += hud2.rect(400 - (w >> 1) - 7, 3, 400 + (w >> 1) + 7, 21, ("solid", 0x0DF))
+    s += hud2.rect(*F_PLATE, ("solid", 0x0DF))
     # bars: round 9's ramps in their crisp rim, leaning with the type
     for (x0, pitch, bw, hts), n, brake in ((F_BARS_P, view.p_notch, 0), (F_BARS_B, view.b_notch, 1)):
         for i, h in enumerate(hts):
@@ -958,10 +1016,11 @@ def _shapes_f(view, val, blink):
                           ("solid", A.BAR_RIM[0] if on else A.BAR_RIM[1]), lean=hud2.METER_LEAN)
             s += hud2.box(xa, F_FOOT - h, xa + bw, F_FOOT, 0, ("grad", F_FOOT - h, A.bar_rows(t, h)),
                           lean=hud2.METER_LEAN)
-    # the slanted EB plate (round 9's lamp)
+    # the slanted EB plate (round 9's lamp, leaning 6/16 px a row lit and
+    # unlit; unlit, dead red glass inside a 1 px frame of its dim red)
     x0, x1, y0 = F_EB
     on = view.eb_dump == 1 and blink
-    L = dict(lean=hud2.METER_LEAN, base=F_FOOT)
+    L = dict(lean=F_EB_LEAN, base=F_FOOT)
     if on:
         s += hud2.box(x0 - 1, y0 - 1, x1 + 1, F_FOOT + 1, 0, ("solid", A.LAMP_RED[3]), **L)
     s += hud2.box(x0, y0, x1, F_FOOT, 0, ("solid", 0x000), **L)
@@ -970,22 +1029,92 @@ def _shapes_f(view, val, blink):
         s += hud2.box(x0 + 2, y0 + 3, x1 - 2, y0 + 12, 0, ("solid", A.LAMP_RED[2]), **L)
         s += hud2.box(x0 + 2, y0 + 2, x1 - 2, y0 + 3, 0, ("solid", A.LAMP_RED[1]), **L)
     else:
-        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", A.LAMP_RED[4]), **L)
-    # lamps: round 9's glass at full resolution, legends in the K face
-    items = [hud2.item("L", 400 + 1, 7, hud2.TRAIN, style="ink", align="c")]
+        s += hud2.box(x0 + 1, y0 + 1, x1 - 1, F_FOOT - 1, 0, ("solid", F_OFF[A.LAMP_RED][1]), **L)
+        s += hud2.box(x0 + 2, y0 + 2, x1 - 2, F_FOOT - 2, 0, ("solid", F_OFF[A.LAMP_RED][0]), **L)
+    # lamps: lit, round 9's glass; unlit, dead glass in a 1 px frame of the
+    # lamp's dim colour with a legend clearly lighter than the glass
+    items = [hud2.item("L", (F_PLATE[0] + F_PLATE[2]) // 2 + 1, 5, hud2.TRAIN, style="ink", align="c")]
     for x, row in ((8, ("power_cut", "gap_p")), (216, ("gap_b", "ats", "overspeed")), (488, ("eb_armed",))):
         for lx0, lx1, label, flag, lit, bl in hud2.LAMPS:
             if flag not in row:
                 continue
             w = A.text_width("K", label) + 14
             lit_on = val(flag) == 1 and (blink or not bl)
-            s += hud2.lamp(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], lit_on, lit)
+            if lit_on:
+                s += hud2.lamp(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], True, lit)
+            else:
+                glass, frame, legend = F_OFF[lit]
+                s += hud2.rect(x, F_LAMP_Y[0], x + w, F_LAMP_Y[1], ("solid", frame))
+                s += hud2.rect(x + 1, F_LAMP_Y[0] + 1, x + w - 1, F_LAMP_Y[1] - 1, ("solid", glass))
             items.append(hud2.item("K", x + (w >> 1) + 1, F_LAMP_Y[0] + 4, label,
-                                   style="ink" if lit_on else A.OFF_STYLE[lit], align="c"))
+                                   style="ink" if lit_on else "f_off_" + str(F_OFF[lit][2]), align="c"))
             x += w + 6
-    eb = hud2._arun("E", "EB", y0 + 3, (0xFFF if on else A.LAMP_RED[5],) * A.ARC_E.size.cap, 1,
-                    400 - ((x0 + x1) >> 1) - 6)
+    eb = hud2._arun("E", "EB", y0 + 3, (0xFFF if on else F_OFF[A.LAMP_RED][2],) * A.ARC_E.size.cap, 1,
+                    400 - ((x0 + x1) >> 1) - 9)
     return s, items, eb
+
+
+# the stamps (R112): the word in F's italic family, heavier, a 42 px cap
+# (0.07 of 600), 3 px outline and hard shadow, a two-stop ramp; the line in
+# the label face. R100: each block is centred unless a place the stop marker
+# can be while its banner is up, or the sight, is in the way; then it moves
+# left by the least 2 px steps that clear every one (f_stamp_dx)
+STAMP_T = TypeSpec(42, 8.6, 7.0, 4.4, 0.26, 3, 3, 3.5)
+LINE_T = TypeSpec(15, 3.4, 3.0, 2.1, 0.22, 2, 2, 2.5)
+F_STAMP_Y = {1: 86, 2: 86, 3: 270}              # word tops by class
+F_LINE_DY = 52
+F_BAND_Y1 = 86 + F_LINE_DY + 15 + 9             # the alarm bar's foot row (exclusive)
+RAMP.update({"s_cyan": (0xDFF, 0x09D), "alarm": (0xFFF, 0xFD0)})
+STAMP_RAMP = {"gold": "hero", "yellow": "hero", "orange": "hero", "cyan": "s_cyan", "red": "hot", "white": "white"}
+_DX = {}
+
+
+def _sight_screen_box(geom):
+    sh = hud2.sight_shapes(geom)
+    return (min(q.xl for q in sh) >> 4, min(q.y0 for q in sh), (max(q.xr for q in sh) + 15) >> 4,
+            max(q.y1 for q in sh))
+
+
+def f_stamp_boxes(b, dx):
+    cls = hud2.CLASS[b]
+    y = F_STAMP_Y[cls]
+    out = [vbox(hud2.BANNER_TEXT[b], 400 - dx, y, STAMP_T, "c")]
+    out += [vbox(t, 400 - dx, y + F_LINE_DY, LINE_T, "c") for t in hud2.stamp_lines(b)]
+    return out
+
+
+def f_stamp_dx(b, geom=None):
+    if b not in _DX:
+        hulls = list(hud2.banner_hulls(b))
+        far, near, xl, xr = scene.sight(G.LOOK_DEFAULT.eye_h)
+        geom = (G.VIEW_TOP + 2 * far, G.VIEW_TOP + 2 * near + 1, 2 * xl, 2 * xr + 2)
+        if b != hud2.Banner.BN_CONTROLLER_READY:
+            hulls.append(_sight_screen_box(geom))
+        dx = 0
+        while any(hud2._overlap(bx, h) for bx in f_stamp_boxes(b, dx) for h in hulls):
+            dx += 2
+        assert min(bx[0] for bx in f_stamp_boxes(b, dx)) >= 4, (b, dx)
+        _DX[b] = dx
+    return _DX[b]
+
+
+def _stamp_f(img, st, runs, geom):
+    b = st.ban
+    cls = hud2.CLASS[b]
+    dx = f_stamp_dx(b, geom)
+    y = F_STAMP_Y[cls]
+    flash = st.bt == A.STAMP_FLASH
+    word = "".join(A.NAMES[c] for _, c in runs[0].cells)
+    if flash:
+        fill = 0xFFF
+    elif b in hud2.ALARMS:
+        fill = "alarm"
+    else:
+        fill = STAMP_RAMP[hud2.FAMILY_OF[C.BANNERS[b].attr]]
+    vtext(img, word, 400 - dx, y, STAMP_T, fill, align="c")
+    for r in runs[1:]:
+        t = "".join(A.NAMES[c] for _, c in r.cells)
+        vtext(img, t, 400 - dx, y + F_LINE_DY, LINE_T, r.fill[0], align="c")
 
 
 def compose_f(view, st, top):
@@ -1023,7 +1152,13 @@ def compose_f(view, st, top):
     runs = hud2.lay_out(items, val, blink)
     figs = [r._replace(style="red" if 0 < derived["lim"] < k else "white")
             for (k, _), r in zip(hud2.FIG_RUNS, fs.runs[-len(hud2.FIG_RUNS):]) if k not in (0, 120)]
-    fsb = fs._replace(plates=(eb,))
+    band, stamp = None, None
+    if fs.banner is not None:
+        band = fs.banner[3]
+        if band is not None:
+            band = (band[0], F_BAND_Y1, band[2])
+        stamp = fs.banner[1]
+    fsb = fs._replace(plates=(eb,), banner=None if fs.banner is None else ("stamp", (), [], band))
     for y in range(C.V_ACTIVE):
         r = hud2.shapes_row(y, shapes, img[y])
         r = hud2.banner_row(y, fsb, r)
@@ -1034,6 +1169,8 @@ def compose_f(view, st, top):
         img[y] = r
     _labels_f(img, view, val)
     _dial_type_f(img, view, val)
+    if stamp:
+        _stamp_f(img, st, stamp, geom)
     for y in range(A.GAUGE_CY - A.R_NEEDLE - 8, A.GAUGE_CY + A.R_NEEDLE + 9):
         img[y] = hud2.needle_row(y, fs.gauge, img[y])
     return img
@@ -1041,7 +1178,7 @@ def compose_f(view, st, top):
 
 def type_sheet_f():
     """The numerals and labels at 3 x (nearest), on black and on a sky tone."""
-    out = np.zeros((150, 560), dtype=np.int64)
+    out = np.zeros((150, 640), dtype=np.int64)
     out[75:] = 0x6AE
     for y0 in (0, 75):
         vtext(out, "1900", 8, y0 + 8, HERO_T, "hero")
@@ -1049,11 +1186,34 @@ def type_sheet_f():
         vtext(out, "LIMIT KM/H", 160, y0 + 46, LABEL_T, ORG)
         vtext(out, "BRAKE", 400, y0 + 8, LABEL_T, ORG)
         vtext(out, "0 120", 400, y0 + 34, SMALL_T, WHT)
+        vtext(out, "STOP!", 470, y0 + 8, STAMP_T, "hero")
     big = out.repeat(3, 0).repeat(3, 1)
     return L.rgb8(big)
 
 
+APPROACH_MM = (-150000, -100000, -60000, -20000, -5000, -500)
+
+
+def approach_f():
+    """BRAKE ZONE! over the approach at six distances (R100 checked by f_stamp_dx)."""
+    from densha.fixtures import STATION_STOP
+    from densha.view import Banner
+    stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    cells = []
+    for e in APPROACH_MM:
+        m = -e // 1000
+        v = STATION_STOP.replace(pos_mm=stop + e, banner=Banner.BN_BRAKE_ZONE,
+                                 dist_bcd=int(str(m), 16), frame_ctr=0x04)
+        cells.append(L._cap(L.rgb8(compose_f(v, hud2.settle(v), 1)), "brake zone, {} m to the stop".format(m)))
+    gap = np.zeros((cells[0].shape[0], 8, 3), dtype=np.uint8)
+    rows = [np.concatenate([cells[i], gap, cells[i + 1], gap, cells[i + 2]], axis=1) for i in (0, 3)]
+    L.save(np.concatenate([rows[0], np.zeros((8, rows[0].shape[1], 3), dtype=np.uint8), rows[1]], axis=0),
+           "approach", "10F")
+
+
 def main_f():
+    f_layout_check()
+    approach_f()
     views, sts = L.game()
     want = ("cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop")
     frames = {}
