@@ -172,7 +172,8 @@ def type_sheets():
 
 
 def approach():
-    """BRAKE ZONE! over the approach at six distances (R100: stamp_dx)."""
+    """BRAKE ZONE! over the approach at six distances, 96 frames into the
+    banner: on while bt < POP_FRAMES and 60 m or more out (R126)."""
     from densha.fixtures import STATION_STOP
     from densha.view import Banner
     stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
@@ -181,7 +182,9 @@ def approach():
         m = -e // 1000
         v = STATION_STOP.replace(pos_mm=stop + e, banner=Banner.BN_BRAKE_ZONE,
                                  dist_bcd=int(str(m), 16), frame_ctr=0x04)
-        cells.append(L._cap(L.rgb8(L.frame(v, hud2.settle(v))), "brake zone, {} m to the stop".format(m)))
+        st = hud2.settle(v)
+        on = "on" if hud2.pop_on(v, st) else "off"
+        cells.append(L._cap(L.rgb8(L.frame(v, st)), "{} m to the stop, bt {}: BRAKE ZONE! {}".format(m, st.bt, on)))
     return save(_vcat([_hcat(cells[:3]), _hcat(cells[3:])]), "approach")
 
 
@@ -232,6 +235,120 @@ def strip_sheet(before="1d500577"):
     return path
 
 
+# ---- round 11d (R126): the stamps' new place, the alarm bar, NEXT_MODE
+# The views' builder runs in this tree and in an exported older one (git
+# archive), so it uses only what both have: s5c_look, hud2.settle, fixtures.
+STAMP_VIEWS_SRC = """
+def views(L, hud2):
+    from densha import consts as C
+    from densha.fixtures import STATION_STOP, PERFECT_STOP, CRUISING
+    from densha.view import Banner, Mode
+    vs, sts = L.game()
+    m = {n: (v, st) for n, c, v, st in L.moments(vs, sts)}
+    stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    out = []
+    for e, n, lab in ((-150000, 10, "zone entry, 150 m, 0.2 s in"), (-100000, 60, "mid-approach, 100 m, 1 s in"),
+                      (-59000, 10, "59 m, past the cut-off")):
+        v = STATION_STOP.replace(pos_mm=stop + e, banner=Banner.BN_BRAKE_ZONE,
+                                 dist_bcd=int(str(-e // 1000), 16), frame_ctr=0x04)
+        out.append(("brake zone: " + lab, v, hud2.settle(v, n)))
+    for n in ("perfect_stop", "result", "ready_go", "time_over", "emergency", "ats"):
+        out.append((n, m[n][0], m[n][1]))
+    return out
+"""
+
+
+def _views_here():
+    ns = {}
+    exec(STAMP_VIEWS_SRC, ns)
+    return ns["views"](L, hud2)
+
+
+def _old_frames(rev, src, call):
+    """Frames from the tree at `rev` (git archive into a temporary folder):
+    `src` defines the builder, `call` the expression that yields (label,
+    view, st) triples there."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        arc = subprocess.run(["git", "-C", L.PROJECT, "archive", rev, "tools"], check=True,
+                             stdout=subprocess.PIPE).stdout
+        subprocess.run(["tar", "-x", "-C", tmp], input=arc, check=True)
+        out = os.path.join(tmp, "old.npy")
+        code = ("import sys, numpy as np; sys.path[:0] = [{t!r}]; import s5c_look as L; "
+                "from densha.gpu import hud2\n{src}\n"
+                "np.save({o!r}, np.stack([L.rgb8(L.frame(v, st)) for _, v, st in {call}]))"
+                ).format(t=os.path.join(tmp, "tools"), o=out, src=src, call=call)
+        subprocess.run([sys.executable, "-c", code], check=True, cwd=os.path.join(tmp, "tools"))
+        return list(np.load(out))
+
+
+def stamps_sheet(before="0729562b"):
+    """docs/s5c/look_r11d_stamps.png at 1:1, three columns per view: 11c
+    (the tree at `before`: under the strip), the midpoint (the default,
+    STAMP_CY 161, the alarm bar round the stamps' place), and 215 (R126,
+    its alarm bar centred on 168)."""
+    vw = _views_here()
+    old = _old_frames(before, STAMP_VIEWS_SRC, "views(L, hud2)")
+    rows = []
+    for (lab, v, st), o in zip(vw, old):
+        mid = L.rgb8(L.frame(v, st))
+        keep = (hud2.STAMP_CY, hud2.ALARM_CY)
+        hud2.STAMP_CY, hud2.ALARM_CY = 215, 168
+        try:
+            hi = L.rgb8(L.frame(v, st))
+        finally:
+            hud2.STAMP_CY, hud2.ALARM_CY = keep
+        rows.append(_hcat([L._cap(o, lab + ": 11c ({}), under the strip".format(before)),
+                           L._cap(mid, lab + ": midpoint, cap centre {} (built)".format(hud2.STAMP_CY)),
+                           L._cap(hi, lab + ": cap centre 215 (R126)")]))
+    path = os.path.join(OUT, "look_r11d_stamps.png")
+    Image.fromarray(_vcat(rows, 12)).save(path, optimize=True)
+    print(path)
+    return path
+
+
+NEXT_CASES = (("STEVENS 1900 M", dict(leg=0, dist_bcd=0x1900), None),
+              ("WEEHAWKEN 9999 M", dict(leg=1, dist_bcd=0x9999), None),
+              ("STEVENS 8 M, brake zone", dict(leg=0, dist_bcd=0x0008), "brake_zone"))
+
+
+def _with_next(mode):
+    hud2.NEXT_MODE = mode
+    hud2.DRIVE_ITEMS = hud2._drive_items()
+
+
+def next_sheet():
+    """docs/s5c/look_r11d_next.png: the strip (rows 0 .. 99) for NEXT_MODE
+    0 .. 3 at 1:1 and 2x, three cases each; and one full cruising frame per
+    mode (look_r11d_next<k>_cruising.png). The default is put back."""
+    views, sts = L.game()
+    m = {n: (v, st) for n, c, v, st in L.moments(views, sts)}
+    notes = ("0: as 11c", "1: caption above (runs 5 px into the view, 1 px margins)",
+             "2: caption below (runs 5 px into the view, 1 px margins)", "3: one baseline, the name at label size")
+    keep = hud2.NEXT_MODE
+    one, two = [], []
+    try:
+        for k in range(4):
+            _with_next(k)
+            for lab, kw, base in NEXT_CASES:
+                v, st = m[base or "cruising"]
+                img = L.rgb8(L.frame(v.replace(**kw), st))[:100]
+                cap = "mode {}; {}".format(notes[k], lab)
+                one.append(L._cap(img, cap))
+                two.append(L._cap(img.repeat(2, 0).repeat(2, 1), cap))
+            v, st = m["cruising"]
+            p = os.path.join(OUT, "look_r11d_next{}_cruising.png".format(k))
+            Image.fromarray(L._cap(L.rgb8(L.frame(v, st)), "NEXT_MODE " + notes[k])).save(p, optimize=True)
+            print(p)
+    finally:
+        _with_next(keep)
+    path = os.path.join(OUT, "look_r11d_next.png")
+    Image.fromarray(_vcat([_vcat(one, 6), _vcat(two, 6)], 16)).save(path, optimize=True)
+    print(path)
+    return path
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     if what in ("depth", "all"):
@@ -240,6 +357,9 @@ if __name__ == "__main__":
         frames(sys.argv[2:])
     if what in ("frames", "all"):
         frames()
+    if what in ("r11d", "all"):
+        stamps_sheet()
+        next_sheet()
     if what in ("strip", "all"):
         strip_sheet()
     if what in ("sheets", "all"):

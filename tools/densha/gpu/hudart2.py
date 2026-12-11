@@ -731,8 +731,8 @@ FLASH_FILL = (0xFFF,) * ARC_X.size.cap
 # round 9b (R104): the alarm word on the red bar: a white top band, 0xFD0
 # below, hard steps (its 2 px black outline and hard shadow from the face)
 ALARM_FILL = (0xFFF,) * (ARC_X.size.cap * 2 // 5) + (0xFD0,) * (ARC_X.size.cap - ARC_X.size.cap * 2 // 5)
-STAMP_SLAM = 0                  # round 11: no double-height punch-in (it would push every
-                                # block over the stop marker's places, R100; G has none)
+STAMP_SLAM = 2                  # round 11d (R126): double height on the same centre for bt 0, 1
+                                # (not the alarms); round 11 had none (R100's places)
 STAMP_FLASH = 2                 # the white flash frame
 STAMP_HOLD = None               # frames a stamp stays up; None: while its banner is set
 

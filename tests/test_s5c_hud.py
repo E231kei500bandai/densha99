@@ -299,10 +299,10 @@ def test_only_the_red_alarms_carry_the_band():
         fs = hud2.frame_setup(v, hud2.settle(v, 20))
         band = fs.banner[3] if fs.banner else None
         assert (band is not None) == (b in hud2.ALARMS), b.name
-    # it hugs the word and its line under the strip, its black edges clear of them
-    b0, b1 = hud2.ALARM_BAND
-    assert b0 == hud2.VISOR_ROWS and b0 + A.BAND_EDGE_H <= hud2.STAMP_Y[hud2.WARN]
-    assert hud2.STAMP_Y[hud2.WARN] + hud2.SUB_DY + A.VFACES["T"].cap <= b1 - A.BAND_EDGE_H
+    # it hugs the word and its line, its black edges clear of them
+    b0, b1 = hud2.alarm_band()
+    y = hud2.alarm_word_y()
+    assert b0 + A.BAND_EDGE_H <= y and y + hud2.SUB_DY + A.VFACES["T"].cap <= b1 - A.BAND_EDGE_H
     assert A.BAND_EDGE_H == 2
 
 

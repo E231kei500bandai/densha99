@@ -221,7 +221,9 @@ Run = namedtuple("Run", "size y cells style clip")    # cells: ((x, code), ...)
 # one colour per ROM row (hudart2.fill_rows: a flat colour, a slight ramp or
 # the stamp's bands). A pixel belongs to at most two cells of a run (this
 # cell and the one before: two ROM reads; tested), the higher code winning.
-VRun = namedtuple("VRun", "face y cells fill clip vscale")
+VRun = namedtuple("VRun", "face y cells fill clip vscale hscale", defaults=(1,))
+# vscale: screen rows a ROM row (the punch-in, the rank letter); hscale:
+# screen columns a ROM column (the rank letter only)
 VROMS = {n: np.asarray(f.rom, dtype=np.int64) for n, f in A.VF.items()}
 # the 2-bit codes' rank when two cells meet: "ink" faces 0 < 1 < 2 < 3,
 # "outer" faces 0 < 2 (black at 1/2) < 1 (black) < 3 (ink)
@@ -242,28 +244,37 @@ def half(c):
     return (c >> 1) & 0x777
 
 
+def _item_width(it, val):
+    """(codes, width) of an item this frame."""
+    f = A.VF[it.size]
+    codes = _codes(it, val)
+    for c in codes:
+        if c and f.slots[c] < 0:
+            raise ValueError("{} not in face {}".format(A.NAMES[c], it.size))
+    w = 0
+    for c in codes:
+        w += f.adv[c]
+    if codes and codes[-1] != A.CODES[" "]:
+        w -= f.gap
+    w += f.slant_px
+    return codes, w
+
+
 def vlay_out(items, val, blink):
     """Frame setup for the round 11 faces: each enabled item a run of
     (x, code) cells; align "l", "c", "r" about x, or "a": x px after the end
-    of the run laid out just before it (LIMIT's value, then KM/H)."""
+    of the run laid out just before it (LIMIT's value, then KM/H); "g": the
+    item and the "a" items after it centred about x as one group (one adder
+    chain at frame setup, NEXT_MODE 3)."""
+    on = [it for it in items
+          if not (it.en is not None and (val(it.en[0]) & it.en[1]) == 0)
+          and not ((it.blink == 1 and not blink) or (it.blink == 2 and blink))]
+    cw = [_item_width(it, val) for it in on]
     runs = []
     end = 0
-    for it in items:
-        if it.en is not None and (val(it.en[0]) & it.en[1]) == 0:
-            continue
-        if (it.blink == 1 and not blink) or (it.blink == 2 and blink):
-            continue
+    for i, it in enumerate(on):
         f = A.VF[it.size]
-        codes = _codes(it, val)
-        for c in codes:
-            if c and f.slots[c] < 0:
-                raise ValueError("{} not in face {}".format(A.NAMES[c], it.size))
-        w = 0
-        for c in codes:
-            w += f.adv[c]
-        if codes and codes[-1] != A.CODES[" "]:
-            w -= f.gap
-        w += f.slant_px
+        codes, w = cw[i]
         x = it.x
         if it.align == "c":
             x = x - (w >> 1)
@@ -271,6 +282,13 @@ def vlay_out(items, val, blink):
             x = x - w
         elif it.align == "a":
             x = end + it.x
+        elif it.align == "g":
+            tot = w
+            j = i + 1
+            while j < len(on) and on[j].align == "a":
+                tot += on[j].x + cw[j][1]
+                j += 1
+            x = x - (tot >> 1)
         end = x + w
         cells = []
         for c in codes:
@@ -283,11 +301,12 @@ def vlay_out(items, val, blink):
     return runs
 
 
-def _vcells_row(f, rom, cells, k, dx=0, vs=1):
+def _vcells_row(f, rom, cells, k, dx=0, vs=1, hs=1):
     """Codes along ROM row k for a run's cells (each cell's window at its x
-    plus the row's italic offset); where two cells meet the higher rank wins.
-    vs = 2 draws the face at 2x: the ROM column is the screen column >> 1
-    (the rank letter)."""
+    plus the row's italic offset, times vs to keep the lean at double
+    height); where two cells meet the higher rank wins. hs = 2 draws the
+    face twice as wide: the ROM column is the screen column >> 1 (the rank
+    letter)."""
     code = np.zeros(C.H_ACTIVE, dtype=np.int64)
     rank = RANK[f.edge] if f.depth == 2 else None
     for x, c in cells:
@@ -295,10 +314,10 @@ def _vcells_row(f, rom, cells, k, dx=0, vs=1):
         if slot < 0:
             continue
         j = COLS - (x + dx + f.off[k] * vs)
-        own = (j >= 0) & (j < f.cell * vs)
+        own = (j >= 0) & (j < f.cell * hs)
         if not own.any():
             continue
-        v = np.where(own, rom[slot, k][np.where(own, j >> (vs - 1), 0)], 0)
+        v = np.where(own, rom[slot, k][np.where(own, j >> (hs - 1), 0)], 0)
         if rank is None:
             code = code | v
         else:
@@ -356,7 +375,7 @@ def z_ink_row(yy, run):
     if not (0 <= r < f.rows * run.vscale):
         return np.zeros(C.H_ACTIVE, dtype=np.int64)
     k = r >> (run.vscale - 1)
-    return _vcells_row(f, VROMS["Z"], run.cells, k, 0, run.vscale)
+    return _vcells_row(f, VROMS["Z"], run.cells, k, 0, run.vscale, run.hscale)
 
 
 def _shift(m, d):
@@ -548,8 +567,23 @@ LAMP_PAD, LAMP_SPACE = 6, 6     # legend to edge; lamp to lamp
 LAMP_GROUPS = ((8, ("power_cut", "gap_p")), (216, ("gap_b", "ats", "overspeed")), (488, ("eb_armed",)))
 
 # the stamp (G): the word in face Z under the strip, its line in face T under it
-STAMP_Y = {1: 86, 2: 86, 3: 270}                # by class: WARN and RESULT, START
+# round 11d (R124, R126): every stamp centred on x 400, its word's cap centre
+# on STAMP_CY in the 3D view's upper middle; BRAKE ZONE! is a pop (POP_FRAMES
+# of banner age, and only from POP_MIN_BCD metres out); the alarms' bar is
+# full width centred on ALARM_CY (it persists, so it sits higher); on the
+# result page the stamp is centred between the strip and the panel
+STAMP_CY = (107 + 215) >> 1                     # 161 (R127): the word's cap centre, midway between 11c's
+                                                # under-strip place (cap top 86: centre 107) and 215;
+                                                # the block (word and line) ends at row 211, above 217
+ALARM_CY = "stamp"                              # the alarm word on the stamps' place, the bar round it;
+                                                # None: round 11's bar under the strip
+START_CY = 291                                  # READY... GO! and CONTROLLER READY: their pages' cards
+                                                # fill 182 .. 256 (departure), so round 11's place stays
+RESULT_STAMP_CY = 170                           # M_RESULT: the block centred between the strip and the panel
 SUB_DY = 52                                     # the line's cap top below the word's
+POP_FRAMES = 120                                # BRAKE ZONE! drawn while bt < this (2 s; bt is 8 bit)
+POP_MIN_BCD = 0x0060                            # ... and while dist_bcd >= this (60 m; BCD compares as binary)
+ALARM_PAD = 9                                   # the bar's rows above the word's cap and below the line's
 # The stop marker's screen box (x0, y0, x1, y1) by train position past the
 # stop line (mm), the union of both stations, measured from the 3D engine
 # (round 6; re-measured by the slow test test_the_stored_marker_boxes_are_the_engines)
@@ -633,6 +667,44 @@ CLOCK = (Sel("time_late", ("", "+")), Dig("time_bcd", 3, -1), Txt(":"), Dig("tim
 SCORE6 = tuple(Dig("score_bcd", n, -1) for n in (5, 4, 3, 2, 1, 0))
 
 
+NEXT_WORD = (Sel("arrived", ("NEXT", "AT")),)
+NEXT_NAME = (Sel("leg", STATIONS),)
+NEXT_MODE = 1                   # R127: mode 1 chosen. R125: 0 as 11c; 1 caption above; 2 caption below; 3 one baseline
+NEXT_D_R = 400 + ((135 + 8 + 18) >> 1) - 26    # modes 1, 2: 9999 + M centred on 400 (the field fixed)
+NEXT_D_C = NEXT_D_R - (135 >> 1)               # ... and the 4-digit field's centre: the caption's
+NEXT_SP = 9                     # px between NEXT and the name on one line (a face T space)
+
+
+def _next_items(mode):
+    """NEXT / AT, the station, the distance and M, by NEXT_MODE (R125)."""
+    if mode == 0:       # 11c: NEXT over the station right-aligned, the distance beside them
+        return [item("T", G_MID_R, 36, NEXT_WORD, style=C_LABEL, align="r"),
+                item("T", G_MID_R, 60, NEXT_NAME, style=C_WHITE, align="r"),
+                item("H", G_DIST_R, 21, DIGITS4, style="g_dist", align="r"),
+                item("T", G_DIST_R + 8, 61, "M", style=C_GOLD)]
+    if mode in (1, 2):  # one caption line centred on the distance's field, above or below it
+        yc, yd = (NEXT_CAP_Y1, NEXT_DIST_Y1) if mode == 1 else (NEXT_CAP_Y2, NEXT_DIST_Y2)
+        return [item("T", NEXT_D_C, yc, NEXT_WORD, style=C_LABEL, align="g"),
+                item("T", NEXT_SP, yc, NEXT_NAME, style=C_WHITE, align="a"),
+                item("H", NEXT_D_R, yd, DIGITS4, style="g_dist", align="r"),
+                item("T", NEXT_D_R + 8, yd + 40, "M", style=C_GOLD)]
+    # 3: one sentence on the distance's baseline (the name in face T: face W has no letters)
+    return [item("T", 400, 60, NEXT_WORD, style=C_LABEL, align="g"),
+            item("T", NEXT_SP, 60, NEXT_NAME, style=C_WHITE, align="a"),
+            item("H", 14, 21, DIGITS4, style="g_dist", align="a"),
+            item("T", 8, 60, "M", style=C_GOLD, align="a")]
+
+
+# Modes 1 and 2 do not fit rows 0 .. 79 with 3 px margins: the caption's box
+# (cap 15, 2 px outline above, outline and shadow 4 below: 21 rows) and the
+# hero's (cap 54: 61 rows) need 82 rows not to touch. What gives: the
+# margins go to 1 px and the lower item's outline and shadow run NEXT_SPILL
+# rows into the top of the 3D view (rows 80 .. 84), over the sky there.
+NEXT_CAP_Y1, NEXT_DIST_Y1 = 3, 25               # mode 1: caption cap 3 .. 17, hero cap 25 .. 78
+NEXT_CAP_Y2, NEXT_DIST_Y2 = 65, 3               # mode 2: hero cap 3 .. 56, caption cap 65 .. 79
+NEXT_SPILL = (0, 5, 5, 0)                       # rows past 79 the strip's boxes reach, by mode
+
+
 def _drive_items():
     it = []
     # the strip, left: the signal's word beside the head; "LIMIT 95 KM/H" under it (R122)
@@ -642,11 +714,7 @@ def _drive_items():
     it.append(item("W", LIM_GAP, G_LIM_Y, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), style=C_WHITE,
                    align="a"))
     it.append(item("T", KMH_GAP, G_LIM_Y + 13, "KM/H", style=C_LABEL, align="a"))
-    # centre: NEXT / AT over the station, then the distance (R122: one pair)
-    it.append(item("T", G_MID_R, 36, (Sel("arrived", ("NEXT", "AT")),), style=C_LABEL, align="r"))
-    it.append(item("T", G_MID_R, 60, (Sel("leg", STATIONS),), style=C_WHITE, align="r"))
-    it.append(item("H", G_DIST_R, 21, DIGITS4, style="g_dist", align="r"))
-    it.append(item("T", G_DIST_R + 8, 61, "M", style=C_GOLD))
+    it += _next_items(NEXT_MODE)
     # right: time, score
     it.append(item("T", G_LAB_R, 12, "TIME", style=C_LABEL, align="r"))
     it.append(item("W", G_NUM_R, 4, CLOCK, style=("sel", "time_late", (C_WHITE, C_LATE)), align="r"))
@@ -896,7 +964,37 @@ def _arun(name, text, y, fill, v=1, dx=0):
 # foot in both. The red results (OVERRUN, BUFFER COLLISION, TIME OVER) and
 # the yellow family are stamps alone. band: (y0, y1, solid)
 ALARMS = (Banner.BN_EMERGENCY, Banner.BN_ATS)
-ALARM_BAND = (VISOR_ROWS, STAMP_Y[WARN] + SUB_DY + A.VFACES["T"].cap + 9)
+
+
+def alarm_word_y():
+    """The alarm word's cap top: the stamps' (R127), or round 11's place
+    under the strip."""
+    if ALARM_CY is None:
+        return VISOR_ROWS + 6
+    if ALARM_CY != "stamp":                     # a block centre (R126's 168, for the comparison sheet)
+        return ALARM_CY - ((SUB_DY + A.VFACES["T"].cap) >> 1)
+    return STAMP_CY - (A.VFACES["Z"].cap >> 1)
+
+
+def alarm_band():
+    """The bar's rows (y0, y1): ALARM_PAD round the block; round 11's starts
+    on the strip's foot."""
+    y = alarm_word_y()
+    return (VISOR_ROWS if ALARM_CY is None else y - ALARM_PAD, y + SUB_DY + A.VFACES["T"].cap + ALARM_PAD)
+
+
+def stamp_y(b, mode, v=1):
+    """The word's cap top for banner b in game mode `mode` at vscale v (the
+    punch-in keeps the centre)."""
+    if b in ALARMS:
+        return alarm_word_y()
+    if CLASS[b] == START:
+        cy = START_CY
+    elif CLASS[b] == RESULT and mode == Mode.M_RESULT:
+        cy = RESULT_STAMP_CY
+    else:
+        cy = STAMP_CY
+    return cy - ((A.VFACES["Z"].cap * v) >> 1)
 
 
 def band_row(y, band, out):
@@ -941,6 +1039,13 @@ def _trun(text, y, col, dx=0):
     return vlay_out([item("T", 400 - dx, y, text, style=col, align="c")], lambda n: 0, 1)[0]
 
 
+def pop_on(view, st):
+    """BRAKE ZONE!'s pop window (R126): banner age under POP_FRAMES (State.bt,
+    already carried) and the distance at POP_MIN_BCD or more (one compare on
+    view_t's dist_bcd); stateless beyond bt."""
+    return st.bt < POP_FRAMES and view.dist_bcd >= POP_MIN_BCD
+
+
 def _banner(view, st, val, blink):
     """The stamp and its instruction this frame: ("stamp", word run or None,
     line runs, band)."""
@@ -949,11 +1054,15 @@ def _banner(view, st, val, blink):
     if cls == 0:
         return None
     shown, v, flash = stamp_phase(st, blink)
-    band = ALARM_BAND + (blink == 1,) if b in ALARMS else None
+    band = alarm_band() + (blink == 1,) if b in ALARMS else None
+    if b == Banner.BN_BRAKE_ZONE and not pop_on(view, st):
+        shown = False
     if not shown:
         return ("stamp", None, [], band)
-    y = STAMP_Y[cls]
-    dx = stamp_dx(b)
+    if b in ALARMS:
+        v = 1                                   # the alarms' word holds in its bar: no punch-in
+    y = stamp_y(b, view.mode, v)
+    dx = 0
     word = _zrun(BANNER_TEXT[b], y, stamp_fill(b, flash), v, dx)
     lines = []
     if st.bt > A.STAMP_FLASH:
@@ -965,7 +1074,7 @@ def _banner(view, st, val, blink):
         else:
             sub = SUBTITLE.get(b)
         if sub:
-            lines.append(_trun(sub, y + SUB_DY, col, dx))
+            lines.append(_trun(sub, stamp_y(b, view.mode) + SUB_DY, col, dx))
     return ("stamp", word, lines, band)
 
 
@@ -982,8 +1091,8 @@ def vrun_box(run):
             continue
         for r, (c0, c1) in enumerate(f.ext[slot]):
             if c1 > c0:
-                lo = min(lo, x + f.off[r] * v + c0 * v)
-                hi = max(hi, x + f.off[r] * v + c1 * v)
+                lo = min(lo, x + f.off[r] * v + c0 * run.hscale)
+                hi = max(hi, x + f.off[r] * v + c1 * run.hscale)
     rows = [r for r in range(f.rows) for x, c in run.cells
             if c and f.slots[c] >= 0 and f.ext[f.slots[c]][r][1] > f.ext[f.slots[c]][r][0]]
     y0 = run.y - f.top + min(rows) * v
@@ -1023,12 +1132,12 @@ def stamp_lines(b):
     return [t for t in out if t]
 
 
-def stamp_boxes(b, dx):
-    """The boxes of banner b's block at shift dx: the word at its own and at
-    punch-in height, and each line it can carry."""
-    y = STAMP_Y[CLASS[b]]
-    out = [vrun_box(_zrun(BANNER_TEXT[b], y, (0,), v, dx)) for v in ((1, 2) if A.STAMP_SLAM else (1,))]
-    out += [vrun_box(_trun(t, y + SUB_DY, 0xFFF, dx)) for t in stamp_lines(b)]
+def stamp_boxes(b, mode=Mode.M_RUN):
+    """The boxes of banner b's block in game mode `mode`: the word at its own
+    and at punch-in height (not the alarms), and each line it can carry."""
+    out = [vrun_box(_zrun(BANNER_TEXT[b], stamp_y(b, mode, v), (0,), v))
+           for v in ((1, 2) if A.STAMP_SLAM and b not in ALARMS else (1,))]
+    out += [vrun_box(_trun(t, stamp_y(b, mode) + SUB_DY, 0xFFF)) for t in stamp_lines(b)]
     return out
 
 
@@ -1064,34 +1173,13 @@ def sight_box():
             max(q.y1 for q in sh))
 
 
-_DX = {}
-
-
-def stamp_dx(b):
-    """R100 (round 7d, G): each block centred unless a place the stop marker
-    can be while its banner is up, or the stop sight, is in the way; then
-    moved left by the least whole px that clears every one (offline layout:
-    a constant per banner)."""
-    if b not in _DX:
-        hulls = list(banner_hulls(b))
-        if BANNER_RANGE[b] is not None:
-            hulls.append(sight_box())
-        dx = 0
-        while any(_overlap(bx, h) for bx in stamp_boxes(b, dx) for h in hulls):
-            dx += 1
-            assert dx < 400, b
-        _DX[b] = dx
-    return _DX[b]
-
-
 # ---- the result page (R80 item 8) ---------------------------------------------
-PANEL = (214, 586, 264, 476)            # x0, x1, y0, y1
 RANK_LETTERS = "ABCDE"                  # rank 0 .. 4 (game.rank_of: 4 on a crash or time over)
 RANK_FILL = ("gold", "gold", "cyan", "silver", "red")    # the rank fills (hudart2.RANK_Z)
-RANK_CX, RANK_Y = 270, 298              # the letter at 2x, centred on RANK_CX; its ROM row 0 at RANK_Y
+RANK_CX, RANK_Y = 270, 318              # the letter at 2x, centred on RANK_CX; its ROM row 0 at RANK_Y
 RESULT_LAB_X, RESULT_VAL_R = 338, 574   # label column (left-aligned), value column (right-aligned)
 RESULT_GAP = 12                         # px at least between a label and its value at the widest values
-PANEL = (214, 586, 264, 476)            # x0, x1, y0, y1
+PANEL = (214, 586, 284, 496)            # x0, x1, y0, y1 (R126: 20 px lower, the stamp above it)
 PLAQUE_FILL = 0x000                     # G: the panel is black
 START_FILL_K = 471                      # 180 frames x 471 >> 8 = 331 px: the bar full
 
@@ -1107,7 +1195,7 @@ def rank_run(view, st):
     f = A.VF["Z"]
     w = 2 * (f.adv[A.CODES[letter]] - f.gap + f.slant_px)
     fill = A.FLASH_Z if st.rt == A.RANK_FLASH else A.RANK_Z[RANK_FILL[rank]]
-    return VRun("Z", RANK_Y, ((RANK_CX - (w >> 1), A.CODES[letter]),), tuple(fill), None, 2)
+    return VRun("Z", RANK_Y, ((RANK_CX - (w >> 1), A.CODES[letter]),), tuple(fill), None, 2, 2)
 
 
 def _result_panel(view, st):
@@ -1140,13 +1228,13 @@ def _result_panel(view, st):
     # label column and value column (R120); a label sits on its value's
     # baseline (W's cap is 28, T's 15)
     lx, vr = RESULT_LAB_X, RESULT_VAL_R
-    it += [item("T", 226, 272, "FINAL RANK", style=A.TYPE_MID["cyan"]),
-           item("T", lx, 306, "SCORE", style=C_LABEL),
-           item("W", vr, 293, SCORE6, style=C_GOLD, align="r"),
-           item("T", lx, 351, "TIME", style=C_LABEL),
-           item("W", vr, 338, CLOCK, style=("sel", "time_late", (C_WHITE, C_LATE)), align="r"),
-           item("T", lx, 396, "STOP", style=C_LABEL, en=("dock", 1)),
-           item("T", vr, 396, (Dig("err_bcd", 2, 2), Dig("err_bcd", 1, 2), Dig("err_bcd", 0, -1),
+    it += [item("T", 226, 292, "FINAL RANK", style=A.TYPE_MID["cyan"]),
+           item("T", lx, 326, "SCORE", style=C_LABEL),
+           item("W", vr, 313, SCORE6, style=C_GOLD, align="r"),
+           item("T", lx, 371, "TIME", style=C_LABEL),
+           item("W", vr, 358, CLOCK, style=("sel", "time_late", (C_WHITE, C_LATE)), align="r"),
+           item("T", lx, 416, "STOP", style=C_LABEL, en=("dock", 1)),
+           item("T", vr, 416, (Dig("err_bcd", 2, 2), Dig("err_bcd", 1, 2), Dig("err_bcd", 0, -1),
                                Txt(" CM "), Sel("err_over", ("SHORT", "OVER"))),
                 style=C_WHITE, align="r", en=("dock", 1)),
            item("P", 400, by0 + 11, "PRESS START", style=0x000, align="c", en=("start_ok", 1), blink=1),
@@ -1155,7 +1243,7 @@ def _result_panel(view, st):
     return s, it
 
 
-START_BAR = (232, 438, 568, 468)
+START_BAR = (232, 458, 568, 488)
 
 
 # ---- calibration screen --------------------------------------------------------

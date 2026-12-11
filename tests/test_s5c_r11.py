@@ -310,7 +310,15 @@ WIDE = CRUISING.replace(aspect=Aspect(1), leg=1, dist_bcd=0x9999, time_late=1, t
                         speed_bcd=0x124, p_notch=6, b_notch=8, overspeed=1)
 
 
-def test_widest_values_never_meet_or_leave_the_screen():
+@pytest.fixture(params=[0, 1, 2, 3])
+def next_mode(request, monkeypatch):
+    """Each NEXT_MODE placement (R125) in turn; 0 is the built default."""
+    monkeypatch.setattr(hud2, "NEXT_MODE", request.param)
+    monkeypatch.setattr(hud2, "DRIVE_ITEMS", hud2._drive_items())
+    return request.param
+
+
+def test_widest_values_never_meet_or_leave_the_screen(next_mode):
     """No two items' boxes (outline and shadow included) overlap or touch;
     every strip item within rows 0 .. 79,
     every shelf item on the shelf; all on screen."""
@@ -332,7 +340,7 @@ def test_widest_values_never_meet_or_leave_the_screen():
     boxes = [(_text(r), hud2.vrun_box(r)) for r in runs if r.y < hud2.VISOR_ROWS or r.y >= hud2.SHELF_TOP - 20]
     for i, (ta, a) in enumerate(boxes):
         assert a[0] >= 0 and a[2] <= C.H_ACTIVE and a[1] >= 0 and a[3] <= C.V_ACTIVE, (ta, a)
-        assert a[3] <= hud2.VISOR_ROWS or a[1] >= hud2.SHELF_TOP - 20, (ta, a)
+        assert a[3] <= hud2.VISOR_ROWS + hud2.NEXT_SPILL[next_mode] or a[1] >= hud2.SHELF_TOP - 20, (ta, a)
         for tb, b in boxes[i + 1:]:
             assert not (a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]), (ta, a, tb, b)
 
@@ -408,22 +416,30 @@ def _word(fs):
     return fs.banner[1] if fs.banner else None
 
 
-def test_the_stamp_flashes_and_holds():
-    """R92 as round 11 has it: white on STAMP_FLASH, then held while the
-    game sets the banner; no double-height punch-in (it would cross the
-    marker's places, R100)."""
-    assert A.STAMP_SLAM == 0
-    st = hud2.settle(STATION_STOP.replace(banner=Banner.BN_NONE), 4)
+def test_the_stamp_punches_in_flashes_and_holds():
+    """R126: double height on the same centre for STAMP_SLAM frames (not the
+    alarms), white on STAMP_FLASH, then held at its own height while the
+    game sets the banner."""
+    assert A.STAMP_SLAM == 2
+    v = PERFECT_STOP.replace(banner=Banner.BN_GREAT)
+    st = hud2.settle(v.replace(banner=Banner.BN_NONE), 4)
     seen = []
     for k in range(200):
-        st = hud2.step(st, STATION_STOP)
-        w = _word(hud2.frame_setup(STATION_STOP, st))
-        assert w is not None and _text(w) == "BRAKE ZONE!" and w.face == "Z", k
+        st = hud2.step(st, v)
+        w = _word(hud2.frame_setup(v, st))
+        assert w is not None and _text(w) == "GREAT STOP!" and w.face == "Z", k
         seen.append((w.vscale, set(int(c) for c in w.fill) == {0xFFF}))
-    assert seen[A.STAMP_FLASH] == (1, True)
-    assert set(seen[:A.STAMP_FLASH] + seen[A.STAMP_FLASH + 1:]) == {(1, False)}
-    st = hud2.step(st, STATION_STOP.replace(banner=Banner.BN_NONE))
-    assert hud2.frame_setup(STATION_STOP, st).banner is None
+        cap2 = 2 * w.y + A.VFACES["Z"].cap * w.vscale - 1
+        assert abs(cap2 - 2 * hud2.STAMP_CY) <= 2, (k, w.y, w.vscale)
+    assert seen[:3] == [(2, False), (2, False), (1, True)]
+    assert set(seen[3:]) == {(1, False)}
+    st = hud2.step(st, v.replace(banner=Banner.BN_NONE))
+    assert hud2.frame_setup(v, st).banner is None
+    a = ALL_LIT.replace(banner=Banner.BN_EMERGENCY)
+    st = hud2.settle(a.replace(banner=Banner.BN_NONE), 4)
+    for k in range(4):
+        st = hud2.step(st, a)
+        assert _word(hud2.frame_setup(a, st)).vscale == 1
 
 
 def test_the_faces_carry_every_stamp_and_line():
@@ -435,77 +451,193 @@ def test_the_faces_carry_every_stamp_and_line():
         assert all(A.VF["T"].slots[A.CODES[c]] >= 0 for c in t if c != " "), t
 
 
+def test_every_stamp_is_centred_with_clear_picture_above():
+    """R124, R127: every stamp and its line centred on x 400 (no sideways
+    shift); the word's cap centre on STAMP_CY (the result page between the
+    strip and the panel, READY... GO! and CONTROLLER READY on their pages'
+    place); while drawn, STRIP_CLEAR px or more below the strip's lowest
+    item (NEXT_MODE 1's spill included; the punch-in too), the block ending
+    above row 217, inside the 3D view."""
+    for b in Banner:
+        if b == Banner.BN_NONE:
+            continue
+        for v in (CRUISING.replace(banner=b, frame_ctr=0x04, dist_bcd=0x0150),
+                  PERFECT_STOP.replace(banner=b, frame_ctr=0x04, dock=1, err_bcd=0x999),
+                  PERFECT_STOP.replace(banner=b, mode=Mode.M_RESULT, frame_ctr=0x04)):
+            st0 = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
+            st = st0
+            for k in range(6):
+                st = hud2.step(st, v)
+                fs = hud2.frame_setup(v, st)
+                if fs.banner is None or fs.banner[1] is None:
+                    continue
+                strip = max(hud2.vrun_box(r)[3] for r in fs.runs if hud2.vrun_box(r)[1] < hud2.VISOR_ROWS)
+                for r in [fs.banner[1]] + list(fs.banner[2]):
+                    bx = hud2.vrun_box(r)
+                    assert abs(((bx[0] + bx[2]) >> 1) - 400) <= 12, (b.name, _text(r), bx)   # lean, shadow
+                    assert bx[3] <= hud2.SHELF_TOP and bx[0] >= 0 and bx[2] <= C.H_ACTIVE, (b.name, bx)
+                    if b in hud2.ALARMS:
+                        continue
+                    if hud2.CLASS[b] != hud2.START:
+                        assert bx[1] - strip >= STRIP_CLEAR, (b.name, k, bx, strip)
+                        assert v.mode == Mode.M_RESULT or bx[3] <= 217, (b.name, k, bx)
+                    if v.mode == Mode.M_RESULT and hud2.CLASS[b] == hud2.RESULT:
+                        assert bx[3] < hud2.PANEL[2], (b.name, bx)
+                w = fs.banner[1]
+                if b not in hud2.ALARMS and hud2.CLASS[b] == hud2.WARN or (
+                        hud2.CLASS[b] == hud2.RESULT and v.mode != Mode.M_RESULT):
+                    assert abs(2 * w.y + A.VFACES["Z"].cap * w.vscale - 1 - 2 * hud2.STAMP_CY) <= 2
+
+
+STRIP_CLEAR = 30                # measured: 52 px held (37 at punch-in height) under mode 1's caption and number
+
+
 def test_the_stamp_and_its_line_and_the_result_line():
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04)
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
     w, lines = fs.banner[1], fs.banner[2]
     assert w.face == "Z" and [r.face for r in lines] == ["T"] and lines[0].y == w.y + hud2.SUB_DY
     assert _text(lines[0]) == hud2.SUBTITLE[Banner.BN_EMERGENCY]
-    for r in (w, lines[0]):
-        b = hud2.vrun_box(r)
-        assert abs(((b[0] + b[2]) >> 1) - (400 - hud2.stamp_dx(Banner.BN_EMERGENCY))) <= 6
     off = v.replace(frame_ctr=0x00)
     fo = hud2.frame_setup(off, hud2.settle(off, 30))
     assert fo.banner[1] is not None and fo.banner[3][2] is False and fs.banner[3][2] is True
     g = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=0)
     fg = hud2.frame_setup(g, hud2.settle(g, 30))
     assert [_text(fg.banner[1])] + [_text(r) for r in fg.banner[2]] == ["GREAT STOP!", "72 CM SHORT"]
-    assert hud2.STAMP_Y[hud2.WARN] == 86 and hud2.SUB_DY == 52
+    assert hud2.STAMP_CY == 161 and hud2.SUB_DY == 52
 
 
-@pytest.mark.parametrize("b", [b for b in Banner if b != Banner.BN_NONE])
-def test_the_stamp_block_never_hides_the_marker_or_the_sight(b):
-    """R100 (G): every frame of each banner's block (flash, held; every line
-    it can carry) against every place the stop marker can be while that
-    banner is up and the stop sight; on screen, under the strip."""
-    sight = hud2.sight_box()
-    hulls = hud2.banner_hulls(b)
-    views = [CRUISING.replace(banner=b, frame_ctr=f) for f in (0x00, 0x04)]
-    views += [STATION_STOP.replace(banner=b, speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)]
-    if hud2.CLASS[b] == hud2.RESULT:
-        views += [PERFECT_STOP.replace(banner=b, err_bcd=0x999, err_over=o, dock=d) for o in (0, 1)
-                  for d in (0, 1)]
-    for v in views:
+def test_brake_zone_pops_up_and_is_gone():
+    """R126 (1): BRAKE ZONE! and its line are drawn while bt < POP_FRAMES and
+    dist_bcd >= 0x60 (60 m), and nothing of them otherwise (the bar-less
+    warning has no band)."""
+    assert hud2.POP_FRAMES == 120 and hud2.POP_MIN_BCD == 0x60
+    for d in (0x0150, 0x0100, 0x0061, 0x0060, 0x0059, 0x0020, 0x0000):
+        v = STATION_STOP.replace(banner=Banner.BN_BRAKE_ZONE, dist_bcd=d, frame_ctr=0x04)
         st = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
-        for bt in range(8):
+        for k in range(260):
             st = hud2.step(st, v)
-            fs = hud2.frame_setup(v, st)
-            for r in ([fs.banner[1]] if fs.banner[1] else []) + list(fs.banner[2]):
-                box = hud2.vrun_box(r)
-                assert box[0] >= 0 and box[2] <= C.H_ACTIVE, (b, bt, box)
-                assert box[1] >= hud2.VISOR_ROWS - 4 and box[3] <= hud2.SHELF_TOP, (b, bt, box)
-                if b != Banner.BN_CONTROLLER_READY:
-                    assert not hud2._overlap(box, sight), (b, bt, box, sight)
-                for h in hulls:
-                    assert not hud2._overlap(box, h), (b.name, bt, box, h)
-            band = fs.banner[3]
-            assert (band is not None) == (b in hud2.ALARMS)
+            for blink in (0, 1):
+                fs = hud2.frame_setup(v.replace(frame_ctr=0x04 if blink else 0), st)
+                drawn = fs.banner is not None and (fs.banner[1] is not None or bool(fs.banner[2]))
+                assert drawn == (st.bt < 120 and d >= 0x60), (hex(d), k, blink)
+                if drawn:
+                    assert fs.banner[1] is not None
+
+
+def _near_views():
+    """Every banner that can be up while the train is under 60 m from the
+    stop (BANNER_RANGE), on both blink phases, every bt of its first frames
+    and held."""
+    for b in Banner:
+        r = hud2.BANNER_RANGE.get(b)
+        if b == Banner.BN_NONE or r is None or r[1] < -60000:
+            continue
+        # dist_bcd truncates (game.py: floor of mm / 1000), so 0x60 is 60.000 ..
+        # 60.999 m out: the last reading at which BRAKE ZONE! still pops
+        for d in (0x0059, 0x0030, 0x0010, 0x0000):
+            v = STATION_STOP.replace(banner=b, dist_bcd=d)
+            st = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
+            for k in range(130):
+                st = hud2.step(st, v)
+                if k in (0, 1, 2, 3, 60, 119, 120, 129):
+                    for blink in (0, 1):
+                        yield b, d, k, hud2.frame_setup(v.replace(frame_ctr=0x04 if blink else 0), st)
+
+
+# the stamps that may sit over the marker (R126): the train has stopped (the
+# results), the game is over (TIME OVER), or an alarm holds (its bar ends
+# above row 217, but the board rises above that inside about 30 m: reported)
+FREE_NEAR = (Banner.BN_PERFECT, Banner.BN_GREAT, Banner.BN_LATE, Banner.BN_SHORT, Banner.BN_OVERRUN,
+             Banner.BN_BUFFER_COLLISION, Banner.BN_TIME_OVER, Banner.BN_EMERGENCY, Banner.BN_ATS)
+
+
+def test_from_60_m_in_the_marker_and_the_sight_are_untouched():
+    """R126 (2): at every place the marker can be from 60 m to the stop line,
+    and on the stop sight, no stamp but the free ones (FREE_NEAR) draws."""
+    sight = hud2.sight_box()
+    for b, d, k, fs in _near_views():
+        r = hud2.BANNER_RANGE[b]
+        hulls = [h for (e0, e1), h in hud2.marker_hulls() if e0 >= max(-60000, r[0]) and e1 <= max(0, r[1])]
+        if fs.banner is None:
+            continue
+        for r in ([fs.banner[1]] if fs.banner[1] else []) + list(fs.banner[2]):
+            box = hud2.vrun_box(r)
+            assert not hud2._overlap(box, sight), (b.name, k, box)
+            if b in FREE_NEAR:
+                continue
+            for h in hulls:
+                assert not hud2._overlap(box, h), (b.name, hex(d), k, box, h)
 
 
 APPROACH_MM = (-150000, -100000, -60000, -20000, -5000, -500)
 
 
+def test_brake_zone_never_touches_the_marker_or_the_sight_while_drawn():
+    """R127: while BRAKE ZONE! is drawn (the pop, 150 m to 60 m out) its
+    block, at punch-in and held height, every line it can carry, meets no
+    place the marker can be in that range and not the stop sight."""
+    b = Banner.BN_BRAKE_ZONE
+    hulls = [h for (e0, e1), h in hud2.marker_hulls() if e1 >= -C.BRAKE_ZONE_MM and e0 <= -60000]
+    sight = hud2.sight_box()
+    for box in hud2.stamp_boxes(b):
+        assert box[3] <= 217
+        assert not hud2._overlap(box, sight)
+        for h in hulls:
+            assert not hud2._overlap(box, h), (box, h)
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("e", APPROACH_MM)
-def test_the_brake_zone_block_clears_the_marker_on_the_approach(e):
-    """The six approach distances of the look sheet, measured from the 3D
-    engine: the marker's own pixels against the BRAKE ZONE! block and the
-    alarms' words and lines."""
+@pytest.mark.parametrize("e", [-150000, -120000, -100000, -80000, -61000])
+def test_the_marker_board_is_clear_of_brake_zone_while_it_pops(e):
     from test_s5c_hud import _marker_box
     stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
     mb = _marker_box(STATION_STOP.replace(pos_mm=stop + e))
     if mb is None:
         return
-    for b in (Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS, Banner.BN_TIME_OVER):
-        for box in hud2.stamp_boxes(b, hud2.stamp_dx(b)):
+    for box in hud2.stamp_boxes(Banner.BN_BRAKE_ZONE):
+        assert not hud2._overlap(box, mb), (e, box, mb)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("e", [-60000, -50000, -40000, -30000, -20000, -10000, -5000, -2000, 0])
+def test_the_marker_board_is_clear_of_brake_zone_from_60_m(e):
+    """The marker's own pixels from the 3D engine against every block that
+    can draw there (BRAKE ZONE! cannot: its pop ends at 60 m)."""
+    from test_s5c_hud import _marker_box
+    stop = [pf.stop_line for pf in C.ROUTE if pf.stopping and pf.stop_line > 0][0]
+    mb = _marker_box(STATION_STOP.replace(pos_mm=stop + e))
+    if mb is None:
+        return
+    for b in Banner:
+        if b == Banner.BN_NONE or b in FREE_NEAR or hud2.BANNER_RANGE.get(b) is None:
+            continue
+        if b == Banner.BN_BRAKE_ZONE and -e // 1000 < 60:
+            continue
+        r = hud2.BANNER_RANGE[b]
+        if not (r[0] <= e <= r[1]):
+            continue
+        for box in hud2.stamp_boxes(b):
             assert not hud2._overlap(box, mb), (e, b.name, box, mb)
+
+
+def test_the_alarm_bar_sits_below_the_strip_and_above_row_217():
+    """R126, R127: the bar is full width round the word on the stamps' place,
+    ends above row 217 and starts 40 px or more below the strip's lowest
+    item."""
+    v = ALL_LIT.replace(banner=Banner.BN_EMERGENCY)
+    fs = hud2.frame_setup(v, hud2.settle(v, 30))
+    strip = max(hud2.vrun_box(r)[3] for r in fs.runs if hud2.vrun_box(r)[1] < hud2.VISOR_ROWS)
+    b0, b1 = fs.banner[3][:2]
+    assert b1 <= 217 and b0 - strip >= 40, (b0, b1, strip)
+    assert hud2.alarm_word_y() == hud2.stamp_y(Banner.BN_BRAKE_ZONE, Mode.M_RUN)
 
 
 def _alarm_rows(blink):
     v = CRUISING.replace(banner=Banner.BN_EMERGENCY, frame_ctr=0x04 if blink else 0x00)
     fs = hud2.frame_setup(v, hud2.settle(v, 30))
     rng = np.random.RandomState(8)
-    b0, b1 = hud2.ALARM_BAND
+    b0, b1 = hud2.alarm_band()
     base = rng.randint(0, 4096, (b1 - b0, C.H_ACTIVE)).astype(np.int64)
     out = np.stack([hud2.overlay(y, fs, base[y - b0]) for y in range(b0, b1)])
     free = np.ones(out.shape, dtype=bool)
@@ -519,7 +651,7 @@ def test_the_alarm_bar_flashes_between_two_hard_states_and_has_no_pattern():
     """R104 as G has it: 2 px black edges; the body solid red on the blink
     phase, band_glass(scene) off it; the word and its line hold in both."""
     h = A.BAND_EDGE_H
-    assert hud2.ALARM_BAND == (80, 162)
+    assert hud2.alarm_band() == (131, 216)
     for blink, body in ((1, "red"), (0, "glass")):
         fs, out, base, free = _alarm_rows(blink)
         assert fs.banner[3][2] == bool(blink)
@@ -596,7 +728,11 @@ def test_the_twin_draws_g(name):
             got = L.rgb8(L.frame(v, st)).astype(np.int64) // 17
     want = np.asarray(Image.open(os.path.join(here, "..", "docs", "s5c", "look_r10G_{}.png".format(name)))
                       .convert("RGB")).astype(np.int64) // 17
-    d = np.abs(got - want).max(-1)[100:]
+    # round 11d (R124 - R127) moved every stamp and the alarm bar from under
+    # the strip to the view's upper middle: in views with a banner, rows up to
+    # 230 (both places) are left out as well
+    top = 230 if name in ("brake_zone", "emergency", "ats", "perfect_stop") else 100
+    d = np.abs(got - want).max(-1)[top:]
     assert d.mean() <= VS_MEAN_MAX and (d > 3).mean() <= VS_FAR_MAX, (d.mean(), (d > 3).mean())
 
 
@@ -731,7 +867,7 @@ def _page_views():
     return out
 
 
-def test_no_two_text_items_meet_on_any_page_or_banner_view():
+def test_no_two_text_items_meet_on_any_page_or_banner_view(next_mode):
     """Every page (result, calibration, departure at each stage of the
     doors) and every banner over the drive screen, at the widest values:
     no two text items' boxes (outline and shadow included, cut to their
@@ -820,7 +956,11 @@ def test_the_line_plate_is_gone_from_the_strip():
 PAIR_GAP = (12, 16)
 
 
-def test_next_and_the_distance_read_as_a_pair():
+def test_next_and_the_distance_read_as_a_pair(monkeypatch):
+    """Mode 0 (11c), kept behind NEXT_MODE; mode 1 is the default (R127)."""
+    assert hud2.NEXT_MODE == 1
+    monkeypatch.setattr(hud2, "NEXT_MODE", 0)
+    monkeypatch.setattr(hud2, "DRIVE_ITEMS", hud2._drive_items())
     """NEXT / AT and the station right-aligned on one column; the distance
     right-aligned on a fixed column (its digits never move as it counts
     down); 12 .. 16 px between the station block and the distance at the
@@ -853,10 +993,47 @@ def test_next_and_the_distance_read_as_a_pair():
     assert len(rights) == 1 and len(dist_r) == 1
 
 
-def test_no_two_strip_items_meet_in_any_running_view():
+def test_no_two_strip_items_meet_in_any_running_view(next_mode):
     for k in _page_views():
         if k[0] == "banner":
             fs = k[-1]
             boxes = [(_text(r), hud2.vrun_box(r)) for r in fs.runs if hud2.vrun_box(r)[1] < hud2.VISOR_ROWS]
             for i, (ta, a) in enumerate(boxes):
-                assert a[3] <= hud2.VISOR_ROWS and a[0] >= 0 and a[2] <= C.H_ACTIVE, (ta, a)
+                assert a[3] <= hud2.VISOR_ROWS + hud2.NEXT_SPILL[next_mode], (ta, a)
+                assert a[0] >= 0 and a[2] <= C.H_ACTIVE, (ta, a)
+
+
+def test_the_next_modes_place_as_stated(next_mode):
+    """R125: 1 and 2 one caption line (NEXT or AT, a space, the name; label
+    colour then white, one baseline) centred over the distance's fixed field,
+    above or below it; 3 one sentence on the distance's baseline, centred on
+    400; the distance's right edge fixed in modes 0 .. 2."""
+    ends = set()
+    for leg in (0, 1):
+        for d in (0x9999, 0x1900, 0x0008):
+            for arrived in (0, 1):
+                v = WIDE.replace(leg=leg, dist_bcd=d)
+                v = v.replace(mode=Mode.M_SCORE, speed_bcd=0) if arrived else v
+                fs, runs = _strip(v)
+                lab = [r for r in runs if _text(r) in ("NEXT", "AT")][0]
+                nm = [r for r in runs if _text(r) in hud2.STATIONS][0]
+                dist = [r for r in runs if r.face == "H"][0]
+                m = [r for r in runs if _text(r) == "M"][0]
+                assert set(int(c) for c in lab.fill) == {hud2.C_LABEL}
+                assert set(int(c) for c in nm.fill) == {hud2.C_WHITE}
+                end = dist.cells[-1][0] + A.VF["H"].adv[dist.cells[-1][1]]
+                ends.add(end)
+                lb, nb, db, mb = (hud2.vrun_box(r) for r in (lab, nm, dist, m))
+                if next_mode in (1, 2):
+                    assert lab.y == nm.y
+                    mid = (lb[0] + nb[2]) >> 1
+                    assert abs(mid - hud2.NEXT_D_C) <= 2
+                    assert (nb[3] <= db[1]) if next_mode == 1 else (db[3] <= nb[1])
+                if next_mode == 3:
+                    cap_bot = dist.y + A.VFACES["H"].cap
+                    for r in (lab, nm, m):
+                        assert r.y + A.VFACES["T"].cap == cap_bot
+                    if d == 0x9999 and leg == 1:
+                        assert abs(((lb[0] + mb[2]) >> 1) - 400) <= 4
+    if next_mode != 3:
+        assert len(ends) == 1
