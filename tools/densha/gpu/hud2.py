@@ -918,6 +918,7 @@ SUBTITLE = {
     Banner.BN_SHORT: "STOPPED SHORT OF THE MARKER",
 }
 PROMPT_NOBRAKE = "APPLY THE BRAKE TO STOP"      # standing in the zone, brake off: never judged
+PROMPT_NOBRAKE_Y = 472                          # its own row (R132): box 470..491, under the sight (443..465), over the shelf (500)
 PLATE_OF = {Banner.BN_PERFECT: "gold", Banner.BN_GREAT: "cyan", Banner.BN_LATE: "amber",
             Banner.BN_SHORT: "amber"}
 
@@ -1055,10 +1056,15 @@ def _banner(view, st, val, blink):
         return None
     shown, v, flash = stamp_phase(st, blink)
     band = alarm_band() + (blink == 1,) if b in ALARMS else None
+    # R132: the stand-without-brake prompt is a state, not part of the pop:
+    # whenever the train stands in the zone with the brake off it blinks on
+    # its own row under the stop sight, clear of the marker board.
+    nob = ([_trun(PROMPT_NOBRAKE, PROMPT_NOBRAKE_Y, 0xFB0)]
+           if b == Banner.BN_BRAKE_ZONE and val("stand_nobrake") and blink else [])
     if b == Banner.BN_BRAKE_ZONE and not pop_on(view, st):
         shown = False
     if not shown:
-        return ("stamp", None, [], band)
+        return ("stamp", None, nob, band)
     if b in ALARMS:
         v = 1                                   # the alarms' word holds in its bar: no punch-in
     y = stamp_y(b, view.mode, v)
@@ -1067,15 +1073,13 @@ def _banner(view, st, val, blink):
     lines = []
     if st.bt > A.STAMP_FLASH:
         sub, col = None, 0xFFF
-        if b == Banner.BN_BRAKE_ZONE and val("stand_nobrake"):
-            sub, col = (PROMPT_NOBRAKE if blink else None), 0xFB0
-        elif cls == RESULT and val("dock") and b != Banner.BN_SHORT:
+        if cls == RESULT and val("dock") and b != Banner.BN_SHORT:
             sub = _err_text(val)
         else:
             sub = SUBTITLE.get(b)
         if sub:
             lines.append(_trun(sub, stamp_y(b, view.mode) + SUB_DY, col, dx))
-    return ("stamp", word, lines, band)
+    return ("stamp", word, lines + nob, band)
 
 
 def vrun_box(run):
@@ -1125,8 +1129,6 @@ def _overlap(a, b):
 def stamp_lines(b):
     """Every instruction line banner b can carry."""
     out = [SUBTITLE.get(b)]
-    if b == Banner.BN_BRAKE_ZONE:
-        out.append(PROMPT_NOBRAKE)
     if CLASS.get(b) == RESULT:
         out += ["999 CM SHORT", "999 CM OVER"]
     return [t for t in out if t]

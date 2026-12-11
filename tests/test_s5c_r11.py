@@ -1037,3 +1037,31 @@ def test_the_next_modes_place_as_stated(next_mode):
                         assert abs(((lb[0] + mb[2]) >> 1) - 400) <= 4
     if next_mode != 3:
         assert len(ends) == 1
+
+
+def test_the_no_brake_prompt_is_a_state_on_its_own_row():
+    """R132: standing in the zone with the brake off, APPLY THE BRAKE TO STOP
+    blinks on its own row under the stop sight at every distance and banner
+    age, in and out of the pop, and never touches the sight or the shelf;
+    moving, or braking, it is not drawn."""
+    assert hud2.PROMPT_NOBRAKE_Y == 472
+    sight = hud2.sight_box()
+    for d in (0x0150, 0x0060, 0x0059, 0x0008, 0x0000):
+        for kmh, notch in ((0x000, 0), (0x000, 3), (0x012, 0)):
+            v = STATION_STOP.replace(banner=Banner.BN_BRAKE_ZONE, dist_bcd=d,
+                                     speed_bcd=kmh, b_notch=notch)
+            st = hud2.settle(v.replace(banner=Banner.BN_NONE), 2)
+            for k in range(200):
+                st = hud2.step(st, v)
+                if k not in (0, 5, 60, 119, 120, 199):
+                    continue
+                for blink in (0, 1):
+                    fs = hud2.frame_setup(v.replace(frame_ctr=0x04 if blink else 0), st)
+                    lines = [r for r in (fs.banner[2] if fs.banner else [])
+                             if _text(r) == hud2.PROMPT_NOBRAKE]
+                    want = kmh == 0 and notch == 0 and blink == 1
+                    assert bool(lines) == want, (hex(d), kmh, notch, k, blink)
+                    for r in lines:
+                        box = hud2.vrun_box(r)
+                        assert not hud2._overlap(box, sight)
+                        assert sight[3] < box[1] and box[3] <= hud2.GY
