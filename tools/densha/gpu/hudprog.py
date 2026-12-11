@@ -33,9 +33,15 @@ from . import hudart2 as A
 # checked by the builder at three values).
 ShapeE = namedtuple("ShapeE", "cond shape reg k")          # k: (ky0, ky1, kxl, kxr) (16ths for x)
 DiscE = namedtuple("DiscE", "cond disc")
-TextE = namedtuple("TextE", "cond item reg ky kclip")      # kclip: (ky0, ky1) of the clip rows
-RunE = namedtuple("RunE", "cond run kind")                 # a run placed offline: kind "fig", "rank"
-WordE = namedtuple("WordE", "cond item fill vscale")       # a stamp word: an item laid out, then its fill
+TextE = namedtuple("TextE", "cond item reg ky kclip dest fill vscale hscale",
+                   defaults=("under", None, 1, 1))
+# kclip: (ky0, ky1) of the clip rows. dest: the list the run goes to:
+# "plate" (face E, the EB legend), "under" (the type under the needle),
+# "over" (the dial readout over it), "z" (the stamp face: card titles, the
+# rank letter, the banner's word). fill: None (the item's style) or a
+# per-ROM-row tuple (the stamp's and the rank's bands). vscale, hscale: the
+# punch-in and the rank letter.
+DESTS = ("plate", "under", "over", "z")
 
 
 # ---------------------------------------------------------------- the frame's bits and registers
@@ -90,6 +96,7 @@ def flags(view, st):
     if b == Banner.BN_BRAKE_ZONE and not hud2.pop_on(view, st):
         shown = False
     d.update(ban=b, shown=int(shown), slam=int(v == 2), flash=int(flash),
+             band_on=int(b in hud2.ALARMS),
              sub_on=int(st.bt > A.STAMP_FLASH),
              nob=int(b == Banner.BN_BRAKE_ZONE and d["stand_nobrake"] == 1 and blink == 1))
     # the rank letter
@@ -262,8 +269,6 @@ def build():
             it = hud2.item("P", x0 + hud2.LAMP_PAD, hud2.LAMP_Y0 + 5, label, style=0x000 if on else lit[5])
             texts += _texts(DRV + (("lamp_" + flag, on),), lambda r, it=it: [it])
     texts += _texts(DRV, lambda r: hud2.DRIVE_ITEMS)
-    for on in (0, 1):
-        plates.append((DRV + (("eb_on", on),), hud2.eb_legend(bool(on))))
     # the result panel
     RES = DRV + (("result", 1),)
     shapes += _shapes(RES + (("panel_open", 1),), lambda r: _panel_box(r), "hh", at=(40, 41, 47))
@@ -279,7 +284,79 @@ def build():
                           lambda r, b=b: hud2.lamp(bx0, by0, bx1, by1, bool(b), lit))
     res_items = _result_items()
     texts += _texts(FULL, lambda r: res_items)
-    return shapes, texts, plates
+    # the dial's inner figures (white, or red past the limit)
+    for k, (x0, y, cells) in hud2.FIG_RUNS:
+        for hot in (0, 1):
+            txt = "".join(A.NAMES[c] for _, c in cells)
+            it = hud2.item("P", x0, y, txt, style=hud2.C_FIG_HOT if hot else hud2.C_WHITE)
+            texts += _texts(DRV + (("fig_hot" + str(k), hot),), lambda r, it=it: [it])
+    texts += _banner_program()
+    # the EB legend (face E)
+    for on in (0, 1):
+        run = hud2.eb_legend(bool(on))
+        w = sum(A.ARCADE["E"].adv[c] for _, c in run.cells)
+        txt = "".join(A.NAMES[c] for _, c in run.cells)
+        it = hud2.item("E", run.cells[0][0] + (w >> 1), run.y, txt, align="c")
+        plates.append(TextE(DRV + (("eb_on", on),), it, None, 0, (0, 0), "plate", tuple(run.fill),
+                            run.vscale, 1))
+    texts = [e if e.dest != "under" else e._replace(dest=_dest(e)) for e in texts]
+    return shapes, plates + texts
+
+
+def _dest(e):
+    """The run list a text entry's run joins (hud2.frame_setup's split)."""
+    if e.item.size == "Z":
+        return "z"
+    if e.item.size == "H" and e.item.y > hud2.GY:
+        assert ("calib", 0) in e.cond, e                # the readout is the dial's: no dial on the page
+        return "over"
+    return "under"
+
+
+def _banner_program():
+    """hud2._banner and hud2.rank_run as entries: the line under the word
+    and the prompt (runs, under the needle), the rank letter, then the word
+    (the stamp face), each variant by the frame's banner bits."""
+    lines, nob, rank, words = [], [], [], []
+    for b in sorted(hud2.CLASS):
+        cls = hud2.CLASS[b]
+        if cls == 0:
+            continue
+        alarm = b in hud2.ALARMS
+        modes = (0, 1) if cls == hud2.RESULT else (None,)
+        for res in modes:
+            mode = Mode.M_RESULT if res == 1 else Mode.M_RUN
+            mc = (("result", res),) if res is not None else ()
+            c0 = (("ban", int(b)), ("shown", 1)) + mc
+            for slam in ((None,) if alarm else (0, 1)):
+                v = 2 if slam == 1 else 1
+                y = hud2.stamp_y(b, mode, v)
+                sc = (("slam", slam),) if slam is not None else ()
+                for fl in ((0,) if slam == 1 else (0, 1)):     # the flash frame follows the punch-in
+                    it = hud2.item("Z", 400, y, hud2.BANNER_TEXT[b], style=0xFFF, align="c")
+                    fill = tuple(int(x) for x in hud2.stamp_fill(b, fl == 1))
+                    words.append(TextE(c0 + sc + (("flash", fl),), it, None, 0, (0, 0), "z", fill, v, 1))
+            yl = hud2.stamp_y(b, mode) + hud2.SUB_DY
+            lc = c0 + (("sub_on", 1),)
+            if cls == hud2.RESULT and b != Banner.BN_SHORT:
+                toks = ERR_TOKS + (hud2.Sel("err_over", ("SHORT", "OVER")),)
+                it = hud2.item("T", 400, yl, toks, style=0xFFF, align="c")
+                lines += _texts(lc + (("dock", 1),), lambda r, it=it: [it])
+                if hud2.SUBTITLE.get(b):
+                    it = hud2.item("T", 400, yl, hud2.SUBTITLE[b], style=0xFFF, align="c")
+                    lines += _texts(lc + (("dock", 0),), lambda r, it=it: [it])
+            elif hud2.SUBTITLE.get(b):
+                it = hud2.item("T", 400, yl, hud2.SUBTITLE[b], style=0xFFF, align="c")
+                lines += _texts(lc, lambda r, it=it: [it])
+    it = hud2.item("T", 400, hud2.PROMPT_NOBRAKE_Y, hud2.PROMPT_NOBRAKE, style=0xFB0, align="c")
+    nob += _texts((("nob", 1),), lambda r: [it])
+    for n, letter in enumerate(hud2.RANK_LETTERS):
+        for fl in (0, 1):
+            fill = A.FLASH_Z if fl else A.RANK_Z[hud2.RANK_FILL[n]]
+            it = hud2.item("Z", hud2.RANK_CX, hud2.RANK_Y, letter, style=0xFFF, align="c")
+            rank.append(TextE((("rank_on", 1), ("rank_n", n), ("rank_flash", fl)), it, None, 0, (0, 0), "z",
+                              tuple(int(x) for x in fill), 2, 2))
+    return lines + nob + rank + words
 
 
 def _sight_geom():
@@ -382,30 +459,42 @@ def _holds(cond, d):
     return True
 
 
-def _width(face, codes):
-    f = A.VF[face]
+def _face(name):
+    """(adv, gap, slant) of a face: the vector faces', or face E's (no gap
+    or slant: hud2._arun)."""
+    if name in A.ARCADE:
+        return A.ARCADE[name].adv, 0, 0
+    f = A.VF[name]
+    return f.adv, f.gap, f.slant_px
+
+
+def _width(face, codes, hscale=1):
+    adv, gap, slant = _face(face)
     w = 0
     for c in codes:
-        w += f.adv[c]
+        w += adv[c]
     if codes and codes[-1] != A.CODES[" "]:
-        w -= f.gap
-    return w + f.slant_px
+        w -= gap
+    return (w + slant) << (hscale - 1)
 
 
-def lay_out(items, d):
-    """hud2.vlay_out as the sequencer runs it: pass 1, each item's codes and
-    width (a token at a time: a literal from the token ROM, or a BCD nibble
-    with the leading-zero rule); pass 2, each item's x by its alignment,
-    then its cells."""
+def lay_out(entries, d):
+    """hud2.vlay_out as the sequencer runs it, over every enabled text entry
+    in program order (one chain: "a" follows the entry before it, "g"
+    centres itself and the "a" entries after it): pass 1, each entry's
+    codes and width (a token at a time: a literal from the token ROM, or a
+    BCD nibble with the leading-zero rule); pass 2, each entry's x by its
+    alignment, then its cells. Returns (entry, run) pairs."""
     val = d.__getitem__
     codes_w = []
-    for it in items:
-        codes = hud2._codes(it, val)
-        codes_w.append((codes, _width(it.size, codes)))
-    runs = []
+    for e in entries:
+        codes = hud2._codes(e.item, val)
+        codes_w.append((codes, _width(e.item.size, codes, e.hscale)))
+    out = []
     end = 0
-    for i, it in enumerate(items):
-        f = A.VF[it.size]
+    for i, e in enumerate(entries):
+        it = e.item
+        adv = _face(it.size)[0]
         codes, w = codes_w[i]
         x = it.x
         if it.align == "c":
@@ -417,25 +506,31 @@ def lay_out(items, d):
         elif it.align == "g":
             tot = w
             j = i + 1
-            while j < len(items) and items[j].align == "a":
-                tot += items[j].x + codes_w[j][1]
+            while j < len(entries) and entries[j].item.align == "a":
+                tot += entries[j].item.x + codes_w[j][1]
                 j += 1
             x = x - (tot >> 1)
         end = x + w
         cells = []
         for c in codes:
             cells.append((x, c))
-            x += f.adv[c]
-        runs.append(hud2.VRun(it.size, it.y, tuple(cells), hud2.fill_table(it.size, it.style), it.clip, 1))
-    return runs
+            x += adv[c]
+        if e.dest == "plate":
+            run = hud2.ARun(it.size, it.y, tuple(cells), e.vscale, e.fill)
+        else:
+            fill = hud2.fill_table(it.size, it.style) if e.fill is None else np.asarray(e.fill, dtype=np.int64)
+            run = hud2.VRun(it.size, it.y, tuple(cells), fill, it.clip, e.vscale, e.hscale)
+        out.append((e, run))
+    return out
 
 
 def run(view, st, sight=True):
-    """The sequencer: hud2.FrameSetup from PROGRAM and the frame's flags."""
+    """The sequencer: the frame's shapes and its enabled text entries (each
+    moved by its register) from PROGRAM and the frame's flags."""
     d, r = flags(view, st)
     if not sight:
         d["sight"] = 0
-    shapes_p, texts_p, plates_p = program()
+    shapes_p, texts_p = program()
     shapes = []
     for e in shapes_p:
         if not _holds(e.cond, d):
@@ -449,7 +544,7 @@ def run(view, st, sight=True):
             k = e.k
             s = s._replace(y0=s.y0 + k[0] * v, y1=s.y1 + k[1] * v, xl=s.xl + k[2] * v, xr=s.xr + k[3] * v)
         shapes.append(s)
-    items = []
+    texts = []
     for e in texts_p:
         if not _holds(e.cond, d):
             continue
@@ -460,9 +555,8 @@ def run(view, st, sight=True):
             if it.clip is not None:
                 c = it.clip
                 it = it._replace(clip=(c[0], c[1], c[2] + e.kclip[0] * v, c[3] + e.kclip[1] * v))
-        items.append(it)
-    plates = tuple(p for c, p in plates_p if _holds(c, d))
-    return d, r, shapes, items, plates
+        texts.append(e._replace(item=it))
+    return d, r, shapes, texts
 
 
 # ---------------------------------------------------------------- the dedicated units
@@ -481,73 +575,16 @@ def gauge_regs(view, st, d):
 ERR_TOKS = (hud2.Dig("err_bcd", 2, 2), hud2.Dig("err_bcd", 1, 2), hud2.Dig("err_bcd", 0, -1), hud2.Txt(" CM "))
 
 
-def stamp_unit(view, d):
-    """The banner's word, its line and the prompt, and the alarm bar
-    (hud2._banner): a table by banner (its text, class, fill family) and the
-    frame's bits. Returns (word item, its fill, its vscale) or None, the line
-    items, and the band."""
-    b = d["ban"]
-    cls = hud2.CLASS.get(b, 0)
-    if cls == 0:
-        return None, [], None
-    band = hud2.alarm_band() + (d["blink"] == 1,) if b in hud2.ALARMS else None
-    nob = [hud2.item("T", 400, hud2.PROMPT_NOBRAKE_Y, hud2.PROMPT_NOBRAKE, style=0xFB0, align="c")] \
-        if d["nob"] else []
-    if not d["shown"]:
-        return None, nob, band
-    v = 1 if b in hud2.ALARMS else (2 if d["slam"] else 1)
-    y = hud2.stamp_y(b, view.mode, v)
-    word = (hud2.item("Z", 400, y, hud2.BANNER_TEXT[b], style=0xFFF, align="c"),
-            hud2.stamp_fill(b, d["flash"] == 1), v)
-    lines = []
-    if d["sub_on"]:
-        yl = hud2.stamp_y(b, view.mode) + hud2.SUB_DY
-        if cls == hud2.RESULT and d["dock"] and b != Banner.BN_SHORT:
-            toks = ERR_TOKS + (hud2.Txt("OVER" if d["err_over"] else "SHORT"),)
-            lines.append(hud2.item("T", 400, yl, toks, style=0xFFF, align="c"))
-        elif hud2.SUBTITLE.get(b):
-            lines.append(hud2.item("T", 400, yl, hud2.SUBTITLE[b], style=0xFFF, align="c"))
-    return word, lines + nob, band
-
-
-def rank_unit(d):
-    """The rank letter at 2x (hud2.rank_run): a table by rank."""
-    if not d["rank_on"]:
-        return None
-    letter = hud2.RANK_LETTERS[d["rank_n"]]
-    f = A.VF["Z"]
-    w = 2 * (f.adv[A.CODES[letter]] - f.gap + f.slant_px)
-    fill = A.FLASH_Z if d["rank_flash"] else A.RANK_Z[hud2.RANK_FILL[d["rank_n"]]]
-    return hud2.VRun("Z", hud2.RANK_Y, ((hud2.RANK_CX - (w >> 1), A.CODES[letter]),), tuple(fill), None, 2, 2)
-
-
 def frame(view, st, sight=True):
     """hud2.FrameSetup as the hardware builds it: the program's shapes and
-    items, the dedicated units (gauge, stamp, rank), laid out by the
-    sequencer."""
-    d, r, shapes, items, plates = run(view, st, sight)
-    word, lines, band = stamp_unit(view, d)
-    runs = lay_out(items, d)
-    gauge = None
-    if not d["calib"]:
-        gauge = gauge_regs(view, st, d)
-        for k, (x0, y, cells) in hud2.FIG_RUNS:
-            col = hud2.C_FIG_HOT if d["fig_hot" + str(k)] else hud2.C_WHITE
-            runs.append(hud2.VRun("P", y, cells, hud2.fill_table("P", col), None, 1))
-    zruns = [q for q in runs if q.face == "Z"]
-    over = [q for q in runs if q.face == "H" and q.y > hud2.GY] if gauge is not None else []
-    runs = [q for q in runs if q.face != "Z" and q not in over]
-    rr = rank_unit(d) if gauge is not None else None
-    if rr is not None:
-        zruns.append(rr)
-    banner = None
-    if hud2.CLASS.get(d["ban"], 0) != 0:
-        runs += lay_out(lines, d)
-        wrun = None
-        if word is not None:
-            it, fill, v = word
-            wrun = lay_out([it], d)[0]._replace(fill=fill, vscale=v)
-            zruns.append(wrun)
-        banner = ("stamp", wrun, lay_out(lines, d), band)
+    runs (each to its list), the gauge's registers, the alarm bar."""
+    d, r, shapes, texts = run(view, st, sight)
+    lists = {k: [] for k in DESTS}
+    for e, q in lay_out(texts, d):
+        lists[e.dest].append(q)
+    gauge = None if d["calib"] else gauge_regs(view, st, d)
+    band = hud2.alarm_band() + (d["blink"] == 1,) if d["band_on"] else None
+    banner = ("stamp", None, None, band) if hud2.CLASS.get(d["ban"], 0) != 0 else None
     gold = bool(d["all_ok"] and d["blink"])
-    return hud2.FrameSetup(view, st, bool(d["calib"]), shapes, runs, zruns, gauge, banner, gold, plates, over)
+    return hud2.FrameSetup(view, st, bool(d["calib"]), shapes, lists["under"], lists["z"], gauge, banner, gold,
+                           tuple(lists["plate"]), lists["over"])

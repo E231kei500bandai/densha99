@@ -11,7 +11,7 @@ Behaviours:
 - every line's shape spans and text ink fit the 1,056 clocks of a line,
   with the VHDL's pipeline margin;
 - two stamp windows serve every frame of a whole game;
-- the ink extents hold every non-zero texel (reading only them is exact).
+- the stamp's ink rasteriser fits its line.
 
 Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session)."""
 import functools
@@ -70,22 +70,6 @@ def _moments():
     return [(n, v, s) for n, _, v, s in L.moments(views, sts)]
 
 
-def test_the_ink_extents_hold_every_texel():
-    for name, f in A.VF.items():
-        rom = hud2.VROMS[name]
-        for slot in range(rom.shape[0]):
-            for k in range(rom.shape[1]):
-                c0, c1 = hudhw.VEXT[name][slot][k]
-                row = rom[slot, k]
-                assert not row[:c0].any() and not row[c1:].any(), (name, slot, k)
-    for name in A.ARCADE:
-        rom = hud2.AROMS[name]
-        for slot in range(rom.shape[0]):
-            for k in range(rom.shape[1]):
-                c0, c1 = hudhw.AEXT[name][slot][k]
-                assert not rom[slot, k, :c0].any() and not rom[slot, k, c1:].any()
-
-
 @pytest.mark.slow
 def test_the_model_equals_the_twin_on_every_look_moment():
     for i, (name, view, st) in enumerate(_moments()):
@@ -116,7 +100,7 @@ def test_the_model_equals_the_twin_while_the_doors_open():
 
 
 def test_every_line_fits_its_line_over_a_game():
-    """The rasterisers' clocks (spans 8 px a clock, text one pixel of ink a
+    """The rasterisers' clocks (spans 8 px a clock, text two texels a
     clock, the per-shape, per-run and per-cell costs) on every row of every
     frame of a game, against a line less the pipeline margin."""
     views, sts = _game()
@@ -231,6 +215,32 @@ def _sweeps():
     dep = [i for i, w in enumerate(views) if w.mode == Mode.M_DEPART]
     for wipe in range(0, 2 * 300 + 8, 3):
         out.append((views[dep[0]].replace(wipe=wipe, leg=(wipe >> 2) & 1), sts[dep[0]]))
+    # every banner at every age class (the punch-in, the flash, the line, the
+    # blink), in the drive, score and result modes, docked or not
+    from densha.view import Banner as B
+    for b in B:
+        for mode, base in ((Mode.M_RUN, CRUISING), (Mode.M_SCORE, PERFECT_STOP), (Mode.M_RESULT, PERFECT_STOP)):
+            for dock in (0, 1):
+                v = base.replace(mode=mode, banner=b, dock=dock, err_over=dock, b_notch=0, speed_bcd=0,
+                                 dist_bcd=0x150 if dock else 0x20)
+                st = hud2.settle(v.replace(banner=B.BN_NONE), 4)
+                for k in range(8):
+                    st = hud2.step(st, v)
+                    out.append((v.replace(frame_ctr=k), st))
+                for fc in (0, 4):
+                    out.append((v.replace(frame_ctr=fc), st._replace(bt=200)))
+                    out.append((v.replace(frame_ctr=fc, err_over=1 - dock), st._replace(bt=200)))
+    # every rank, landing and held; the low limits (the dial's red figures);
+    # standing in the brake zone with the brake off
+    v = PERFECT_STOP.replace(mode=Mode.M_RESULT, banner=B.BN_PERFECT)
+    for rank in range(8):
+        for rt in (A.RANK_FLASH, 100):
+            out.append((v.replace(rank=rank), hud2.State(0, 0, int(B.BN_PERFECT), 100, 0, rt)))
+    for lim in (0x15, 0x35, 0x55, 0x75, 0x95, 0x99):
+        out.append((CRUISING.replace(limit_bcd=lim), hud2.settle(CRUISING, 20)))
+    v = PERFECT_STOP.replace(mode=Mode.M_APPROACH, banner=B.BN_BRAKE_ZONE, speed_bcd=0, b_notch=0)
+    for fc in (0, 4):
+        out.append((v.replace(frame_ctr=fc), hud2.settle(v, 20)))
     return out
 
 
@@ -244,7 +254,7 @@ def test_every_program_entry_is_enabled_by_some_frame():
     """No dead ROM: each entry's condition holds on some frame of a game or
     of the sweeps."""
     views, sts = _game()
-    shapes, texts, plates = hudprog.program()
+    shapes, texts = hudprog.program()
     seen_s, seen_t = set(), set()
     cases = [(views[i], sts[i]) for i in range(0, len(views), 3)] + _sweeps()
     for v, st in cases:
@@ -257,3 +267,64 @@ def test_every_program_entry_is_enabled_by_some_frame():
                 seen_t.add(n)
     assert len(seen_s) == len(shapes), sorted(set(range(len(shapes))) - seen_s)[:10]
     assert len(seen_t) == len(texts), sorted(set(range(len(texts))) - seen_t)[:10]
+
+
+# ------------------------------------------------------------------ the packed program (hudpack, hudseq)
+from densha.gpu import hudpack, hudseq                                 # noqa: E402
+
+# the frame setup's clocks: vertical blanking less the row before row 0 (the
+# rasterisers draw row 0 then) and the game chain's 60 clocks after frame_tick
+SETUP_BUDGET = (628 - 600 - 1) * hudhw.LINE_CLOCKS - 64
+
+
+def _key(fs):
+    return (fs.shapes, [_key_run(q) for q in fs.runs], [_key_run(q) for q in fs.zruns],
+            [_key_run(q) for q in fs.over], [_key_arun(q) for q in fs.plates], fs.gauge,
+            fs.banner[3] if fs.banner else None, fs.calib, fs.calib_gold)
+
+
+def _seq_differs(view, st):
+    st = st if st is not None else hud2.settle(view)
+    sight = view.mode in (Mode.M_APPROACH, Mode.M_SCORE)
+    a, b = _key(_fs(view, st)), _key(hudseq.to_frame(view, st, sight))
+    return [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
+
+
+def test_the_packed_program_holds_what_the_vhdl_leans_on():
+    hudpack._check()
+    p = hudpack.pack()
+    assert len(p["conds"]) <= 256 and len(p["terms"]) <= 256
+    assert all(len(c) == hudpack.COND_TERMS for c in p["conds"])
+
+
+def test_the_sequencer_builds_every_look_moment_and_sweep():
+    """From the packed tables alone (the VHDL's ROMs) and the flag vector."""
+    for view, st in [(v, s) for _, v, s in _moments()] + _sweeps():
+        assert not _seq_differs(view, st), (int(view.mode), view.wipe)
+
+
+@pytest.mark.slow
+def test_the_sequencer_builds_every_frame_of_a_game():
+    views, sts = _game()
+    worst = 0
+    for i in range(len(views)):
+        assert not _seq_differs(views[i], sts[i]), (i, int(views[i].mode))
+        tb, _ = hudseq.frame_tables(views[i], sts[i], views[i].mode in (Mode.M_APPROACH, Mode.M_SCORE))
+        worst = max(worst, tb.clocks)
+    assert worst <= SETUP_BUDGET, worst
+
+
+def test_the_generated_vhdl_is_current_and_in_budget():
+    """src/gpu_k_hud_{a,c,d}_* are what tools/gen_vhdl_hud.py writes now, and
+    the Block RAM faces take the twin's 12 RAMB18 halves (14 with the dial's
+    tick octant and the sine)."""
+    import os
+    import sys
+    tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import gen_vhdl_hud as GH
+    for path, text in GH.generate().items():
+        with open(path) as f:
+            assert f.read() == text, path
+    assert GH.halves(fonts_only=True) == 12 and GH.halves() == 14

@@ -3,7 +3,8 @@ the twin's face (hud2) reorganised into the VHDL's units, held equal to
 hud2 by tests/test_s5c_hw.py.
 
   line rasterisers   during line y - 1, the shape spans and the text cells
-                     of line y are drawn into two line buffers (LUT RAM in
+                     (whole windows, two texels a clock) of line y are
+                     drawn into two line buffers (LUT RAM in
                      the VHDL), in the twin's order: later shapes overwrite;
                      within a text run two cells meet by rank, across runs
                      the later one overwrites where its code is not 0
@@ -11,7 +12,7 @@ hud2 by tests/test_s5c_hw.py.
                      (under the needle), stamp, needle, text buffer (over
                      the needle): hud2.overlay's order
 
-The rasterisers' clock counts (spans 8 px a clock, text one pixel of ink a
+The rasterisers' clock counts (spans 8 px a clock, text two texels a
 clock) are part of the model: each line's must fit the line before it.
 Integers only; every operation is one the VHDL has (adds, shifts,
 compares, small tables).
@@ -24,30 +25,29 @@ from . import hudart2 as A
 
 W = C.H_ACTIVE
 LINE_CLOCKS = C.H_TOTAL                 # 1,056: one line's time for the rasterisers
-SPAN_PX = 8                             # the shape rasteriser's pixels a clock (>> 3 below)
-SHAPE_SETUP = 2                         # clocks a shape on the row costs besides its span
-RUN_SETUP = 2                           # clocks a text run on the row costs (its fill, its row base)
-CELL_SETUP = 1                          # clocks a cell costs besides its ink
+SPAN_PX = 8                             # the shape rasteriser's pixels a clock (aligned 8-px blocks)
+# the line rasterisers' cycles, state by state as gpu_hud_shape and gpu_hud_text run
+# (tests/vhdl/test_vhdl_hud_lines.py holds them equal row by row):
+SHAPE_START = 1                         # the last read (the table's end)
+SHAPE_SETUP = 3                         # read, line values, end pixels: every shape in the table
+LIST_END = 1                            # a run list's end
+RUN_TEST = 2                            # read, row test: every run in a list
+RUN_SETUP = 2                           # the fill into the tag table, the cells' end: a run on the row
+CELL_TEST = 2                           # read, glyph test: every cell of a run on the row
+CELL_SETUP = 1                          # the glyph's word address: a cell with a glyph
+TEXT_DRAIN = 5                          # the font read pipeline's drain
 LAYER_UNDER, LAYER_OVER = 1, 2          # the text buffer's layers (0: clear)
 
 
-# ================================================================ glyph ink extents
-def _ink_ext(rom, depth):
-    """Per slot and ROM row, (c0, c1): the columns holding a non-zero texel
-    (c1 = c0 = 0 when the row is empty). The generator emits this table; the
-    rasteriser reads only these columns (design 22.1)."""
-    out = []
-    for slot in range(rom.shape[0]):
-        rows = []
-        for k in range(rom.shape[1]):
-            nz = [j for j, t in enumerate(rom[slot, k]) if t != 0]
-            rows.append((nz[0], nz[-1] + 1) if nz else (0, 0))
-        out.append(tuple(rows))
-    return tuple(out)
+# ================================================================ glyph windows
+# The fonts are read two texels a clock (a Block RAM word holds two; a
+# cell's row is padded to an even width): a cell costs CELL_SETUP plus
+# WORDS[face] clocks on its row, ink or not (design 22.6: no extent table).
+TEXEL_PAIR = 2
 
 
-VEXT = {n: _ink_ext(hud2.VROMS[n], f.depth) for n, f in A.VF.items()}
-AEXT = {n: _ink_ext(hud2.AROMS[n], 2) for n in A.ARCADE}
+def _words(cell):
+    return (cell + 1) >> 1
 
 
 # ================================================================ the shape rasteriser
@@ -92,11 +92,13 @@ def shape_span(y, s):
 
 
 def shape_line(y, shapes):
-    """The shape buffer for row y: (colour, on) and the clocks it took."""
+    """The shape buffer for row y: (colour, on) and the clocks it took
+    (every shape in the frame's table is read and tested)."""
     col = np.zeros(W, dtype=np.int64)
     on = np.zeros(W, dtype=bool)
-    clocks = 0
+    clocks = SHAPE_START
     for s in shapes:
+        clocks += SHAPE_SETUP
         if isinstance(s, hud2.Disc):
             if not (s.cy - s.r - 1 <= y <= s.cy + s.r):
                 continue
@@ -105,10 +107,9 @@ def shape_line(y, shapes):
             if not (s.y0 <= y < s.y1):
                 continue
             xa, xb = shape_span(y, s)
-        clocks += SHAPE_SETUP
         if xb <= xa:
             continue
-        clocks += (xb - xa + SPAN_PX - 1) >> 3
+        clocks += ((xb - 1) >> 3) - (xa >> 3) + 1
         col[xa:xb] = hud2._fill_rgb(s.fill, y, None)
         on[xa:xb] = True
     return col, on, clocks
@@ -140,7 +141,6 @@ def _vrun(tl, y, run, tag, layer):
     tl.clocks += RUN_SETUP
     fill = int(run.fill[k])
     rom = hud2.VROMS[run.face]
-    ext = VEXT[run.face]
     rank = hud2.RANK[f.edge] if f.depth == 2 else None
     if f.depth == 2:
         colours = np.asarray((0, 0x000, hud2.half(fill), fill), dtype=np.int64)
@@ -148,16 +148,13 @@ def _vrun(tl, y, run, tag, layer):
         colours = np.asarray((0, fill), dtype=np.int64)
     for x, c in run.cells:
         slot = f.slots[c]
+        tl.clocks += CELL_TEST
         if slot < 0:
             continue
-        tl.clocks += CELL_SETUP
-        c0, c1 = ext[slot][k]
-        if c1 <= c0:
-            continue
-        tl.clocks += c1 - c0
-        xs = x + f.off[k] + c0
-        v = rom[slot, k, c0:c1]
-        a, b = xs, xs + (c1 - c0)
+        tl.clocks += CELL_SETUP + _words(f.cell)
+        xs = x + f.off[k]
+        v = rom[slot, k]
+        a, b = xs, xs + f.cell
         lo, hi = max(a, x0c, 0), min(b, x1c, W)
         if hi <= lo:
             continue
@@ -191,16 +188,13 @@ def _plate(tl, y, run, tag):
     rom = hud2.AROMS[run.size]
     for x, c in run.cells:
         slot = f.slots[c]
+        tl.clocks += CELL_TEST
         if slot < 0:
             continue
-        tl.clocks += CELL_SETUP
-        c0, c1 = AEXT[run.size][slot][rr]
-        if c1 <= c0:
-            continue
-        tl.clocks += c1 - c0
-        xs = x + f.off[rr] * run.vscale + c0
-        v = rom[slot, rr, c0:c1]
-        lo, hi = max(xs, 0), min(xs + (c1 - c0), W)
+        tl.clocks += CELL_SETUP + _words(f.cell)
+        xs = x + f.off[rr] * run.vscale
+        v = rom[slot, rr]
+        lo, hi = max(xs, 0), min(xs + f.cell, W)
         if hi <= lo:
             continue
         v = v[lo - xs:hi - xs]
@@ -214,23 +208,43 @@ def _plate(tl, y, run, tag):
 
 def text_line(y, fs):
     """The text buffer for row y: the EB legend, the runs (under the
-    needle), then the dial readout (over it), each run its own tag."""
+    needle), then the dial readout (over it), each run its own tag; every
+    run of each list is read and tested."""
     tl = TextLine()
     tag = 0
-    for run in fs.plates:
-        _plate(tl, y, run, tag)
-        tag += 1
-    for run in fs.runs:
-        _vrun(tl, y, run, tag, LAYER_UNDER)
-        tag += 1
-    for run in fs.over:
-        _vrun(tl, y, run, tag, LAYER_OVER)
-        tag += 1
+    tl.clocks = TEXT_DRAIN
+    for runs, layer in ((fs.plates, None), (fs.runs, LAYER_UNDER), (fs.over, LAYER_OVER)):
+        tl.clocks += LIST_END
+        for run in runs:
+            tl.clocks += RUN_TEST
+            if layer is None:
+                _plate(tl, y, run, tag)
+            else:
+                _vrun(tl, y, run, tag, layer)
+            tag += 1
     return tl
 
 
 # ================================================================ the pixel stage
-def overlay(y, fs, base):
+def face_row(y, fs, base_in, flash, stamp=True):
+    """The face as gpu_hud_face outputs row y: its base (the calibration page,
+    black on the shelf rows, else the picture it is given: the scene, the
+    doors, the sky on the strip), the overlay, then the flash (hud2.compose
+    after densha_render's part). stamp=False leaves the stamp out (M3's
+    tests, before the stamp's unit exists)."""
+    if fs.calib:
+        base = hud2.calib_background(y, fs)
+    elif y >= hud2.SHELF_TOP:
+        base = np.zeros(W, dtype=np.int64)
+    else:
+        base = np.asarray(base_in, dtype=np.int64)
+    out = overlay(y, fs, base, stamp)[0]
+    if flash:
+        out = out | C.FLASH_MASK
+    return out
+
+
+def overlay(y, fs, base, stamp=True):
     """hud2.overlay as the hardware computes it: the two buffers drawn the
     line before, the blending layers per pixel. Returns (row, shape clocks,
     text clocks)."""
@@ -244,7 +258,7 @@ def overlay(y, fs, base):
         out = hud2.band_row(y, fs.banner[3], out)
     out = np.where(tl.layer == LAYER_UNDER, tl.col, out)
     zrun_slots(fs.zruns)
-    for run in fs.zruns:
+    for run in (fs.zruns if stamp else ()):
         y0, y1 = zrun_rows(run)
         if y0 <= y < y1:
             ring = {yy: z_ink_line(yy, run)[0] for yy in range(y - Z_LO, y + Z_HI + 1)}
@@ -263,7 +277,6 @@ def overlay(y, fs, base):
 # are kept in their own line buffers for the shadow's sweep.
 Z = A.VF["Z"]
 ZROM = hud2.VROMS["Z"]
-ZEXT = VEXT["Z"]
 Z_LO = hud2.Z_R + hud2.Z_SHADOW[1]                 # 6: window rows above a run's first ink row
 Z_HI = hud2.Z_LOOK                                 # 3: rows below its last
 
@@ -297,8 +310,9 @@ def zrun_slots(zruns):
 
 
 def z_ink_line(yy, run):
-    """The ink buffer for row yy (1 bit a px) and its clocks: each cell's ink
-    span (ROM column = screen column >> (hscale - 1))."""
+    """The ink buffer for row yy (1 bit a px) and its clocks: each cell's
+    window, two texels a clock (ROM column = screen column >> (hscale - 1):
+    at hscale 2 a word covers four pixels, two clocks)."""
     ink = np.zeros(W, dtype=np.int64)
     r = yy - run.y
     if not (0 <= r < Z.rows * run.vscale):
@@ -309,14 +323,10 @@ def z_ink_line(yy, run):
         slot = Z.slots[c]
         if slot < 0:
             continue
-        clocks += CELL_SETUP
-        c0, c1 = ZEXT[slot][k]
-        if c1 <= c0:
-            continue
         hs = run.hscale
-        xs = x + Z.off[k] * run.vscale + c0 * hs
-        v = np.repeat(ZROM[slot, k, c0:c1], hs)
-        clocks += len(v)
+        clocks += CELL_SETUP + _words(Z.cell) * hs
+        xs = x + Z.off[k] * run.vscale
+        v = np.repeat(ZROM[slot, k], hs)
         lo, hi = max(xs, 0), min(xs + len(v), W)
         if hi > lo:
             ink[lo:hi] |= v[lo - xs:hi - xs]
