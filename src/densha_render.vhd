@@ -36,6 +36,9 @@
 -- (the 4x numeral line) is never matched, the scene band shows ext_scene (the 3D
 -- view with its sky and sight), and ext_face (the HUD face) goes over the text where
 -- the shutter is open and the band is not the calibration terminal; flash after it.
+-- G_HUD2 (Stage 5c, with G_3D; densha_render's part of hud2.compose): S3 outputs only
+-- the base under gpu_hud: the strip's sky and the open view (ext_scene), the doors
+-- black and their gold leading edge, black elsewhere; no text, face or flash.
 -- The defaults (G_3D false, ext_* unused) leave the flat picture unchanged bit for bit.
 -- vw_cur is the view the current frame was set up from.
 -- Inference intent (for the Stage 5 utilisation check): every ROM is an array
@@ -53,7 +56,8 @@ use work.densha_const_pkg.all;
 entity densha_render is
   generic (
     G_3D        : boolean := false;
-    G_SKIP_LINE : integer := -1
+    G_SKIP_LINE : integer := -1;
+    G_HUD2      : boolean := false            -- Stage 5c: the base under gpu_hud (see S3)
   );
   port (
     clk       : in  std_logic;
@@ -1451,7 +1455,22 @@ begin
     variable c : c12_t;
   begin
     if rising_edge(clk) then
-      if chrome_on = '1' then
+      if G_HUD2 then
+        -- Stage 5c (hud2.compose's base): the strip's sky and the open view from
+        -- ext_scene, the doors black, their leading edge gold; the shelf and the
+        -- calibration page are gpu_hud's own; no text, no sight, no flash (gpu_hud
+        -- draws the face over this and flashes after it)
+        c := (others => '0');
+        if hl_cur.band = BAND_VISOR then
+          c := ext_scene;
+        elsif hl_cur.band = BAND_SCENE then
+          if hl_cur.shut = SHUT_EDGE then
+            c := c12(COL_GOLD);
+          elsif hl_cur.shut /= SHUT_CLOSED then
+            c := ext_scene;
+          end if;
+        end if;
+      elsif chrome_on = '1' then
         c := chrome_col;
       elsif G_3D and hl_cur.band = BAND_SCENE then
         c := ext_scene;
@@ -1460,13 +1479,13 @@ begin
       else
         c := sky_col;
       end if;
-      if hud_on = '1' then
+      if hud_on = '1' and not G_HUD2 then
         c := hud_col;
       end if;
-      if G_3D and ext_face_on = '1' and hl_cur.shut = SHUT_OPEN and hl_cur.band /= BAND_CALIB then
+      if G_3D and not G_HUD2 and ext_face_on = '1' and hl_cur.shut = SHUT_OPEN and hl_cur.band /= BAND_CALIB then
         c := ext_face;
       end if;
-      if f_flash = '1' then
+      if f_flash = '1' and not G_HUD2 then
         c := c or c12(FLASH_MASK);
       end if;
       if act_d(2) = '0' then

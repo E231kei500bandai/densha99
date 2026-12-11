@@ -10,7 +10,7 @@ file adds the totals of the picture block (u_render, gpu_video) in each build:
   BUILD_RAMB36_3D     ROMs and tables (resources.table total) + the frame buffers
                       (gpu.consts.BUFFER_RAMB36), in RAMB36 equivalents
   BUILD_RAMB36_BUFFERS the buffers alone: a 3D build holds at least these, a flat one none
-  BUILD_LUTRAM_3D     LUT-RAM primitives (resources.LUTRAM_PRIMS: vertex cache and flags)
+  BUILD_LUTRAM_3D     LUT-RAM primitives (resources.LUTRAM_PRIMS: vertex cache, flags, the HUD)
   BUILD_DSP_FLAT      densha_render alone (resources.RENDER_DSP)
   BUILD_PART_RAMB36, BUILD_PART_DSP, BUILD_PART_LUT, BUILD_PART_FF  the XC7A100T
 
@@ -37,7 +37,7 @@ def values():
          "ROMs and tables {} (resources.table) + frame buffers {} (consts.BUFFER_RAMB36)".format(
              rom, G.BUFFER_RAMB36)),
         ("BUILD_RAMB36_BUFFERS", G.BUFFER_RAMB36, "the frame buffers alone"),
-        ("BUILD_LUTRAM_3D", RS.LUTRAM_PRIMS, "resources.LUTRAM_PRIMS: vertex cache and flags"),
+        ("BUILD_LUTRAM_3D", RS.LUTRAM_PRIMS, "resources.LUTRAM_PRIMS: vertex cache, flags and the HUD (an estimate)"),
         ("BUILD_DSP_FLAT", RS.RENDER_DSP, "resources.RENDER_DSP: densha_render alone"),
     ] + [("BUILD_PART_" + n, v, "XC7A100T (DS180)") for n, v in PART]
 

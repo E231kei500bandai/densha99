@@ -2,8 +2,10 @@
 -- flags unit, the frame-setup sequencer, the frame tables in LUT RAM, and the two
 -- line rasterisers with their line buffers, run on the look-ahead beam.
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals hudhw.shape_line and hudhw.text_line on hudseq.to_frame, on every row.
 --
 -- Boundary:
 --   setup (one cycle, in vertical blanking): vw and st are latched, the flags unit

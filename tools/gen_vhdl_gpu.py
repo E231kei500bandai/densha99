@@ -797,7 +797,13 @@ INPUTS = ("tools/gen_vhdl_gpu.py", "tools/densha/consts.py", "tools/densha/gpu/c
           "tools/densha/gpu/tables.py", "tools/densha/gpu/textures.py", "tools/densha/gpu/meshes.py",
           "tools/densha/gpu/route3d.py", "tools/densha/gpu/hudart.py", "tools/densha/gpu/resources.py",
           "tools/densha/gpu/scene.py", "tools/densha/gpu/engine.py", "tools/densha/gpu/sky.py",
-          "tools/densha/gpu/hud.py", "tools/densha/gpu/scanout.py", "tools/densha/tables.py")
+          "tools/densha/gpu/hud.py", "tools/densha/gpu/scanout.py", "tools/densha/tables.py",
+          "tools/gen_vhdl_hud.py", "tools/densha/gpu/hudart2.py")
+
+
+# generated but no longer instantiated: the Stage 1b face's numerals and banner font
+# (R136; docs/followups.md section 6), left out of the synthesis expectations
+RETIRED_MEMS = ("num", "bfont")
 
 
 def emit_expect(mems, h):
@@ -808,6 +814,12 @@ def emit_expect(mems, h):
          "# lane mapping of tools/densha/gpu/resources.py; fb is one 12-bit frame buffer.",
          "set GPU_MEM_EXPECT [dict create]"]
     for m in mems:
+        if m[0] in RETIRED_MEMS:
+            continue
+        o.append("dict set GPU_MEM_EXPECT gpu_mem_{} {}".format(m[0], halves(m[6])))
+    # Stage 5c's HUD memories (gen_vhdl_hud; R136), instantiated in gpu_hud
+    import gen_vhdl_hud as GH
+    for m in GH.memories():
         o.append("dict set GPU_MEM_EXPECT gpu_mem_{} {}".format(m[0], halves(m[6])))
     o.append("# DSP48E1 of the synthesis top gpu_video: consts.DSP_UNITS (by file,")
     o.append("# resources.DSP_BY_FILE) plus densha_render's resources.RENDER_DSP")
@@ -818,7 +830,9 @@ def emit_expect(mems, h):
         ent = "gpu_" + f[6:-4] if f.startswith("gpu_") else f[:-4]
         o.append("dict set GPU_DSP_UNIT {} {}".format(ent, n))
     o.append("# LUT-RAM primitives: the vertex cache and its flags, one RAM64M per bit per")
-    o.append("# 64 entries (one write, three reads), resources.VCACHE_BITS + 2 flag bits")
+    o.append("# 64 entries (one write, three reads), resources.VCACHE_BITS + 2 flag bits,")
+    o.append("# plus the Stage 5c HUD's line buffers, tables and stamp rings (an estimate,")
+    o.append("# resources.HUD_LUTRAM)")
     o.append("set GPU_LUTRAM_EXPECT {}".format(RES.LUTRAM_PRIMS))
     return "\n".join(o) + "\n"
 

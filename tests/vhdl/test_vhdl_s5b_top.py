@@ -132,7 +132,7 @@ def compare_probe(plan, got):
     return {"engine": (bad + held, total, first or (got["RX"][:2] or None))}
 
 
-def run3d(plan, name, files=None, rerun=True, timeout=1800, generics=None):
+def run3d(plan, name, files=None, rerun=True, timeout=3 * 3600, generics=None):
     """Simulate the plan in the 3D build (or, rerun False, re-compare the output a
     previous run left in build/<name>/) and compare everything. The testbench's default
     is the engine's memories in their one-array simulation form (G_FLAT true); generics
@@ -145,7 +145,7 @@ def run3d(plan, name, files=None, rerun=True, timeout=1800, generics=None):
     else:
         rec, dumps = S5.load_run(plan, name)
         secs = float("nan")
-    res, _ = S5.compare(plan, rec, dumps, pictures=pictures3d)
+    res, _ = S5.compare(plan, rec, dumps, pictures=pictures3d, tail=T.HUD_TAIL)
     res.update(compare_probe(plan, load_probe(name)))
     S5.report(name, plan, res, secs)
     return res, secs

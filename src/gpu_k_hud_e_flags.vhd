@@ -2,8 +2,10 @@
 -- screen program (design section 22.6; the twin's hudprog.flags, hud2._derived,
 -- hud2.stamp_phase, hud2.pop_on).
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals hudprog.flags (through hudpack.flag_vector), its registers and BCD fields.
 --
 -- Boundary: the view and the HUD state in; fl (the flag vector in the layout of
 -- gpu_hud_const_pkg's FL_ constants, which the generator takes from hudpack.FLAGS),

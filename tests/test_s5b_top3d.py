@@ -23,7 +23,8 @@ def test_frames_are_run_frames_after_an_empty_frame_0():
     assert len(set(v.pos_mm for v in views)) > 2
     got = T3.frames(views, range(len(views)))
     want = E.run_frames(views)
-    assert np.array_equal(got[0], SO.compose(R.Buffers(), views[0], G.LOOK_DEFAULT))
+    assert np.array_equal(got[0], SO.compose(R.Buffers(), views[0], G.LOOK_DEFAULT,
+                                             hud_state=SO.hud_seq(views[:1])[0]))
     for k in range(1, len(views)):
         assert np.array_equal(got[k], want[k - 1]), k
 

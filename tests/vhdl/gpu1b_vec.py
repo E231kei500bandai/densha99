@@ -700,7 +700,7 @@ def sky_cases():
     cases = []
     for h in SKY_HEADINGS:
         if h in (0, 4055):
-            rows = list(range(G.VIEW_TOP, SK.HORIZON_ROW + 2))
+            rows = list(range(0, SK.HORIZON_ROW + 2))         # the strip's rows too (Stage 5c)
         else:
             rows = [80, 81, 100, 139, 140, 141, 147, 150, 155, 160, 163, 168, 171, 176,
                     200, 238, 239, 240, 241, 499]
@@ -711,6 +711,8 @@ def sky_cases():
 def replay_sky(name, cases):
     """tb_gpu_sky over (heading, row) cases: (result line, [(heading, y, got, want)])."""
     from densha.gpu import sky as SK
+    from densha.gpu import consts as G
+    from densha.gpu import hud2
     d = nvc_util.build_dir(name)
     vec = write_vectors(os.path.join(d, "cases.txt"), cases)
     dump = os.path.join(d, "dump.txt")
@@ -722,75 +724,11 @@ def replay_sky(name, cases):
     res = []
     for (h, y), (gy, vals) in zip(cases, got):
         assert gy == y
-        res.append((h, y, vals, [int(v) for v in SK.row(y, h)]))
-    return line, res, secs
-
-
-def face_views():
-    """Views for the HUD face: the four shots, then every banner (blink on and
-    off), overspeed, and distance/speed values with leading zeros."""
-    from densha.view import Banner
-    base = sim3d()["sim3d_cruising"]
-    vs = [sim3d()[k] for k in ("sim3d_cruising", "sim3d_station_stop", "sim3d_perfect_stop",
-                               "sim3d_curve")]
-    for i, b in enumerate(Banner):
-        vs.append(base.replace(banner=b, frame_ctr=4 * (i & 1)))
-    for dist, speed, over in ((0x0000, 0x000, 0), (0x0005, 0x007, 1), (0x1234, 0x105, 1),
-                              (0x0090, 0x080, 0), (0x9999, 0x999, 1)):
-        vs.append(base.replace(dist_bcd=dist, speed_bcd=speed, overspeed=over))
-    vs.append(base.replace(banner=Banner(10), frame_ctr=0))     # a blinking banner, off phase
-    vs.append(base.replace(banner=Banner(10), frame_ctr=4))
-    return vs
-
-
-FACE_ROWS = [88, 89, 95, 106, 107, 115, 127, 128, 135, 300, 524, 525, 526, 527, 540,
-             542, 543, 550, 557, 558, 559, 560]
-
-
-def face_twin(view, y):
-    """(on, colour) of the HUD face over row y: hud.overlay's layers over a
-    sentinel (4096: no colour), in overlay's order."""
-    import numpy as np
-    from densha.gpu import hud as H
-    from densha.gpu import scanout as SO
-    from densha.gpu import hudart as A
-    fr = SO.frame_setup3d(view)
-    out = np.full(800, 4096, dtype=np.int64)
-    if H.NUM_Y0 <= y < H.NUM_Y0 + H.NUM_ROWS + H.NUM_SHADOW:
-        out = H._num_layer(y, H.num_cells(fr), out)
-    if H.LABEL_Y0 <= y < H.LABEL_Y0 + 16:
-        out = H._label(y, "M", H.DIST_LABEL_X0, out)
-        out = H._label(y, "KM/H", H.SPEED_LABEL_X0, out)
-    if H.PILL_Y0 <= y < H.PILL_Y0 + A.PILL_H:
-        out = H._pill(y, fr, out)
-    on = [int(v != 4096) for v in out]
-    return on, [int(v) if v != 4096 else 0 for v in out]
-
-
-def replay_face(name, views, rows):
-    """tb_gpu_face: every view at every row; returns (line, [(k, y, got_on, got_c,
-    want_on, want_c)])."""
-    import vhdl_harness as VH
-    d = nvc_util.build_dir(name)
-    for k, v in enumerate(views):
-        VH.write_view(v, os.path.join(d, "view{}".format(k)))
-    rv = write_vectors(os.path.join(d, "rows.txt"), [[y] for y in rows])
-    dump = os.path.join(d, "dump.txt")
-    out, secs, _ = simulate(m5_sources(d, "gpu_k_face.vhd") + [tb("tb_util_pkg.vhd"), tb("tb_gpu_face.vhd")],
-                            "tb_gpu_face", name, {"VIEWS": os.path.join(d, "view"), "NVIEWS": len(views),
-                                                  "ROWS": rv, "DUMP": dump})
-    line = result_line(out, "TB_GPU_FACE")
-    assert line is not None, out[-3000:]
-    got = read_rows(dump, 1600)
-    res = []
-    i = 0
-    for k, v in enumerate(views):
-        for y in rows:
-            gy, vals = got[i]
-            i += 1
-            assert gy == y
-            won, wc = face_twin(v, y)
-            res.append((k, y, vals[0::2], vals[1::2], won, wc))
+        if y < G.VIEW_TOP:
+            want = hud2.sky_strip_row(y, h)                   # the strip above the view (R117)
+        else:
+            want = SK.row(y, h)
+        res.append((h, y, vals, [int(v) for v in want]))
     return line, res, secs
 
 
@@ -849,7 +787,12 @@ VIDEO_UNITS = ["gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_frameseq.vhd", "gpu_e
                "gpu_e_trig.vhd", "gpu_f_clip.vhd", "gpu_f_fb.vhd", "gpu_f_pixel.vhd",
                "gpu_f_setup.vhd", "gpu_f_trifetch.vhd", "gpu_f_vertex.vhd", "gpu_g_raster.vhd",
                "gpu_g_scene.vhd", "gpu_h_draw.vhd", "gpu_i_engine.vhd", "gpu_j_core.vhd",
-               "gpu_k_face.vhd", "gpu_k_sky.vhd", "gpu_l_scanout.vhd", "gpu_m_video.vhd"]
+               "gpu_k_hud_a_const_pkg.vhd", "gpu_k_hud_b_pkg.vhd",
+               "gpu_k_hud_c_rom_pkg.vhd", "gpu_k_hud_d_mems.vhd", "gpu_k_hud_e_flags.vhd",
+               "gpu_k_hud_f_seq.vhd", "gpu_k_hud_g_shape.vhd", "gpu_k_hud_h_text.vhd",
+               "gpu_k_hud_i_lines.vhd", "gpu_k_hud_j_state.vhd", "gpu_k_hud_k_stamp.vhd",
+               "gpu_k_hud_l_face.vhd",
+               "gpu_k_hud_m_top.vhd", "gpu_k_sky.vhd", "gpu_l_scanout.vhd", "gpu_m_video.vhd"]
 
 
 def replay_video(name, views, frames=2, g3d=True, view_b=None, **generics):

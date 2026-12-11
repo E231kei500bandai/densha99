@@ -1,8 +1,10 @@
 -- gpu_hud_shape: the HUD's shape rasteriser and its line buffer (design sections
 -- 22.2 and 22.6; the twin's hudhw.shape_line, equal to hud2.shapes_row).
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals hudhw.shape_line row by row, cycle count included.
 --
 -- Boundary: go (one cycle) draws row y_t into bank wbank from the frame's shape
 -- table (s_ra out, s_rd in: the table's asynchronous LUT-RAM read); busy until the

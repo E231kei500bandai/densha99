@@ -261,20 +261,9 @@ def test_numerals_lean_right():
         assert top > bot, d
 
 
-def test_hud_colours_reach_the_dac_exactly(cruising, perfect):
-    """The numeral band holds only HUD constants and the shelf colour; the
-    perfect stop's pill shows its gold fill, rim and white text exactly."""
-    f = cruising[0]
-    band = f[hud.NUM_Y0:hud.NUM_Y0 + hud.NUM_ROWS + hud.NUM_SHADOW]
-    allowed = set(hud.FACE) | set(hud.FACE_OVER) | {hud.COL_OUTLINE, hud.COL_SHADOW,
-                                                    hud.COL_HIGHLIGHT, hud.COL_LABEL, C.COL_SHELF}
-    got = set(int(v) for v in np.unique(band))
-    assert got <= allowed, sorted(got - allowed)
-    assert {0xFF0, hud.COL_OUTLINE, hud.COL_SHADOW} <= got
-    p = perfect[0][hud.PILL_Y0:hud.PILL_Y0 + hudart.PILL_H]
-    fill, gloss, rim = hud.PILL[C.A_GOLD]
-    for col in (fill, gloss, rim, 0xFFF, hud.COL_OUTLINE):
-        assert int((p == col).sum()) >= 100, hex(col)
+# test_hud_colours_reach_the_dac_exactly retired at Stage 5c's switch-over (R136): it
+# pinned the Stage 1b face's numeral band and pill; the new HUD's colours are held by
+# tests/test_s5c_hud.py, test_s5c_r11.py and test_s5c_hw.py.
 
 
 def test_flat_numeral_line_and_banner_are_not_drawn_in_the_3d_build(perfect):

@@ -43,6 +43,12 @@ CHAIN_LATENCY = 1 + 15          # console done, then the physics step (test_vhdl
 FCTR_OFFSET = 0                 # vga_timing's frame_ctr in frame k is k + FCTR_OFFSET
 FIRST_PIXEL = (C.V_TOTAL - C.V_ACTIVE) * C.H_TOTAL + C.RENDER_LATENCY
 VS_FALL = C.V_FP * C.H_TOTAL + C.RENDER_LATENCY
+# the 3D build (Stage 5c, R136): gpu_video ends in gpu_hud, whose pixel stage runs
+# HUD_FACE_LAT - HUD_BASE_LAT (src/gpu_k_hud_b_pkg.vhd) cycles past densha_render's
+# base, with the syncs delayed to match; tests/test_s5c_hw.py holds the figure
+HUD_TAIL = 18
+FIRST_PIXEL_3D = FIRST_PIXEL + HUD_TAIL
+VS_FALL_3D = VS_FALL + HUD_TAIL
 LED_AT = 10                     # after the snapshot (cycle 1) and before the game's done
 EB = GD.EB
 BTNC, BTNU = GD.BTNC, GD.BTNU

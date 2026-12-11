@@ -37,9 +37,11 @@ def test_rom_budget():
     """126 RAMB36 with no headroom: the face's Block RAM (LUT-sized tables
     excluded) at most 15 halves against round 9's freed 3; fonts 12."""
     halves = {n: resources.lanes(d, w, p)[0] for n, d, w, p, _ in A.roms() if not resources.in_luts(d, w)}
-    old = sum(r[4] for r in resources.table()[0] if r[0] in ("HUD numerals", "banner font"))
-    assert old == 3
+    old = 3            # the Stage 1b numerals and banner font, out of the table from R136
     assert sum(halves.values()) - old <= 12, halves
+    # the resources table carries the same HUD memories from the switch-over
+    table = sum(r[4] for r in resources.table()[0] if r[0].startswith("HUD "))
+    assert table == sum(halves.values()), (table, halves)
     fonts = sum(v for n, v in halves.items() if n.startswith("HUD face"))
     assert fonts == 12, halves
 

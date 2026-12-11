@@ -136,7 +136,6 @@ package gpu_pkg is
   -- pixel at la_col LAT cycles after la_col is shown to it; line setup starts at
   -- la_col = 800 for the next row and commits at la_col = 1055.
   constant SKY_LAT  : natural := 4;      -- gpu_sky
-  constant FACE_LAT : natural := 5;      -- gpu_face
   constant SCAN_LAT : natural := 5;      -- gpu_scanout (its sky included)
 
   constant ACC3_ZERO : acc3_t := (others => (others => '0'));

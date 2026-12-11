@@ -2,8 +2,10 @@
 -- R133): the HUD state hud2.step keeps, the frame tables the sequencer writes and
 -- the line rasterisers read (packed into words for LUT RAM), and small helpers.
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals the twin's state and table layouts (hud2.State less lt; hudseq.SRow, RRow).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -31,6 +33,17 @@ package gpu_hud_pkg is
   type hud_bcd_t is array (0 to 7) of unsigned(23 downto 0);
 
   -- ---- the frame tables (hudseq): sizes, the run RAM's lists
+  -- gpu_hud's pixel timing after its look-ahead beam shows a column: the line buffers'
+  -- pixel, the base it takes, its output
+  constant HUD_LINES_LAT : natural := 3;
+  constant HUD_BASE_LAT  : natural := 5;
+  constant HUD_FACE_LAT  : natural := 23;
+  -- the row whose column 0 steps the state and starts the frame setups: after
+  -- densha_render's window for latching the frame's view (vw_cur) closes at row 611
+  -- (its ACC_ROW), so the HUD is set up from the view the frame is drawn with;
+  -- rows 612 .. 626 leave 15,840 cycles for the sequencer's 2,990 at worst
+  constant HUD_STEP_ROW  : natural := 612;
+
   constant SHAPE_SLOTS : natural := 128;
   constant RUN_SLOTS   : natural := 64;
   constant CELL_SLOTS  : natural := 512;

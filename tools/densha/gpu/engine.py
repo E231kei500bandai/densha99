@@ -232,7 +232,7 @@ class FramePair(object):
 
 
 def run_frames(views, look=G.LOOK_DEFAULT, cycles_override=None,
-               frame_cycles=G.FRAME_CYCLES):
+               frame_cycles=G.FRAME_CYCLES, hud=None):
     """§7b frame sequencing with real buffers: views[k] is latched at tick
     k; the engine draws a view into the back buffer, the buffers swap at
     the first tick after it finishes, and the next job is the newest view.
@@ -240,8 +240,12 @@ def run_frames(views, look=G.LOOK_DEFAULT, cycles_override=None,
     synthetic slow frame). Returns, per tick 1 .. n, the 800 x 600 frame
     scan-out shows during the frame that tick starts (views[k] as the
     current view_t: its HUD; the 3D picture and the sky's pan are the
-    front buffer's)."""
+    front buffer's). The HUD's state is stepped once a frame from reset, frame 0
+    (before tick 1) being the first: hud, if given, is the list of states for
+    frames 0 .. n (scanout.hud_seq), else the views' own sequence."""
     from . import scanout
+    if hud is None:
+        hud = scanout.hud_seq(list(views) + [views[-1]])
     pair = FramePair()
     job = 0
     cyc = pair.draw(views[0], look)
@@ -258,7 +262,7 @@ def run_frames(views, look=G.LOOK_DEFAULT, cycles_override=None,
             else:
                 job = -1
         cur = views[min(k, len(views) - 1)]
-        out.append(scanout.compose(pair.bufs[pair.front], cur, look))
+        out.append(scanout.compose(pair.bufs[pair.front], cur, look, hud_state=hud[k]))
     return out
 
 

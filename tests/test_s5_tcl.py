@@ -187,7 +187,7 @@ proc get_cells {args} { stubfail get_cells;
         if {[string match *DSP48E1* $f]} { return [stub_n [dict get $::GPU_DSP_UNIT $ent]] }
         return {}
     }
-    if {[string match *RAMB36* $f]} { return [stub_n [expr {$is3d ? 120 : 0}]] }
+    if {[string match *RAMB36* $f]} { return [stub_n [expr {$is3d ? 126 : 0}]] }
     if {[string match *RAMB18* $f]} { return {} }
     if {[string match *DSP48E1* $f]} {
         if {[string match *u_phys* $f]} { return {} }
@@ -196,7 +196,7 @@ proc get_cells {args} { stubfail get_cells;
     }
     if {[string match *RAM32* $f]} {
         if {[info exists ::env(STUB_LUTRAM)]} { return [stub_n $::env(STUB_LUTRAM)] }
-        return [stub_n [expr {$is3d ? 760 : 0}]]
+        return [stub_n [expr {$is3d ? 2290 : 0}]]
     }
     if {[string match *MMCME2* $f]} { return mmcm0 }
     if {[string match *ASYNC_REG* $f]} { set l {}; for {set i 0} {$i < 38} {incr i} { lappend l ff_a$i }; return $l }
@@ -417,10 +417,10 @@ def test_build_dry_run_3d_summary_lines(tmp_path):
     rc, out = dry_run(tmp_path, "build.tcl")
     assert rc == 0, out[-2000:]
     for want in ("=== picture: 3d (G_3D true) ===",
-                 "Picture         3D (G_3D true): renderer block RAM 120",
-                 "Block RAM       120 of 135 RAMB36", "renderer 120, table 120  PASS",
+                 "Picture         3D (G_3D true): renderer block RAM 126",
+                 "Block RAM       126 of 135 RAMB36", "renderer 126, table 126  PASS",
                  "Engine memories", "Engine DSPs", "gpu_setup 14/14",
-                 "LUT-RAM         760 primitives (table 760",
+                 "LUT-RAM         2290 primitives (table 2290",
                  "Synthesis log   memory in registers 0 (engine memories 0), latch messages 0  PASS",
                  "Removed logic   0 messages", "Shipped generics", "not at their defaults: none  PASS",
                  "Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design",
@@ -498,7 +498,7 @@ def test_build_expect_is_generated_and_current():
                stdout=sp.PIPE, stderr=sp.STDOUT, universal_newlines=True)
     assert r.returncode == 0, r.stdout
     with open(os.path.join(ROOT, "scripts", "build_expect.tcl")) as f:
-        assert "set BUILD_RAMB36_3D 120" in f.read()
+        assert "set BUILD_RAMB36_3D 126" in f.read()
 
 
 @needs_tcl

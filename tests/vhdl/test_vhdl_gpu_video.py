@@ -4,7 +4,10 @@ the sight, the HUD face. Pixels are located from the output sync.
 
 M5: for each of the four shots, frame 0 (before the first swap: the sky and the
 HUD over no picture) equals scanout.compose of an empty buffer, and frame 1
-equals the pinned docs/shots/<shot>.rgb12 (engine.render_view's frame).
+equals engine.run_frames' first (the picture). From Stage 5c's switch-over
+(R136) the HUD is gpu_hud's, its state stepped once a frame from reset
+(scanout.hud_seq), so frame k carries the state after k + 1 steps: the
+pinned shots (the state settled) are no longer frame 1 of a run from reset.
 M6, off the booked path, each frame against engine.run_frames: a view changing
 every frame, a job overrunning its frame (the test-only G_STALL: the front
 buffer shown again, never a torn one), a setup pulse late in vblank (held to
@@ -30,7 +33,13 @@ STEMS = ["sim3d_cruising", "sim3d_station_stop", "sim3d_perfect_stop", "sim3d_cu
 
 
 def empty(view):
-    return SO.compose(R.Buffers(), view, G.LOOK_DEFAULT)
+    """Frame 0 after reset: no picture, the HUD stepped once."""
+    return SO.compose(R.Buffers(), view, G.LOOK_DEFAULT, hud_state=SO.hud_seq([view])[0])
+
+
+def first(view):
+    """Frame 1 after reset with the view held: the picture, the HUD stepped twice."""
+    return E.run_frames([view, view])[0]
 
 
 def same(what, want, got):
@@ -47,7 +56,7 @@ def test_composed_frames_equal_the_twin(stem):
     (f0, f1), secs = V.replay_video("gv_" + stem, view, frames=2)
     print("{}: nvc {:.1f} s".format(stem, secs))
     same("frame 0 (no picture)", empty(view), f0)
-    same("frame 1 (the pinned shot)", V.shot(stem), f1)
+    same("frame 1 (the picture)", first(view), f1)
 
 
 @pytest.mark.nvc
@@ -114,7 +123,7 @@ def test_reset_in_mid_frame_starts_over():
                                   RESET_FRAME=1)
     print("reset: nvc {:.1f} s".format(secs))
     same("frame 2 (after the reset: no picture)", empty(b), frames[2])
-    same("frame 3 (the new view's picture)", V.shot("sim3d_cruising"), frames[3])
+    same("frame 3 (the new view's picture)", first(b), frames[3])
 
 
 @pytest.mark.nvc
@@ -124,7 +133,7 @@ def test_block_memories_frame_equals_the_twin():
     v = V.sim3d()["sim3d_curve"]
     (f0, f1), secs = V.replay_video("gv_blocks", v, frames=2, FLAT="false")
     print("blocks: nvc {:.1f} s".format(secs))
-    same("frame 1 (the pinned shot)", V.shot("sim3d_curve"), f1)
+    same("frame 1 (the picture)", first(v), f1)
 
 
 @pytest.mark.nvc

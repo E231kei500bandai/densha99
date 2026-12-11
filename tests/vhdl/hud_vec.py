@@ -120,3 +120,103 @@ def compare_lines(cases, views):
             elif got["clk"] != wclk:
                 bad.append((k, y, "clocks", (got["clk"], wclk)))
     return bad, worst
+
+
+# ------------------------------------------------------------------ M3: the face
+HUD_FACE = HUD_FRAME + ["gpu_k_hud_k_stamp.vhd", "gpu_k_hud_l_face.vhd"]
+
+
+def base_pattern():
+    """tb_gpu_hud_face's base picture: (x * 37 + y * 1173 + (x ^ y) * 256) & 0xFFF."""
+    import numpy as np
+    x = np.arange(800, dtype=np.int64)[None, :]
+    y = np.arange(600, dtype=np.int64)[:, None]
+    return (x * 37 + y * 1173 + (x ^ y) * 256) & 0xFFF
+
+
+def run_face(name, cases):
+    """tb_gpu_hud_face over whole frames: ([600 x 800 array a view], nvc seconds);
+    run_face.zk[k][y]: the stamp's ink cycles on the line before row y (row y + 3's)."""
+    import numpy as np
+    d = nvc_util.build_dir(name)
+    write_cases(d, cases)
+    dump = os.path.join(d, "dump.txt")
+    out, secs, _ = nvc_util.simulate(src(HUD_FACE) + [tb("tb_util_pkg.vhd"), tb("tb_gpu_hud_face.vhd")],
+                                     "tb_gpu_hud_face", name,
+                                     {"VIEWS": os.path.join(d, "view"), "STATES": os.path.join(d, "state"),
+                                      "NVIEWS": len(cases), "DUMP": dump},
+                                     timeout=600 + 240 * len(cases))   # ~100 s a frame unloaded
+    line = [ln for ln in out.splitlines() if ln.startswith("TB_GPU_HUD_FACE ")]
+    assert line and " PASS" in line[0] and "overrun=0" in line[0], out[-3000:]
+    frames = []
+    run_face.zk = []
+    with open(dump) as f:
+        for ln in f:
+            p = ln.split()
+            if p[0] == "V":
+                frames.append(np.zeros((600, 800), dtype=np.int64))
+                run_face.zk.append({})
+            else:
+                run_face.zk[-1][int(p[0])] = int(p[1])
+                frames[-1][int(p[0])] = [int(v) for v in p[2:]]
+    assert len(frames) == len(cases)
+    return frames, secs
+
+
+def face_twin(view, st, stamp=True):
+    """The model's face over base_pattern(): hudhw.face_row on every row."""
+    import numpy as np
+    from densha import render
+    from densha.gpu import hudhw, hudseq
+    fs = hudseq.to_frame(view, st, True)
+    flash = render.frame_setup(view).flash
+    base = base_pattern()
+    return np.stack([hudhw.face_row(y, fs, base[y], flash, stamp) for y in range(600)])
+
+
+def compare_face(cases, frames, stamp=True, zk=None):
+    """[(case, row, first column, got, want)] where the VHDL's face differs, and
+    (with zk, run_face.zk) rows where the stamp's ink cycles differ from
+    hudhw.z_ink_clocks."""
+    import numpy as np
+    from densha.gpu import hudhw, hudseq
+    bad = []
+    for k, (v, st) in enumerate(cases):
+        want = face_twin(v, st, stamp)
+        diff = np.nonzero(frames[k] != want)
+        if len(diff[0]):
+            y, x = int(diff[0][0]), int(diff[1][0])
+            bad.append((k, y, x, int(frames[k][y, x]), int(want[y, x]), len(diff[0])))
+        if zk is not None:
+            zr = hudseq.to_frame(v, st, True).zruns
+            for y in range(4, 597):
+                w = hudhw.z_ink_clocks(y + 3, zr)
+                if zk[k][y] != w:
+                    bad.append((k, y, "zk", zk[k][y], w))
+                    break
+    return bad
+
+
+# ------------------------------------------------------------------ M3: the picture
+def video_twin(view, frames=2):
+    """What gpu_video with G_HUD2 shows for `view` held from reset: frame 0 over an
+    empty buffer (the sky alone), frame k >= 1 over the engine's picture of the
+    view, each with the HUD state after k + 1 steps (hud2.compose)."""
+    from densha.gpu import consts as G
+    from densha.gpu import engine as E
+    from densha.gpu import hud2
+    from densha.gpu import raster as R
+    st = hud2.RESET
+    pair = E.FramePair()
+    out = []
+    for k in range(frames):
+        st = hud2.step(st, view)
+        if k == 0:
+            buf = R.Buffers()
+        else:
+            if k == 1:
+                pair.draw(view, G.LOOK_DEFAULT)
+                pair.swap()
+            buf = pair.bufs[pair.front]
+        out.append(hud2.compose(buf, view, G.LOOK_DEFAULT, hud_state=st))
+    return out

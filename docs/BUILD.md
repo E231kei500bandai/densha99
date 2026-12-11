@@ -2,7 +2,9 @@
 
 This page takes you from the zip file to the game running on your Nexys A7. You type a few commands and wait. Nothing needs clicking in Vivado.
 
-Written by the Stage 5 coders (Claude Opus, generative AI) for Stages 5a and 5b. The scripts have **not been run in Vivado yet**: the machine they were written on has no Vivado, so your first run is their first test. If anything goes wrong, section 7 says what to send back.
+Written by the Stage 5 coders (Claude Opus, generative AI) for Stages 5a and 5b, and updated by the Stage 5c lead session (Claude Opus 5.5) for the new HUD. The scripts have **not been run in Vivado yet**: the machine they were written on has no Vivado, so your first run is their first test. If anything goes wrong, section 7 says what to send back.
+
+**Stage 5c (the new HUD).** The 3D picture now ends in the new HUD (`src/gpu_k_hud_*.vhd`). Its LUT-RAM figure in the table is an estimate, so a WARN on the LUT-RAM line is expected on the first run: send the line back. The example summary in section 3 ("What success looks like") shows the table's figures; the LUT, flip-flop and timing numbers in it are illustrations, not results.
 
 ---
 
@@ -89,14 +91,14 @@ Version         Densha 99, commit 0123456789ab (2026-11-30), zip made 2026-11-30
 Pixel clock     25.000 ns = 40.000 MHz                PASS
 Setup timing    WNS 1.214 ns, failing paths 0          PASS
 Hold timing     WHS 0.051 ns                         PASS
-LUTs            24876 of 63400 (39.2 %), LUT-RAM 760, shift registers 12
+LUTs            27876 of 63400 (44.0 %), LUT-RAM 2290, shift registers 12
 Flip-flops      28321 of 126800 (22.3 %)
-Picture         3D (G_3D true): renderer block RAM 120, want at least the 90 of the frame buffers  PASS
-Block RAM       120 of 135 RAMB36 (RAMB36 118, RAMB18 4); renderer 120, table 120  PASS
+Picture         3D (G_3D true): renderer block RAM 126, want at least the 90 of the frame buffers  PASS
+Block RAM       126 of 135 RAMB36 (RAMB36 120, RAMB18 12); renderer 126, table 126  PASS
 DSP48E1         34 of 240 (renderer 33, table 33; physics 1, DSP or LUT both fine)  PASS
 Engine memories 16 instances as the table (RAMB18 halves); differ: none  PASS
 Engine DSPs     gpu_scene 4/4, gpu_vertex 6/6, gpu_clip 2/2, gpu_setup 14/14, ...  PASS
-LUT-RAM         760 primitives (table 760, the vertex cache and flags; 684..950)  PASS
+LUT-RAM         2290 primitives (table 2290, the vertex cache and flags; 2061..2862)  PASS
 Latches         0                                  PASS
 ASYNC_REG FFs   38, all plain flip-flops: 38 (want 2 x 18 inputs + 2 = 38)  PASS
 AUD_PWM driver  OBUFT                              PASS
@@ -153,7 +155,7 @@ Open these files in `vivado_out` (the flat build: `vivado_out_flat`) with any te
 | `timing_summary.rpt` | `check_timing` section, `no_clock` and `unconstrained_internal_endpoints` | 0 for both |
 | `cdc.rpt` | the summary table at the top | no `Unsafe` crossings (there is only one clock) |
 | `methodology.rpt` | the list of rule IDs | copy the IDs and counts into your reply; none are expected to matter |
-| `utilization_hier.rpt` | rows `u_render`, `u_phys` | 3D build: DSP 33 and block RAM 120 for `u_render`; flat build: DSP 2 and block RAM 0; `u_phys` 0 or 1 DSP |
+| `utilization_hier.rpt` | rows `u_render`, `u_phys` | 3D build: DSP 33 and block RAM 126 for `u_render`; flat build: DSP 2 and block RAM 0; `u_phys` 0 or 1 DSP |
 | `vivado.log` (in the folder you ran from) | search for `ASYNC_REG` | no warning that it was ignored or that a synchroniser was put in a shift register |
 | `vivado.log` | search for `process (all)` or `sensitivity` | no error (VHDL-2008 is on for every file) |
 | `vivado.log` | search for `start_note` or `osc_param` | no error (procedures inside the audio process) |
@@ -187,7 +189,7 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 | `Setup timing ... FAIL` | the design is too slow somewhere at 40 MHz, even after the automatic extra pass | the bitstream was still written and may work; send `vivado_out` zipped; we may ask for `-tclargs explore` |
 | `Picture ... FAIL` | the build is not the picture asked for (with `-tclargs flat`: Vivado did not take the switch) | do not use that bitstream for the flat picture; send `summary.txt`, `probe_summary.txt` and `vivado.log` |
 | `Synthesis log ... FAIL` | a memory was built from flip-flops instead of block RAM, or a latch | the bitstream may still work; send `vivado_out` zipped and `vivado.log` |
-| `FAILED AT: placement` | the design does not fit, or congestion (the 3D picture uses 120 of the chip's 135 block RAMs) | send `vivado_out` zipped (the `fail_*` files are in it) and `vivado.log` |
+| `FAILED AT: placement` | the design does not fit, or congestion (the 3D picture uses 126 of the chip's 135 block RAMs) | send `vivado_out` zipped (the `fail_*` files are in it) and `vivado.log` |
 | `FAILED AT: routing` (with a count of nets not fully routed, or without) | unrouted nets / congestion: the wires do not all fit | the same; `fail_route_status.rpt` is the one we read first. The flat build may be asked for |
 | `FAILED AT: bitstream` | a pin or I/O rule (DRC), or unrouted nets / congestion | the same; `fail_drc.rpt` and `fail_route_status.rpt` are the ones we read first |
 | `PROGRAM FAILED AT: finding the board` | board off, cable in the wrong port, or (Linux) cable drivers missing | check power and the PROG/UART port; on Linux install the cable drivers once from the Vivado install folder |

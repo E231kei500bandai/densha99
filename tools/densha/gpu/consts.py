@@ -184,7 +184,10 @@ BUFFER_RAMB36 = 90              # two colour buffers and one depth buffer, 30 ea
 BUFFER_LANES = ((9, 4096), (2, 16384), (1, 32768))
 LINE_RAM_RAMB18 = 1            # smooth 'hv' only: one 400 x 12 row held for the next line
 BUFFER_RAMB36_MAX = 90
-ROM_RAMB36_MAX = 32             # textures + meshes + tables
+# textures + meshes + tables + the HUD: 30 to Stage 5c, then the Stage 1b face's 3 halves out
+# and the new HUD's 14 in (R118, R119, R136): 36, so with the buffers 126 of the device's 135
+ROM_RAMB36_MAX = 36
+DESIGN_RAMB36_MAX = 126
 DSP_MAX = 64
 # DSP multipliers by unit (a DSP48E1 is 25 x 18 signed; a wider product takes more); the sum
 # is asserted <= DSP_MAX. M5: corrected per product width (review item 8).

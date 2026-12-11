@@ -4,7 +4,9 @@
 -- Drafted with generative AI (Claude Opus, Stage 1b coder session); starting point:
 -- none.
 --
--- Equals sky.row(y, heading) pixel for pixel. Boundary: the look-ahead beam (la_col,
+-- Equals sky.row(y, heading) pixel for pixel on the view's rows, and on the strip's
+-- rows above VIEW_TOP hud2.sky_strip_row (the gradient continued with t < 0, each
+-- channel clamped to 0 .. 63; Stage 5c, R117). Boundary: the look-ahead beam (la_col,
 -- la_row) in, the 12-bit sky pixel out SKY_LAT cycles after la_col shows it.
 --   frame setup (fs_start, heading): the pan, each cloud lobe's column-0 offset dx0
 --     and its square on the sky multiplier (15 issues), and the hill heights of the
@@ -230,7 +232,11 @@ begin
         ls_t <= ls_t + 1;
         if ls_t >= 1 and ls_t <= 3 then                   -- the gradient: KC * t
           m_a <= to_signed(G_SKY_GRAD_KC(ls_t - 1), 16);
-          m_b <= signed(resize(resize(ny - G_VIEW_TOP, 8), 12));      -- t, 8 bits unsigned
+          if ny < G_VIEW_TOP then
+            m_b <= signed(resize(ny, 12)) - G_VIEW_TOP;              -- the strip: t < 0 (R117)
+          else
+            m_b <= signed(resize(resize(ny - G_VIEW_TOP, 8), 12));    -- t, 8 bits unsigned
+          end if;
         end if;
         if ls_t >= 4 and ls_t < 4 + NL then                -- the lobes' dy^2
           d := signed(resize(ny, 12)) - to_signed(y0(ls_t - 4), 12);
@@ -238,8 +244,15 @@ begin
           m_b <= d;
         end if;
         if ls_t >= 4 and ls_t <= 6 then
-          v := shift_right(m_p, G_SKY_GRAD_SHIFT);
-          n_g(ls_t - 4) <= to_unsigned(G_SKY_TOP6(ls_t - 4), 6) + unsigned(v(5 downto 0));
+          v := shift_right(m_p, G_SKY_GRAD_SHIFT) + G_SKY_TOP6(ls_t - 4);
+          -- each channel clamped to 0 .. 63 (only the strip's rows reach past it)
+          if v < 0 then
+            n_g(ls_t - 4) <= (others => '0');
+          elsif v > 63 then
+            n_g(ls_t - 4) <= (others => '1');
+          else
+            n_g(ls_t - 4) <= unsigned(v(5 downto 0));
+          end if;
         end if;
         if ls_t >= 7 and ls_t < 7 + NL then
           lt := ls_t - 7;

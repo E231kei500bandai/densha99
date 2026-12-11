@@ -161,17 +161,15 @@ def test_scene_places_nothing_wholly_behind_the_near_plane():
         assert z - m.radius <= min(G.SCENE_Z_FAR, m.zfar)
 
 
-def test_the_flat_renderer_is_not_touched_by_the_3d_frame(cruising):
-    """The visor and the shelf are the flat renderer's rows, except the
-    numeral band the HUD face (gpu/hud.py) draws instead of the 4x line."""
-    from densha.gpu import hud
-    flat = render.render(CRUISING)
-    f = cruising[0]
-    assert (f[:G.VIEW_TOP] == flat[:G.VIEW_TOP]).all()
-    shelf = [y for y in range(G.VIEW_TOP + 2 * G.BH, C.V_ACTIVE)
-             if not hud.NUM_Y0 - 2 <= y < hud.NUM_Y0 + hud.NUM_ROWS + hud.NUM_SHADOW]
-    diff = [y for y in shelf if not (f[y] == flat[y]).all()]
-    assert not diff, diff[:3]
+def test_the_3d_frame_is_the_stage_5c_hud_over_its_base(cruising):
+    """From the switch-over (R136) the 3D frame is hud2.compose: the strip's sky,
+    the view and the doors, under the new HUD. (Replaces
+    test_the_flat_renderer_is_not_touched_by_the_3d_frame, which pinned the
+    Stage 1b face over the flat renderer's visor and shelf.)"""
+    from densha.gpu import hud2
+    f, buf = cruising[0], cruising[1]
+    want = hud2.compose(buf, CRUISING, G.LOOK_DEFAULT, hud_state=hud2.settle(CRUISING))
+    assert (f == want).all()
 
 
 # ---------------------------------------------------------------- scan-out smoothing

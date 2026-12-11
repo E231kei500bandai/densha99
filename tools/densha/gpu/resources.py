@@ -47,7 +47,23 @@ VCACHE_LUTS = 4 * VCACHE_BITS * (VCACHE_ENTRIES >> 6)
 # LUT-RAM primitives synthesis should report (scripts/synth_gpu.tcl): a RAM64M (4 LUTs)
 # per bit per 64 entries of the cache and its 2 flag bits; the fetch queue (8 x 43) may
 # add a few RAM32M or stay in registers
-LUTRAM_PRIMS = (VCACHE_BITS + 2) * (VCACHE_ENTRIES >> 6)
+ENGINE_LUTRAM_PRIMS = (VCACHE_BITS + 2) * (VCACHE_ENTRIES >> 6)
+# Stage 5c's HUD (src/gpu_k_hud_*.vhd; R136), its LUT-RAM as (what, depth, width, copies),
+# counted as 64 x 1 primitives a bit (an estimate: Vivado may pack them as RAM64M or
+# RAM128X1S; not yet synthesised)
+HUD_LUTRAM = (
+    ("shape line buffers", 100, 13, 16),       # gpu_k_hud_g_shape: 2 banks x 8 lanes
+    ("text line buffers", 400, 8, 4),          # gpu_k_hud_h_text: 2 banks x 2 halves
+    ("shape table", 128, 1 + 12 + 12 + 16 + 16 + 6 + 6 + 6 + 12, 1),
+    ("run table", 64, 3 + 12 + 9 + 6 + 6 + 1 + 10 + 10 + 12 + 12 + 1 + 1, 1),
+    ("cell table", 512, 17, 1),
+    ("z cell table", 64, 17, 1),
+    ("sequencer widths and totals", 256, 12, 2),
+    ("stamp ink rings", 100, 1, 2 * 8 * 8),   # gpu_k_hud_k_stamp: 2 windows x 8 rows x 8 lanes
+    ("stamp outline rings", 100, 1, 2 * 4 * 8),
+)
+HUD_LUTRAM_PRIMS = sum(((d + 63) >> 6) * w * n for _, d, w, n in HUD_LUTRAM)
+LUTRAM_PRIMS = ENGINE_LUTRAM_PRIMS + HUD_LUTRAM_PRIMS
 DISTRIBUTED = ("vertex cache (RAM)",)
 
 
@@ -149,7 +165,23 @@ def memories():
     nt = sum(len(m.tris) for m in ms)
     vidx = max(len(m.verts) for m in ms).bit_length()
     ls_idx_bits = max(len(route3d.LINESIDE), 1).bit_length()
-    hill, num, font = hudart.rom_bits()
+    hill = hudart.rom_bits()[0]
+    return _engine_rows(even, odd, npal, nv, nt, vidx, ms, ls_idx_bits, hill) + hud_rows() + _ram_rows()
+
+
+def hud_rows():
+    """Stage 5c's HUD (R136: from the switch-over, in place of the Stage 1b face's
+    numerals and banner font): the five faces, the dial's tick octant, its sine."""
+    import os
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+    import gen_vhdl_hud as GH
+    return [("HUD " + m[7][4:] if m[7].startswith("HUD ") else m[7], m[1], m[2], m[3], m[7])
+            for m in GH.memories()]
+
+
+def _engine_rows(even, odd, npal, nv, nt, vidx, ms, ls_idx_bits, hill):
+    from . import route3d, tables
     return [
         ("texels, even rows", even, 4, 2,
          "bilinear: rows v and v + 1 are in different banks; ports A, B read u and u + 1"),
@@ -174,8 +206,11 @@ def memories():
         ("pixel reciprocal", G.REC_PIX_ENTRIES, G.REC_PIX_BITS, 1, "one read a pixel"),
         ("fog", len(tables.FOG), G.FOG_BITS, 1, "per depth code >> 5"),
         ("sky hill profiles", hill // 6, 6, 1, "two layers x 1,024; one new read per 4 columns"),
-        ("HUD numerals", num >> 1, 2, 2, "2 bits a pixel; ports A, B: the glyph and its shadow"),
-        ("banner font", font >> 1, 2, 1, "2 bits a texel, drawn 2x"),
+    ]
+
+
+def _ram_rows():
+    return [
         ("instance list (RAM)", G.LIST_ENTRIES, G.LIST_BITS, 1,
          "scene build writes, the drop rule and the engine read"),
         ("vertex cache (RAM)", VCACHE_ENTRIES, VCACHE_BITS, 3,

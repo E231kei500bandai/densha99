@@ -2,8 +2,10 @@
 -- hudseq.tables). It walks the generated screen program (gpu_hud_const_pkg) once a
 -- frame and writes the frame tables the line rasterisers read.
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals hudseq.tables: the frame's shapes, runs and cells, and its cycle count.
 --
 -- Boundary: start (one cycle) with fl, regs and bcd held steady until busy falls;
 -- the write ports of the shape, run, cell and stamp-cell RAMs; the counts. The

@@ -122,7 +122,9 @@ def test_two_stamp_windows_serve_every_frame_of_a_game():
 def test_the_stamp_ink_fits_its_line():
     """The ink rasteriser's clocks, both windows' runs on a row together, on
     every look moment and every departure frame (the widest stamp, the rank
-    letter at 2x, the punch-in, the station's name beside READY... GO!)."""
+    letter at 2x, the punch-in, the station's name beside READY... GO!), as
+    hudhw.z_ink_clocks counts gpu_hud_stamp's cycles (equal on every line,
+    tests/vhdl/test_vhdl_hud_face.py)."""
     views, sts = _game()
     cases = [(v, s) for _, v, s in _moments()]
     cases += [(views[i], sts[i]) for i, v in enumerate(views) if v.mode == Mode.M_DEPART]
@@ -130,9 +132,8 @@ def test_the_stamp_ink_fits_its_line():
     for view, st in cases:
         fs = _fs(view, st)
         for y in range(600):
-            n = sum(hudhw.z_ink_line(y, run)[1] for run in fs.zruns)
-            worst = max(worst, n)
-    assert 0 < worst <= BUDGET, worst
+            worst = max(worst, hudhw.z_ink_clocks(y, fs.zruns))
+    assert 100 < worst <= BUDGET, worst
 
 
 # ------------------------------------------------------------------ the screen program (hudprog)
@@ -272,9 +273,11 @@ def test_every_program_entry_is_enabled_by_some_frame():
 # ------------------------------------------------------------------ the packed program (hudpack, hudseq)
 from densha.gpu import hudpack, hudseq                                 # noqa: E402
 
-# the frame setup's clocks: vertical blanking less the row before row 0 (the
-# rasterisers draw row 0 then) and the game chain's 60 clocks after frame_tick
-SETUP_BUDGET = (628 - 600 - 1) * hudhw.LINE_CLOCKS - 64
+# the frame setup's clocks: from HUD_STEP_ROW (gpu_hud_pkg: after densha_render's
+# window for latching the frame's view closes, row 611) to the row before row 0
+# (the rasterisers draw row 0 then), less the state step's and the start's cycles
+HUD_STEP_ROW = 612
+SETUP_BUDGET = (628 - 1 - HUD_STEP_ROW) * hudhw.LINE_CLOCKS - 64
 
 
 def _key(fs):
@@ -328,3 +331,19 @@ def test_the_generated_vhdl_is_current_and_in_budget():
         with open(path) as f:
             assert f.read() == text, path
     assert GH.halves(fonts_only=True) == 12 and GH.halves() == 14
+
+
+def test_the_pin_twin_knows_the_huds_latency():
+    """top_drive's 3D pixel and sync timing (HUD_TAIL) is gpu_hud's: HUD_FACE_LAT -
+    HUD_BASE_LAT of src/gpu_k_hud_b_pkg.vhd, the cycles gpu_video delays the syncs
+    (blind review R136, finding 1)."""
+    import os
+    import re
+    from densha import top_drive
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src",
+                        "gpu_k_hud_b_pkg.vhd")
+    with open(path) as f:
+        text = f.read()
+    lat = {k: int(v) for k, v in re.findall(r"constant (HUD_\w+_LAT)\s*:\s*natural\s*:=\s*(\d+);", text)}
+    assert top_drive.HUD_TAIL == lat["HUD_FACE_LAT"] - lat["HUD_BASE_LAT"] > 0, lat
+    assert top_drive.FIRST_PIXEL_3D - top_drive.FIRST_PIXEL == top_drive.HUD_TAIL

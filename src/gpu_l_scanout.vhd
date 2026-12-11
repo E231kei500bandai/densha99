@@ -1,6 +1,7 @@
 -- gpu_scanout: the front colour buffer doubled into the 3D view's screen rows, the
 -- sky behind its key, the 'h' smoothing and the stop sight (architecture §7b, ruling
--- R41, R59; the twin's gpu/scanout.py scene_rows and sight_masks).
+-- R41, R59; the twin's gpu/scanout.py scene_rows and sight_masks; on the strip's rows
+-- above the view, the sky alone: hud2.sky_strip_row, Stage 5c).
 --
 -- Drafted with generative AI (Claude Opus, Stage 1b coder session); starting point:
 -- none.
@@ -62,12 +63,13 @@ architecture rtl of gpu_scanout is
   signal n_ok, c_ok : std_logic := '0';               -- a row of the view
   signal n_base, c_base : faddr_t := (others => '0');
   signal n_rnd, c_rnd : std_logic := '0';
+  signal n_strip, c_strip : std_logic := '0';          -- a strip row above the view: the sky
   signal n_runs, c_runs : runs_t := RZ;
   -- pixel stages
   signal rd_en : std_logic := '0';
   signal rd_addr : faddr_t := (others => '0');
   type sflags_t is record
-    odd, last, gold, edge : std_logic;
+    odd, last, gold, edge, strip : std_logic;
   end record;
   constant SZ : sflags_t := (others => '0');
   type sp_t is array (1 to 4) of sflags_t;
@@ -105,6 +107,7 @@ begin
         end if;
         bx := to_unsigned(y, 11);
         n_rnd <= bx(0);
+        n_strip <= '1' when y < G_VIEW_TOP else '0';
         rr := RZ;
         k := y - G_SIGHT_ROW0;
         if sight_on = '1' and k >= 0 and k < G_SIGHT_NROWS then
@@ -117,7 +120,7 @@ begin
         n_runs <= rr;
       end if;
       if la_col = H_TOTAL - 1 then
-        c_ok <= n_ok; c_base <= n_base; c_rnd <= n_rnd; c_runs <= n_runs;
+        c_ok <= n_ok; c_base <= n_base; c_rnd <= n_rnd; c_runs <= n_runs; c_strip <= n_strip;
       end if;
 
       -- -------------------------------------------------------- S0
@@ -126,6 +129,7 @@ begin
       if la_col < H_ACTIVE then
         x := to_integer(la_col);
         f.odd := la_col(0);
+        f.strip := c_strip;
         bx := shift_right(la_col + 1, 1);
         if bx >= G_BW then
           f.last := '1';
@@ -160,6 +164,9 @@ begin
         end loop;
       else
         m := a;
+      end if;
+      if f.strip = '1' then
+        m := sky;                                  -- the strip (Stage 5c, R117): the sky alone
       end if;
       if f.gold = '1' then
         m := to_unsigned(G_SIGHT_GOLD, 12);

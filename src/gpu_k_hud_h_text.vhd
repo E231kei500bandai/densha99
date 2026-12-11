@@ -3,8 +3,10 @@
 -- hud2.vtext_row for the EB legend, the type under the needle and the readout over
 -- it).
 --
--- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting
--- point: none.
+-- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session);
+-- starting point: none.
+--
+-- Equals hudhw.text_line row by row, cycle count included.
 --
 -- Boundary: go (one cycle) draws row y_t into bank wbank from the frame's run lists
 -- (plate, under, over; the run RAM and the cell RAM read asynchronously through

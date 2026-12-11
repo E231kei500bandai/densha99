@@ -132,8 +132,30 @@ def frame_setup3d(view, p=tables.DEFAULT):
     return render.Regs(**kw)
 
 
-def compose(buf, view, look, p=tables.DEFAULT):
-    """The 800 x 600 frame: scanline rows, with the front buffer's 3D view
+def compose(buf, view, look, p=tables.DEFAULT, hud_state=None):
+    """The 800 x 600 frame from Stage 5c's switch-over (R136): hud2.compose,
+    the new HUD over the base (the strip's sky, the view, the doors).
+    hud_state: the HUD's state for the frame (hud2.step once a frame from
+    hud2.RESET, the first frame after reset stepped once; hud_seq); None is
+    the state after the view has been held long enough to settle."""
+    from . import hud2
+    return hud2.compose(buf, view, look, p, hud_state=hud_state)
+
+
+def hud_seq(views):
+    """The HUD state of each frame of a run from reset whose frame k is set up
+    from views[k]: gpu_hud steps once a frame, before the frame it serves."""
+    from . import hud2
+    st, out = hud2.RESET, []
+    for v in views:
+        st = hud2.step(st, v)
+        out.append(st)
+    return out
+
+
+def compose_0b(buf, view, look, p=tables.DEFAULT):
+    """The Stage 1b frame (before Stage 5c's switch-over; R136 retires it from the
+    picture, kept for densha_render's own tests): scanline rows, with the front buffer's 3D view
     in place of the scene in the view band, and the HUD face over
     everything. The sky pans by the heading latched with the buffer (the
     picture is a frame behind view_t, and the sky with it); the HUD, the

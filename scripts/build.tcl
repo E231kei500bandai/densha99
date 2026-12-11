@@ -73,7 +73,19 @@ set sources {
     src/gpu_h_draw.vhd
     src/gpu_i_engine.vhd
     src/gpu_j_core.vhd
-    src/gpu_k_face.vhd
+    src/gpu_k_hud_a_const_pkg.vhd
+    src/gpu_k_hud_b_pkg.vhd
+    src/gpu_k_hud_c_rom_pkg.vhd
+    src/gpu_k_hud_d_mems.vhd
+    src/gpu_k_hud_e_flags.vhd
+    src/gpu_k_hud_f_seq.vhd
+    src/gpu_k_hud_g_shape.vhd
+    src/gpu_k_hud_h_text.vhd
+    src/gpu_k_hud_i_lines.vhd
+    src/gpu_k_hud_j_state.vhd
+    src/gpu_k_hud_k_stamp.vhd
+    src/gpu_k_hud_l_face.vhd
+    src/gpu_k_hud_m_top.vhd
     src/gpu_k_sky.vhd
     src/gpu_l_scanout.vhd
     src/gpu_m_video.vhd

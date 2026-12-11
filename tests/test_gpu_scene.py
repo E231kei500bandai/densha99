@@ -170,11 +170,16 @@ def test_sight_holds_the_bar_exactly_within_the_tolerance(eye):
 
 
 def test_sight_is_drawn_only_when_the_flat_renderer_would_draw_its_sight(perfect, cruising):
+    """From the switch-over (R136) the sight is the HUD's bracket (hud2.sight_shapes)
+    on scene.sight's rows and columns, in the modes the flat renderer draws it in."""
+    from densha.gpu import hud2
     far, near, xl, xr = scene.sight(G.EYE_H_DEFAULT)
-    y = G.VIEW_TOP + 2 * far
-    gold = perfect[0][y] == scanout.SIGHT_GOLD
-    assert gold[2 * xl - 4:2 * xl].all() and gold[2 * xr + 2:2 * xr + 6].all()
-    assert not (cruising[0][G.VIEW_TOP:G.VIEW_TOP + 2 * G.BH] == scanout.SIGHT_GOLD).any()
+    top = G.VIEW_TOP + 2 * far
+    gold = perfect[0][top] == hud2.SIGHT_RGB
+    x0, x1 = 2 * xl, 2 * xr + 2
+    assert gold[x0 - hud2.SIGHT_W:x0].all() and gold[x1:x1 + hud2.SIGHT_W].all()
+    band = cruising[0][top:G.VIEW_TOP + 2 * near + 2, x0 - hud2.SIGHT_W:x0]
+    assert not (band == hud2.SIGHT_RGB).any()
 
 
 def test_stop_marker_is_clearly_in_view_at_a_perfect_stop(perfect):

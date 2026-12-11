@@ -64,14 +64,19 @@ def test_lane_mapping_counts_blocks_by_shape():
     assert resources.lanes(G.BUF_PIXELS, 12, ports=2)[0] <= 2 * G.BUFFER_RAMB36 // 3
 
 
-def test_roms_fit_32_ramb36_by_shape():
+def test_roms_fit_their_ramb36_by_shape():
+    """The ROMs and tables, the Stage 5c HUD's in place of the Stage 1b face's
+    (R136), within ROM_RAMB36_MAX, and with the buffers within the design's 126."""
     rows, total = resources.table()
     names = [r[0] for r in rows]
     for want in ("texels, even rows", "texels, odd rows", "palettes", "mesh vertices",
                  "mesh triangles", "lineside", "centreline", "sine", "pixel reciprocal",
-                 "sky hill profiles", "HUD numerals", "banner font", "instance list (RAM)"):
+                 "sky hill profiles", "HUD face H", "HUD face Z", "HUD gauge ticks", "HUD sine",
+                 "instance list (RAM)"):
         assert want in names
+    assert "HUD numerals" not in names and "banner font" not in names
     assert total <= G.ROM_RAMB36_MAX, rows
+    assert total + G.BUFFER_RAMB36 <= G.DESIGN_RAMB36_MAX
     lut = [r[0] for r in rows if r[5] == "LUT"]
     assert "fog" in lut and "model records" in lut
 
@@ -103,7 +108,9 @@ def test_a_repeated_frame_shows_the_same_picture():
     never writes), and it is a whole picture, not an empty one."""
     f = G.FRAME_CYCLES
     views = [CRUISING.replace(pos_mm=500000 + 2000 * k) for k in range(4)]
-    out = engine.run_frames(views, cycles_override=[100, f + 5000, 100, 100])
+    from densha.gpu import hud2
+    st = hud2.settle(views[0])                     # the HUD held: the picture alone repeats
+    out = engine.run_frames(views, cycles_override=[100, f + 5000, 100, 100], hud=[st] * 5)
     assert len(out) == 4
     assert np.array_equal(out[0], out[1])                       # tick 2 repeats tick 1
     assert not np.array_equal(out[1], out[2])                   # then the late view arrives

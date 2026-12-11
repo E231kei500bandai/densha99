@@ -43,7 +43,12 @@ FILES = ([os.path.join(SRC, n) for n in (
     "gpu_e_div.vhd", "gpu_e_div_rz.vhd", "gpu_e_frameseq.vhd", "gpu_e_mul.vhd",
     "gpu_e_trig.vhd", "gpu_f_clip.vhd", "gpu_f_fb.vhd", "gpu_f_pixel.vhd", "gpu_f_setup.vhd",
     "gpu_f_trifetch.vhd", "gpu_f_vertex.vhd", "gpu_g_raster.vhd", "gpu_g_scene.vhd",
-    "gpu_h_draw.vhd", "gpu_i_engine.vhd", "gpu_j_core.vhd", "gpu_k_face.vhd", "gpu_k_sky.vhd",
+    "gpu_h_draw.vhd", "gpu_i_engine.vhd", "gpu_j_core.vhd",
+    "gpu_k_hud_a_const_pkg.vhd", "gpu_k_hud_b_pkg.vhd", "gpu_k_hud_c_rom_pkg.vhd",
+    "gpu_k_hud_d_mems.vhd", "gpu_k_hud_e_flags.vhd", "gpu_k_hud_f_seq.vhd",
+    "gpu_k_hud_g_shape.vhd", "gpu_k_hud_h_text.vhd", "gpu_k_hud_i_lines.vhd",
+    "gpu_k_hud_j_state.vhd", "gpu_k_hud_k_stamp.vhd", "gpu_k_hud_l_face.vhd",
+    "gpu_k_hud_m_top.vhd", "gpu_k_sky.vhd",
     "gpu_l_scanout.vhd", "gpu_m_video.vhd", "seven_seg_mux.vhd", "audio_pwm.vhd",
     "densha_top.vhd")]
     + [os.path.join(nvc_util.HERE, n) for n in ("sim_clk_wiz_0.vhd", "tb_s5_top.vhd")])
@@ -110,10 +115,12 @@ def highs_per_period(changes, e0, periods):
     return list(np.diff(h).astype(int))
 
 
-def compare(plan, rec, dumps, pictures=None):
+def compare(plan, rec, dumps, pictures=None, tail=0):
     """{check: (differing, total, first)} over every segment of the plan. `pictures`
     (Stage 5b) gives the reference frames {"f<k>": frame} for the plan's dumps; the
-    default is the frozen flat renderer (twin0) on each dump's view."""
+    default is the frozen flat renderer (twin0) on each dump's view. `tail`: the
+    picture's and the syncs' cycles past the flat build's (the 3D build's HUD,
+    top_drive.HUD_TAIL)."""
     res = {}
 
     def put(key, bad, total, first):
@@ -136,7 +143,8 @@ def compare(plan, rec, dumps, pictures=None):
         recs = [r for r in s.recs if r.done + 1 < n]
         # VS falls
         vs = [v[0] - e0 for v in rec["V"] if e0 <= v[0] <= last]
-        wv = [k * T.F + T.VS_FALL for k in range(len(s.recs) + 1) if k * T.F + T.VS_FALL < n]
+        wv = [k * T.F + T.VS_FALL + tail for k in range(len(s.recs) + 1)
+              if k * T.F + T.VS_FALL + tail < n]
         bad, first = first_difference(wv, vs, "seg %d VS fall" % si)
         put("vga_sync", bad, len(wv), first)
         # LEDs
@@ -203,7 +211,7 @@ def compare(plan, rec, dumps, pictures=None):
     for a, k, si, frame in plan.dumps:
         s = plan.segs[si]
         p = [x for x in rec["P"] if x[0] == k]
-        want_at = s.e0 + frame * T.F + T.FIRST_PIXEL
+        want_at = s.e0 + frame * T.F + T.FIRST_PIXEL + tail
         if not p or p[0][1] != want_at:
             put("pixels", 1, 1, "dump %d first pixel at %r, want %d" % (k, p, want_at))
             continue

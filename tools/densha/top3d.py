@@ -11,6 +11,8 @@ gpu/engine.run_frames:
   frame 0 of a segment   no picture yet: scanout.compose of an empty buffer, view 0's HUD
   frame k >= 1           the front buffer (job k - 1 on the route, where every job ends
                          inside its frame) under view k's HUD, shutter and sight
+  the HUD's state        stepped once a frame from reset with that frame's view
+                         (scanout.hud_seq; Stage 5c, R136)
 
 and the engine's control signals, in absolute cycles (segment start e0, F a frame):
 
@@ -78,13 +80,14 @@ def frames(views, ks, look=G.LOOK_DEFAULT):
     """{k: 800 x 600 frame} for the frames ks of a segment whose views are views."""
     jobs = _Jobs(look)
     shown, _, _ = sequence(views, look, jobs)
+    hud = SO.hud_seq(views[:max(ks) + 1])
     out = {}
     for k in ks:
         if shown[k] < 0:
             buf = R.Buffers()
         else:
             buf = jobs.get(views[shown[k]])[0]
-        out[k] = SO.compose(buf, views[k], look)
+        out[k] = SO.compose(buf, views[k], look, hud_state=hud[k])
     return out
 
 

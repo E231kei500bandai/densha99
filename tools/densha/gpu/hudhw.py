@@ -333,6 +333,27 @@ def z_ink_line(yy, run):
     return ink, clocks
 
 
+# the ink rasteriser's cycles (gpu_hud_stamp, one for both windows), state by state:
+# its start, a test of each of the four run slots and the end, per run with ink on
+# the row 1 + per cell 2 (read, glyph) + 17 a glyph's words (two texels each,
+# either scale), then the ROM's drain
+Z_RUN_SLOTS = 4
+Z_START, Z_RUN_TEST, Z_RUN_SETUP, Z_CELL, Z_DRAIN = 1, 1, 1, 2, 4
+
+
+def z_ink_clocks(t, zruns):
+    """gpu_hud_stamp's cycles drawing the ink of screen row t."""
+    clocks = Z_START + (Z_RUN_SLOTS + 1) * Z_RUN_TEST + Z_DRAIN
+    for run in zruns:
+        if 0 <= t - run.y < Z.rows * run.vscale:
+            clocks += Z_RUN_SETUP
+            for x, c in run.cells:
+                clocks += Z_CELL
+                if Z.slots[c] >= 0:
+                    clocks += _words(Z.cell)
+    return clocks
+
+
 def stamp_line(y, run, out, ring):
     """hud2.stamp_row from the ring of ink rows (ring[yy] for y - 6 .. y + 3)."""
     line = hud2.z_outline(y, ring)

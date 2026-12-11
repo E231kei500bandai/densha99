@@ -2,7 +2,7 @@
 -- hudart2.py, hudprog.py, hudpack.py). Do not edit.
 -- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting point:
 -- tools/gen_vhdl_gpu.py.
--- inputs sha256 f43da1cffa201bb8c850d33c7229ac47fc8523a4684e72d72f2e2af2bb835baf
+-- inputs sha256 47f041feca04e7f3dffa64e2cce76e4fca5ad86f06ab943f2285721bcbfd720c
 
 library ieee;
 use ieee.std_logic_1164.all;
