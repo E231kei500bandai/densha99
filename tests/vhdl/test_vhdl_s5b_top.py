@@ -245,8 +245,8 @@ def test_s5b_full_sequence_3d():
     engine event, and every other pin against the twins. S5_LOOK=1 also writes
     docs/s5b/pins3d_vs_twin.png."""
     plan = full3d_plan()
-    # about 149 frames at 56 s: past nvc_util's 30-minute default
-    res, _ = run3d(plan, "s5b_full3d", rerun=not RECOMPARE, timeout=3 * 3600)
+    # about 149 frames at 56 s before Stage 5c, 100 to 220 s with the HUD (by load)
+    res, _ = run3d(plan, "s5b_full3d", rerun=not RECOMPARE, timeout=12 * 3600)
     if os.environ.get("S5_LOOK"):
         rec, dumps = S5.load_run(plan, "s5b_full3d")
         want = pictures3d(plan)
