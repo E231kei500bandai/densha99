@@ -166,18 +166,18 @@ The board is the train's control desk. Hold it with the switches towards you.
 
 | Control | What it does |
 |---|---|
-| **SW15 to SW10** (left six) | **Power**, 6 notches. Push them up one at a time from the far left (SW15 first). More switches up means more power (P1 to P6). |
+| **SW15 to SW10** (left six) | **Power**, 6 notches. Push them up one at a time starting next to the brakes (SW10 first, SW15 last). More switches up means more power (P1 to P6). |
 | **SW9 to SW2** (middle eight) | **Brake**, 8 notches. Push them up from SW9 rightwards. More switches up means more braking (B1 to B8). |
-| **SW1 and SW0** (right two) | **Emergency brake**: both up dumps the brakes. One up is "armed". |
+| **SW1 and SW0** (right two) | **Emergency brake**: at rest SW1 is up and SW0 down ("armed"). Flip both (SW1 down, SW0 up) to dump the brakes; one switch alone does nothing. Put them back to release. |
 | **BTNC** (centre button) | **Start** a game, and leave the result screen. |
 | **BTNU** (top button) | **Horn.** Sound it at the whistle signs for bonus points. |
 | **CPU RESET** (red button) | Starts everything again from the beginning. |
 
 If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LED blinks and a warning sounds. LEDs 15..0 above the switches show what the game reads. On an emergency stop the right-hand LEDs flash and the two colour LEDs flash red.
 
-**Starting a game:** put the desk in the **park position**: all six power switches **down** and SW9 to SW0 all **up** (every brake on, emergency brake on). The display shows `rEdy PASS`. Press **BTNC**. The screen says READY, then GO.
+**Starting a game:** put the desk in the **park position**: all six power switches **down**, SW9 to SW1 **up** and SW0 **down** (every brake on, emergency brake armed). The display shows `rEdy PASS`. Press **BTNC**. The screen says READY, then GO.
 
-**Driving:** release all the brakes and the emergency brake (SW9..SW0 down), then raise power. The left four digits of the display show your speed in km/h; the right four show metres to the next stop. Obey the limit (95 km/h on green, 45 on yellow; speeding trips the automatic brake and costs points). In the last 150 m, brake so that the train stops with the stop marker between the gold brackets on screen. A stop within 30 cm is PERFECT. The display shows the error in centimetres behind `-` if you are short or `o` if you are over. There are two stops, STEVENS and WEEHAWKEN; the game moves on by itself after the first. After the last, the display shows your rank and score. Press BTNC to play again.
+**Driving:** release the brakes (SW9..SW2 down; leave SW1 up and SW0 down), then raise power. The left four digits of the display show your speed in km/h; the right four show metres to the next stop. Obey the limit: 120 km/h on the straight, 95 on a curve (the HUD says CURVE 95 before one), 45 from 150 m before a stop; speeding trips the automatic brake and costs points. From 600 m out STATION AHEAD tells you to slow to 45. In the last 150 m, brake so that the train stops with the stop marker between the gold brackets on screen. A stop at 0 cm is PERFECT, within 30 cm GREAT. Arriving early earns 100 points a second, up to 3,000. The display shows the error in centimetres behind `-` if you are short or `o` if you are over. There are two stops, STEVENS and WEEHAWKEN; the game moves on by itself after the first. After the last, the display shows your rank and score. Press BTNC to play again.
 
 ## 7. If it fails
 
