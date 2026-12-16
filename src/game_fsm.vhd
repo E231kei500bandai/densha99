@@ -230,6 +230,11 @@ architecture rtl of game_fsm is
     end case;
   end function;
 
+  function idx(leg : std_logic) return natural is            -- R152: the leg as an index
+  begin
+    if leg = '1' then return 1; else return 0; end if;
+  end function;
+
   function stop_of(leg : std_logic) return signed is
   begin
     if leg = '1' then
@@ -312,6 +317,8 @@ architecture rtl of game_fsm is
   signal arr_r     : unsigned(15 downto 0) := (others => '0');
   signal arr_late_r : std_logic := '0';                                -- R143
   signal oncur_r, cwarn_r : std_logic := '0';     -- R140: i_pos on / near a curve (S_GEO)
+  signal passed_r, pass_ok_r : std_logic := '0';   -- R152: this leg's pass judged; on time
+  signal pass_t_r  : unsigned(6 downto 0) := to_unsigned(PASS_BANNER_FRAMES, 7);  -- frames since
   signal score_r   : unsigned(SCORE_BITS - 1 downto 0) := (others => '0');
   signal ats_r, ovl_r, clean_r, crash_r, tover_r : std_logic := '0';
   signal tier_r    : tier_t := 0;
@@ -417,6 +424,8 @@ begin
     variable v_rank  : unsigned(2 downto 0);
     variable v_jingle : jingle_t;
     variable v_go, v_chirp : std_logic;
+    variable v_passed, v_pass_ok : std_logic;
+    variable v_pass_t : unsigned(6 downto 0);
     variable btnc_rise, btnu_rise, moving, brake_on, yel, ovr, ats_hi, trip : boolean;
     variable ok_now  : std_logic_vector(1 downto 0);
     variable t       : tier_t;
@@ -442,6 +451,7 @@ begin
         acc_r <= (others => '0'); late_r <= '0'; clk_r <= (others => '0');
         pend_r <= (others => '0'); arr_r <= (others => '0'); arr_late_r <= '0';
         oncur_r <= '0'; cwarn_r <= '0';
+        passed_r <= '0'; pass_ok_r <= '0'; pass_t_r <= to_unsigned(PASS_BANNER_FRAMES, 7);
         score_r <= (others => '0'); ats_r <= '0'; ovl_r <= '0'; clean_r <= '0';
         crash_r <= '0'; tover_r <= '0'; tier_r <= 0; horn_r <= (others => '0');
         rank_r <= (others => '0'); btnc_q <= '1'; btnu_q <= '0';
@@ -491,7 +501,8 @@ begin
             seq <= S_BURST;
 
           when S_BURST =>
-            if (mode_r = M_DEPART or mode_r = M_SCORE) and pend_r /= 0
+            if (mode_r = M_DEPART or mode_r = M_SCORE or mode_r = M_RUN or mode_r = M_APPROACH)
+               and pend_r /= 0                          -- R152: the pass credit rolls in running
                and burst_n < TICKS_PER_STEP then
               if pend_r > 0 then                        -- credit: toward early
                 if late_r = '0' then
@@ -528,6 +539,12 @@ begin
             v_arr := arr_r; v_arr_late := arr_late_r; v_score := score_r;
             v_ats := ats_r; v_ovl := ovl_r; v_tier := tier_r; v_clean := clean_r;
             v_horn := horn_r; v_crash := crash_r; v_tover := tover_r; v_rank := rank_r;
+            v_passed := passed_r; v_pass_ok := pass_ok_r;
+            if pass_t_r < PASS_BANNER_FRAMES then
+              v_pass_t := pass_t_r + 1;
+            else
+              v_pass_t := pass_t_r;
+            end if;
             v_jingle := jingle_r; v_go := '0'; v_chirp := '0';
 
             btnc_rise := i_btnc = '1' and btnc_q = '0';
@@ -555,7 +572,9 @@ begin
                   v_mode := M_DEPART; v_leg := '0'; v_wipe := (others => '0');
                   v_stand := (others => '0');
                   v_acc := (others => '0'); v_late := '0'; v_clk := (others => '0');
-                  v_pend := to_signed(LEG_TENTHS(0), PEND_BITS);
+                  v_pend := to_signed(PASS_TENTHS(0), PEND_BITS);      -- R152: to the pass
+                  v_passed := '0'; v_pass_ok := '0';
+                  v_pass_t := to_unsigned(PASS_BANNER_FRAMES, 7);
                   v_still := (others => '0'); v_arr := (others => '0'); v_arr_late := '0';
                   v_score := (others => '0');
                   v_ats := '0'; v_ovl := '0'; v_tier := 0; v_horn := (others => '0');
@@ -612,6 +631,17 @@ begin
                       v_score := v_score + PTS_HORN;
                     end if;
                   end loop;
+                end if;
+                -- R152: the timed pass, judged on the frame the front passes the platform's end
+                if v_passed = '0' and i_pos >= to_unsigned(PASS_AT(idx(leg_r)), 24) then
+                  v_passed := '1'; v_pass_t := (others => '0');
+                  if v_clk <= to_unsigned(PASS_TOL_BCD, 16) then
+                    v_pass_ok := '1';
+                    v_score := v_score + PTS_PASS;
+                  else
+                    v_pass_ok := '0';
+                  end if;
+                  v_pend := v_pend + to_signed(LEG_TENTHS(idx(leg_r)) - PASS_TENTHS(idx(leg_r)), PEND_BITS);
                 end if;
                 -- a clean leg
                 if ((i_gap and GAP_THR) /= x"0000" and i_p > p_prev)
@@ -682,7 +712,8 @@ begin
                     if late_r = '0' then
                       v_clk := (others => '0');            -- an early train waits (R53)
                     end if;
-                    v_pend := to_signed(LEG_TENTHS(1), PEND_BITS);
+                    v_pend := to_signed(PASS_TENTHS(1), PEND_BITS);    -- R152
+                    v_passed := '0'; v_pass_ok := '0';
                     v_clean := '1';
                     v_jingle := J_DEPART; v_go := '1';
                   end if;
@@ -704,6 +735,7 @@ begin
             ats_r <= v_ats; ovl_r <= v_ovl; tier_r <= v_tier; clean_r <= v_clean;
             horn_r <= v_horn; crash_r <= v_crash; tover_r <= v_tover; rank_r <= v_rank;
             jingle_r <= v_jingle; go_r <= v_go; chirp_r <= v_chirp;
+            passed_r <= v_passed; pass_ok_r <= v_pass_ok; pass_t_r <= v_pass_t;
             if (m = M_DEPART or m = M_RUN or m = M_APPROACH)
                and (i_gap and not gap_prev) /= x"0000" then
               blip_r <= '1';
@@ -730,6 +762,9 @@ begin
               a := unsigned(ve);
             end if;
             vae_r <= a;
+            if passed_r = '0' then                       -- R152: count to the pass point first
+              vd := to_signed(PASS_AT(idx(leg_r)), DIST_BITS) - signed(resize(i_pos, DIST_BITS));
+            end if;
             if mode_r = M_CALIB or vd <= 0 then
               dm_op <= (others => '0');
             else
@@ -834,6 +869,12 @@ begin
                   v.banner := BN_ATS;
                 elsif i_dump = '1' then
                   v.banner := BN_EMERGENCY;
+                elsif pass_t_r < PASS_BANNER_FRAMES then           -- R152
+                  if pass_ok_r = '1' then
+                    v.banner := BN_PASS_OK;
+                  else
+                    v.banner := BN_PASS_MISS;
+                  end if;
                 elsif mode_r = M_APPROACH then
                   v.banner := BN_BRAKE_ZONE;
                 elsif vyel then
@@ -843,8 +884,6 @@ begin
                 end if;
               elsif mode_r = M_SCORE then
                 v.banner := tier_banner(tier_r);
-              elsif crash_r = '1' then
-                v.banner := BN_BUFFER_COLLISION;
               elsif tover_r = '1' then
                 v.banner := BN_TIME_OVER;
               else

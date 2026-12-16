@@ -486,7 +486,11 @@ begin
             end if;
           when C_STOP =>
             if pf < NPF then
-              lsd := to_signed(G_STOP_LINES(pf) + G_STOP_MARK_Z, 26);
+              if sub = 0 then
+                lsd := to_signed(G_STOP_LINES(pf) + G_STOP_MARK_Z, 26);
+              else
+                lsd := to_signed(G_STOP_LINES(pf), 26);       -- R151: the sign at the line
+              end if;
               if lsd >= 0 and lsd < G_CL_REACH then
                 if sub = 0 then
                   c := mk(lsd, G_MID_STOPBAR, 0, 0, 0, '0', "00", 0);

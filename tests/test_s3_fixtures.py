@@ -36,6 +36,13 @@ def differ(view, fixture, skip=()):
     return len(bad), bad[:1]
 
 
+def past_pass(seq):
+    """R152: STATION_STOP is a view past the pass point: take the pass first (one step
+    there, then until its 2 s banner is gone)."""
+    p = C.PASS_AT[0]
+    return seq.i(sw=0, pos=p).i(C.PASS_BANNER_FRAMES, sw=0, pos=p)
+
+
 def test_calibration_fixture_is_the_calib_view():
     v = last_view(GC.Seq(), GC.inp(sw=CALIBRATION.sw, frame_ctr=CALIBRATION.frame_ctr))
     assert differ(v, CALIBRATION) == (0, [])
@@ -51,7 +58,7 @@ def test_cruising_fixture_is_a_run_view():
 def test_station_stop_fixture_is_the_brake_zone_view():
     vel = 12 * C.UV_PER_KMH
     assert P.kmh(vel) == 12
-    v = last_view(GC.Seq().to_run(), GC.inp(sw=STATION_STOP.sw, vel=vel,
+    v = last_view(past_pass(GC.Seq().to_run()), GC.inp(sw=STATION_STOP.sw, vel=vel,
                                             pos=STATION_STOP.pos_mm,
                                             frame_ctr=STATION_STOP.frame_ctr))
     assert differ(v, STATION_STOP, GAME_ONLY) == (0, [])

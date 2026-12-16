@@ -124,6 +124,7 @@ class Pilot(object):
       late_by  frames to brake later than the best frame (default 0)
       short    stop this many mm short first, release, wait `wait` frames, creep in
       wait     frames standing with the brakes released (default 300)
+      hold     frames to stand on B1 after the start before taking power (default 0; R152)
       idle     never move: stand at B1 until the clock runs out
     horn: press BTNU in each whistle window.
     """
@@ -154,7 +155,7 @@ class Pilot(object):
 
     def plan(self):
         d = dict(cruise=6, yellow=5, slow=44, curves=True, final=4, aim=0, late_by=0, short=None, wait=300,
-                 idle=False, trim=True)
+                 idle=False, trim=True, hold=0)
         d.update(self.plans[self.leg])
         return d
 
@@ -176,8 +177,12 @@ class Pilot(object):
             self.phase = "cruise"
             self.late_ctr = 0
             self.wait = 0
+            self.held = 0
         pl = self.plan()
         if pl["idle"]:
+            return brake(1)
+        if self.held < pl["hold"]:
+            self.held += 1
             return brake(1)
         stop = G.STOPS[g.leg]
         pos = ps.pos_q >> 16
@@ -264,6 +269,11 @@ def through_game():
     return fly(Pilot([dict(slow=40, aim=None), {}]))
 
 
+def on_time_game():
+    """R152: stand 10.3 s at each start, so both passes fall within 1.0 s of 0."""
+    return fly(Pilot([dict(hold=620), dict(hold=620)]))
+
+
 def late_game():
     """P4 all the way: both stops PERFECT, both late."""
     return fly(Pilot([dict(cruise=4), dict(cruise=4)]))
@@ -290,6 +300,6 @@ def time_over_game():
     return fly(Pilot([dict(idle=True)]))
 
 
-GAMES = {"perfect": perfect_game, "overrun": overrun_game, "through": through_game,
+GAMES = {"on_time": on_time_game, "perfect": perfect_game, "overrun": overrun_game, "through": through_game,
          "late": late_game, "creep": creep_game, "last_overrun": last_overrun_game, "ats": ats_game,
          "time_over": time_over_game}

@@ -74,6 +74,7 @@ def tenths_bcd(t):
 
 
 LATE_MAX_BCD = tenths_bcd(C.LATE_MAX_TENTHS)
+PASS_REST = tuple(l - p for l, p in zip(C.LEG_TENTHS, C.PASS_TENTHS))   # R152: credited at the pass
 ONTIME_BCD = tenths_bcd(C.ONTIME_TENTHS)
 LIMIT_BCD = (0x120, 0x95, 0x45)  # by limit index; checked against LIMIT_*_KMH in the tests
 LI_BITS = 2
@@ -136,7 +137,7 @@ def tick_early(late, mag):
 Inp = namedtuple("Inp", "sw btnc btnu p b armed dump gap vel pos speed_bcd power_cut frame_ctr")
 St = namedtuple("St", "mode leg wipe mtimer stand still mov acc late clk pend arr arr_late score ats ovl "
                       "tier clean horn crash tover rank btnc_q btnu_q p_prev b_prev gap_prev "
-                      "ok_prev jingle")
+                      "ok_prev jingle passed pass_ok pass_t")
 Ctl = namedtuple("Ctl", "run_en pos_clr ats_brake strobe_en")
 Snd = namedtuple("Snd", "horn emg_hiss overspeed power_cut gap_blip ok_chirp jingle jingle_go")
 Out = namedtuple("Out", "ctl view snd cycles")
@@ -144,7 +145,7 @@ Out = namedtuple("Out", "ctl view snd cycles")
 RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, still=0, mov=0, acc=0, late=0,
            clk=0, pend=0, arr=0, arr_late=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
            rank=0, btnc_q=1, btnu_q=0, p_prev=0, b_prev=0, gap_prev=0, ok_prev=0,
-           jingle=Jingle.J_NONE)
+           jingle=Jingle.J_NONE, passed=0, pass_ok=0, pass_t=0)
 CTL_RESET = Ctl(0, 1, 0, 0)
 SND_ZERO = Snd(0, 0, 0, 0, 0, 0, Jingle.J_NONE, 0)
 RUNNING = (Mode.M_RUN, Mode.M_APPROACH)
@@ -243,7 +244,7 @@ def step(s, i):
             late, clk = tick_late(late, clk)
     # G3: pending credit / debit, one per cycle
     pend = hw.s(s.pend, PEND_BITS, "pend")
-    if m in (Mode.M_DEPART, Mode.M_SCORE):
+    if m in (Mode.M_DEPART, Mode.M_SCORE) or m in RUNNING:     # R152: the pass credit rolls in running
         n = 0
         while pend != 0 and n < C.TICKS_PER_STEP:
             if pend > 0:
@@ -272,6 +273,8 @@ def step(s, i):
     arr, arr_late, score = s.arr, s.arr_late, hw.u(s.score, SCORE_BITS, "score")
     ats, ovl, tier, clean, horn = s.ats, s.ovl, s.tier, s.clean, s.horn
     crash, tover, rank, jingle = s.crash, s.tover, s.rank, s.jingle
+    passed, pass_ok = s.passed, s.pass_ok
+    pass_t = min(s.pass_t + 1, C.PASS_BANNER_FRAMES)
     go = 0
     chirp = 0
 
@@ -286,8 +289,10 @@ def step(s, i):
         if i.sw == POSTURE and btnc_rise:
             mode, leg, wipe, stand, still = Mode.M_DEPART, 0, 0, 0, 0
             acc, late, clk = 0, 0, 0
-            pend = C.LEG_TENTHS[0]
+            pend = C.PASS_TENTHS[0]                     # R152: the time to the pass
             arr, arr_late, score = 0, 0, 0
+            passed = pass_ok = 0
+            pass_t = C.PASS_BANNER_FRAMES
             ats = ovl = tier = horn = crash = tover = rank = 0
             clean = 1
             jingle, go = Jingle.J_DEPART, 1
@@ -320,6 +325,13 @@ def step(s, i):
                 if w <= i.pos < w + C.HORN_WINDOW_MM and not (horn >> k) & 1:
                     horn |= 1 << k
                     score = add(C.PTS_HORN)
+        # R152: the timed pass, judged on the frame the front passes the platform's end
+        if not passed and i.pos >= hw.rom(C.PASS_AT, s.leg, "PASS_AT"):
+            passed, pass_t = 1, 0
+            pass_ok = 1 if clk <= C.PASS_TOL_BCD else 0
+            if pass_ok:
+                score = add(C.PTS_PASS)
+            pend = hw.s(pend + hw.rom(PASS_REST, s.leg, "PASS_REST"), PEND_BITS, "pend")
         # a clean leg: no gap formed while its bank's notch rose, no EB dump while moving
         if (i.gap & GAP_THR and i.p > s.p_prev) or (i.gap & GAP_BRK and i.b > s.b_prev):
             clean = 0
@@ -362,7 +374,8 @@ def step(s, i):
                 mode, leg = Mode.M_DEPART, s.leg + 1
                 if not late:
                     clk = 0                             # an early train waits (R53)
-                pend = hw.rom(C.LEG_TENTHS, leg, "LEG_TENTHS")
+                pend = hw.rom(C.PASS_TENTHS, leg, "PASS_TENTHS")      # R152
+                passed = pass_ok = 0
                 clean = 1
                 jingle, go = Jingle.J_DEPART, 1
     elif m == Mode.M_RESULT:
@@ -380,7 +393,8 @@ def step(s, i):
             arr=arr, arr_late=arr_late, score=hw.u(score, SCORE_BITS, "score"), ats=ats,
             ovl=ovl, tier=tier, clean=clean, horn=horn, crash=crash, tover=tover, rank=rank,
             btnc_q=i.btnc, btnu_q=i.btnu, p_prev=i.p, b_prev=i.b, gap_prev=i.gap,
-            ok_prev=ok_now, jingle=jingle)
+            ok_prev=ok_now, jingle=jingle, passed=passed, pass_ok=pass_ok,
+            pass_t=hw.u(pass_t, 7, "pass_t"))
 
     # G7 controls (from the new mode)
     running = mode in RUNNING
@@ -392,10 +406,12 @@ def step(s, i):
     calib = mode == Mode.M_CALIB
     vdist, ve, vae = geometry(leg, i.pos)
     vyel = _yellow(vdist)
-    if calib or vdist <= 0:
+    # R152: before the pass the readout counts to the pass point
+    shown = vdist if ns.passed else hw.rom(C.PASS_AT, leg, "PASS_AT") - i.pos
+    if calib or shown <= 0:
         dist_m = 0
     else:
-        prod = hw.mul(hw.u(vdist, 22, "dist"), C.DIV1000_K, DISTM_PROD_BITS, name="dist*K")
+        prod = hw.mul(hw.u(shown, 22, "dist"), C.DIV1000_K, DISTM_PROD_BITS, name="dist*K")
         dist_m = hw.u(prod >> C.DIV1000_S, DISTM_BITS, "dist_m")
     judged = mode in (Mode.M_APPROACH, Mode.M_SCORE, Mode.M_RESULT)    # R141: kept for the result page
     dock = 1 if (judged and vae <= C.DOCK_MM) else 0
@@ -419,6 +435,8 @@ def step(s, i):
             banner = Banner.BN_ATS
         elif i.dump:
             banner = Banner.BN_EMERGENCY
+        elif ns.pass_t < C.PASS_BANNER_FRAMES:
+            banner = Banner.BN_PASS_OK if ns.pass_ok else Banner.BN_PASS_MISS     # R152
         elif mode == Mode.M_APPROACH:
             banner = Banner.BN_BRAKE_ZONE
         elif vyel:
@@ -427,8 +445,6 @@ def step(s, i):
             banner = Banner.BN_NONE
     elif mode == Mode.M_SCORE:
         banner = Banner(Banner.BN_PERFECT + tier)
-    elif crash:
-        banner = Banner.BN_BUFFER_COLLISION
     elif tover:
         banner = Banner.BN_TIME_OVER
     else:

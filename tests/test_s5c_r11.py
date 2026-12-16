@@ -308,7 +308,9 @@ def _widest_items():
     return out
 
 
-WIDE = CRUISING.replace(aspect=Aspect(1), leg=1, dist_bcd=0x9999, time_late=1, time_bcd=0x9599, score_bcd=0x999999,
+# pos_mm past both pass points (R152), so the line reads NEXT / AT; the PASS caption is
+# held by test_the_pass_caption_meets_nothing in the built mode
+WIDE = CRUISING.replace(pos_mm=3_800_000, aspect=Aspect(1), leg=1, dist_bcd=0x9999, time_late=1, time_bcd=0x9599, score_bcd=0x999999,
                         speed_bcd=0x124, p_notch=6, b_notch=8, overspeed=1)
 
 
@@ -551,7 +553,7 @@ def _near_views():
 # results), the game is over (TIME OVER), or an alarm holds (its bar ends
 # above row 217, but the board rises above that inside about 30 m: reported)
 FREE_NEAR = (Banner.BN_PERFECT, Banner.BN_GREAT, Banner.BN_LATE, Banner.BN_SHORT, Banner.BN_OVERRUN,
-             Banner.BN_BUFFER_COLLISION, Banner.BN_TIME_OVER, Banner.BN_EMERGENCY, Banner.BN_ATS)
+             Banner.BN_TIME_OVER, Banner.BN_EMERGENCY, Banner.BN_ATS)
 
 
 def test_from_60_m_in_the_marker_and_the_sight_are_untouched():
@@ -710,8 +712,9 @@ VS_FAR_MAX = 0.05               # share of pixels more than 3 levels apart (meas
 
 @pytest.mark.slow
 # "accelerating" left out from Stage 5d: it is a frame of the pilot's game, which now runs
-# on P6 (R140), so its scene is no longer the one in the look render
-@pytest.mark.parametrize("name", ["cruising", "brake_zone", "emergency", "ats", "perfect_stop"])
+# on P6 (R140), so its scene is no longer the one in the look render; "perfect_stop" from
+# R151: the chevron board now stands at the stop line, beside the cab, not 9.2 m ahead
+@pytest.mark.parametrize("name", ["cruising", "brake_zone", "emergency", "ats"])
 def test_the_twin_draws_g(name):
     """The twin's frame against docs/s5c/look_r10G_<view>.png (the accepted
     look render, R117) within the stated tolerance. What differs and why:
@@ -864,7 +867,10 @@ def _page_views():
         v = WIDE.replace(mode=Mode.M_DEPART, wipe=wipe, banner=Banner.BN_READY_GO, leg=1)
         out.append(("departure", wipe, v, hud2.frame_setup(v, _settled(v))))
     for b in Banner:
-        for base in (CRUISING, WIDE, PERFECT_STOP.replace(err_bcd=0x999, err_over=1)):
+        # mode 3 (one baseline, not built) has no room for PASS CASTLE POINT (R152): its
+        # cruising view is taken past the pass
+        cr = CRUISING if hud2.NEXT_MODE != 3 else CRUISING.replace(pos_mm=1_400_000)
+        for base in (cr, WIDE, PERFECT_STOP.replace(err_bcd=0x999, err_over=1)):
             for blink in (0, 1):
                 v = base.replace(banner=b, frame_ctr=0x04 if blink else 0x00)
                 out.append(("banner", b.name, blink, v, hud2.frame_setup(v, hud2.settle(v, 30))))
@@ -878,6 +884,21 @@ def test_no_two_text_items_meet_on_any_page_or_banner_view(next_mode):
     clip) overlap or touch."""
     for k in _page_views():
         _no_collisions(k[-1], k[:-1])
+
+
+@pytest.mark.parametrize("leg", [0, 1])
+def test_the_pass_caption_meets_nothing(leg):
+    """R152: PASS CASTLE POINT / PASS ELYSIAN, at the widest values, in the built
+    NEXT_MODE, under every drive-screen banner: no two text items touch."""
+    base = WIDE.replace(leg=leg, pos_mm=500_000 if leg == 0 else 2_500_000)
+    for b in Banner:
+        if b in (Banner.BN_CONTROLLER_READY,):
+            continue
+        v = base.replace(banner=b, frame_ctr=0x04)
+        fs = hud2.frame_setup(v, hud2.settle(v, 30))
+        texts = [_text(r) for r in fs.runs + fs.over + fs.zruns]
+        assert "PASS" in texts and hud2.PASSING[leg] in texts
+        _no_collisions(fs, ("pass", leg, b.name))
 
 
 def test_the_readout_is_drawn_over_the_needle(monkeypatch):
@@ -939,7 +960,7 @@ def test_the_signal_and_its_word_are_one_instrument(aspect):
     assert set(int(c) for c in w.fill) == {hud2.C_ASPECT[aspect]}
     lim = [r for r in runs if _text(r) == "LIMIT"][0]
     assert abs(hud2.vrun_box(lim)[0] - x0) <= 3 and lim.y > w.y + A.VFACES[w.face].cap
-    pair_left = min(hud2.vrun_box(r)[0] for r in runs if _text(r) in ("NEXT", "AT", "STEVENS", "WEEHAWKEN"))
+    pair_left = min(hud2.vrun_box(r)[0] for r in runs if _text(r) in ("NEXT", "AT", "PASS") + hud2.STATIONS + hud2.PASSING)
     for r in runs:
         if r is w:
             continue

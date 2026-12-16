@@ -107,8 +107,10 @@ def moments(views, sts):
     out.append(("short", "short stop", vs, None))
     vov = PERFECT_STOP.replace(banner=Banner.BN_OVERRUN, mode=Mode.M_SCORE, err_bcd=0x999, dock=0)
     out.append(("overrun", "overrun", vov, None))
-    vb = PERFECT_STOP.replace(banner=Banner.BN_BUFFER_COLLISION, mode=Mode.M_RESULT, rank=4, fx_shake=0)
-    out.append(("buffer", "buffer collision (result page, rank E; no game makes it since R145)", vb, None))
+    k = first(views, lambda v: v.banner == Banner.BN_PASS_MISS)
+    out.append(("pass_miss", "an early pass at CASTLE POINT (R152)", views[k + 30], sts[k + 30]))
+    k = first(views, lambda v: v.mode == Mode.M_RUN and v.pos_mm > 1_000_000)
+    out.append(("pass_ahead", "PASS CASTLE POINT on the line (R152)", views[k], sts[k]))
     vt = CRUISING.replace(banner=Banner.BN_TIME_OVER, mode=Mode.M_RESULT, rank=4, speed_bcd=0,
                           p_notch=0, time_late=1, time_bcd=0x1300)
     out.append(("time_over", "time over (result page)", vt, None))

@@ -45,6 +45,21 @@ def leg1_seq(e0=0):
     return s
 
 
+PASS_STEPS = 1 + C.PASS_BANNER_FRAMES
+
+
+def past_pass(s, leg=0):
+    """R152: the pass out of the way. One step at the pass point (judged off schedule:
+    far early), then PASS_BANNER_FRAMES more there: the banner has gone and the rest of
+    the leg, LEG_TENTHS - PASS_TENTHS = 710 tenths at 16 a step (45 steps), is credited.
+    These PASS_STEPS are running steps like any other, so a count of running steps that
+    includes them keeps its clock arithmetic: the leg's credit is LEG_TENTHS as before
+    R152, and the pass adds no points. test_past_pass_leaves_the_leg_as_before_r152
+    checks this."""
+    p = C.PASS_AT[leg]
+    return s.i(sw=0, pos=p).i(C.PASS_BANNER_FRAMES, sw=0, pos=p).mark("passed")
+
+
 # ------------------------------------------------------------------- modes
 def test_reference_constants():
     assert G.STOPS == (STOP0, STOP1) and G.LAST_LEG == 1
@@ -88,8 +103,8 @@ def test_departure_is_120_frames_and_the_shutter_opens():
     wipes = [x[1].view.wipe for x in r[d0:d0 + 62]]
     assert wipes[:3] == [0, 10, 20] and wipes[60] == 600 and wipes[61] == 600
     assert r[d0][1].ctl == (0, 0, 0, 1) and r[d0 + 120][1].ctl == (1, 0, 0, 1)
-    # the leg's 147.0 s were credited 16 a frame during M_DEPART: 2:27.0 at M_RUN
-    assert r[d0 + 120][1].view.time_bcd == 0x2270 and r[d0 + 120][0].pend == 0
+    # the time to the pass, 76.0 s (R152), was credited 16 a frame during M_DEPART
+    assert r[d0 + 120][1].view.time_bcd == 0x1160 and r[d0 + 120][0].pend == 0
 
 
 def test_btnc_means_nothing_while_driving_and_scoring():
@@ -226,7 +241,9 @@ def test_err_cm_is_the_floor_and_saturates_off_the_dock(e, err_bcd, dock, over):
     assert (v.err_bcd, v.dock, v.err_over) == (err_bcd, dock, over)
 
 
-@pytest.mark.parametrize("dist,bcd", [(1_900_000, 0x1900), (8_999, 0x0008), (8_000, 0x0008),
+# R152: before the pass the readout counts to the pass point; 1 039 999 mm is the farthest
+# from the stop past it (the pass is judged on this step, so the readout is to the stop)
+@pytest.mark.parametrize("dist,bcd", [(1_039_999, 0x1039), (8_999, 0x0008), (8_000, 0x0008),
                                       (1_000, 0x0001), (999, 0x0000), (0, 0), (-5, 0)])
 def test_metres_to_go_is_the_floor(dist, bcd):
     s = GC.Seq().to_run().i(sw=0, pos=STOP0 - dist)
@@ -235,7 +252,8 @@ def test_metres_to_go_is_the_floor(dist, bcd):
 
 def test_cruising_readouts_are_zero_off_the_approach():
     v = play(GC.Seq().to_run().i(sw=P5, pos=100_000, vel=85 * C.UV_PER_KMH))[-1][1].view
-    assert (v.err_bcd, v.dock, v.err_over, v.dist_bcd) == (0, 0, 0, 0x2300)
+    # R152: before the pass the distance is to the pass point: 1 360 000 - 100 000 mm
+    assert (v.err_bcd, v.dock, v.err_over, v.dist_bcd) == (0, 0, 0, 0x1260)
     assert v.speed_bcd == 0x085 and v.limit_bcd == 0x120 and v.aspect == Aspect.A_GREEN
 
 
@@ -247,7 +265,7 @@ def test_cruising_readouts_are_zero_off_the_approach():
     (1_799_999, Aspect.A_CURVE, 0x95), (1_800_000, Aspect.A_YELLOW, 0x95),
     (1_900_543, Aspect.A_YELLOW, 0x95), (1_900_544, Aspect.A_YELLOW, 0x120)])
 def test_curves_and_the_yellow_signal(pos, aspect, limit):
-    v = play(GC.Seq().to_run().i(sw=0, pos=pos))[-1][1].view
+    v = play(past_pass(GC.Seq().to_run()).i(sw=0, pos=pos))[-1][1].view      # R152
     assert (v.aspect, v.limit_bcd, v.mode) == (aspect, limit, Mode.M_RUN)
     assert v.banner == (Banner.BN_STATION_AHEAD if aspect == Aspect.A_YELLOW else Banner.BN_NONE)
 
@@ -268,7 +286,7 @@ def test_the_signal_is_red_while_standing():
 
 @pytest.mark.parametrize("dist,mode", [(150_001, Mode.M_RUN), (150_000, Mode.M_APPROACH)])
 def test_the_brake_zone(dist, mode):
-    st, out = play(GC.Seq().to_run().i(sw=0, pos=STOP0 - dist))[-1]
+    st, out = play(past_pass(GC.Seq().to_run()).i(sw=0, pos=STOP0 - dist))[-1]     # R152
     assert st.mode == mode
     assert out.view.banner == (Banner.BN_BRAKE_ZONE if mode == Mode.M_APPROACH
                                else Banner.BN_STATION_AHEAD)
@@ -279,16 +297,17 @@ def test_the_clock_ticks_on_the_phase_accumulator():
     s = GC.Seq().to_run().i(6, sw=0, pos=1000).mark("t6").i(sw=0, pos=1000).mark("t7")
     r = play(s)
     # 6 x 663 168 = 3 979 008 < 4 000 000: no tick; 7 x = 4 642 176: one tick
-    assert r[s.marks["t6"] - 1][1].view.time_bcd == 0x2270
-    assert r[s.marks["t7"] - 1][1].view.time_bcd == 0x2269
+    assert r[s.marks["t6"] - 1][1].view.time_bcd == 0x1160
+    assert r[s.marks["t7"] - 1][1].view.time_bcd == 0x1159
     assert r[s.marks["t7"] - 1][0].acc == 642_176
 
 
 def ontime_seq(n_run, e=0):
     """n_run running steps up to and including the first standing step: the arrival
-    snapshot is 1470 - floor(n_run * 663168 / 4e6) tenths (negative: late)."""
-    s = GC.Seq().to_run()
-    s.i(n_run - 2, sw=0, pos=1000)
+    snapshot is 1470 - floor(n_run * 663168 / 4e6) tenths (negative: late). The first
+    PASS_STEPS of them take the pass (R152): 760 + 710 = 1470 credited."""
+    s = past_pass(GC.Seq().to_run())
+    s.i(n_run - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
     s.i(sw=B1, pos=STOP0 + e).mark("snap")       # M_APPROACH entry, then the snapshot
     s.stand(STOP0 + e)
     return s
@@ -322,7 +341,9 @@ def test_early_bonus_needs_a_good_stop():
 def test_time_over_at_ninety_seconds_late():
     # 1470 + 900 = 2370 ticks: first at running step ceil(2370 x 4e6 / 663168) = 14 296;
     # the 14 295th has floor(14295 x 0.165792) = 2369 (1:29.9 late)
-    s = GC.Seq().to_run().i(14_295, sw=0, pos=1000).mark("899").i(sw=0, pos=1000).mark("900")
+    # R152: the first PASS_STEPS of them take the pass, so 1470 is credited as before
+    s = past_pass(GC.Seq().to_run()).i(14_295 - PASS_STEPS, sw=0, pos=C.PASS_AT[0]).mark("899")
+    s.i(sw=0, pos=C.PASS_AT[0]).mark("900")
     r = play(s)
     a, b = r[s.marks["899"] - 1], r[s.marks["900"] - 1]
     assert a[0].mode == Mode.M_RUN and (a[0].late, a[0].clk) == (1, 0x1299)
@@ -339,7 +360,7 @@ def test_tier_seconds_then_early_discarded_at_departure():
     # 61 running steps to the judging step: floor(61 x 0.165792) = 10 ticks
     assert r[sc][0].late == 0 and before == 0x2260
     assert after == 0x2360
-    assert r[s.marks["run"] - 1][1].view.time_bcd == 0x2270       # earliness gone
+    assert r[s.marks["run"] - 1][1].view.time_bcd == 0x1160       # earliness gone; the time to the pass (R152)
 
 
 def test_lateness_is_carried():
@@ -347,10 +368,11 @@ def test_lateness_is_carried():
     s.i(C.SCORE_HOLD, sw=B1, pos=STOP0).depart(pos=STOP0)
     r = play(s)
     # 60 standing steps, the snapshot is the first: 10 059 running steps, 1667 ticks,
-    # late 19.7; +10.0 s: late 9.7; then 147.0 s credited: 2:17.3 early
+    # late 19.7; +10.0 s: late 9.7; then the time to the pass, 76.0 s, credited (R152):
+    # 1:06.3 early
     sc = [x[0].mode for x in r].index(Mode.M_SCORE)
     assert (r[sc][0].late, r[sc][0].clk) == (1, 0x0197)
-    assert r[-1][1].view.time_bcd == 0x2173 and r[-1][1].view.time_late == 0
+    assert r[-1][1].view.time_bcd == 0x1063 and r[-1][1].view.time_late == 0
 
 
 def test_a_debit_at_the_station_can_end_the_game():
@@ -369,9 +391,10 @@ def finished_late_seq(e1):
     """Leg 0 PERFECT and clean, far early (15 000); leg 1 judged at STOP1 + e1 (mm) with
     the clock at 1:27.0 late. Leg 0 ran 61 steps: 10 ticks, acc 453 248 carried. Leg 1:
     the first k with 453 248 + k x 663 168 >= 2 340 x 4e6 is 14 114 (1470 + 870 = 2340
-    ticks); k - 59 running steps to the first standing step."""
-    s = leg1_seq()
-    s.i(14_114 - 59 - 2, sw=0, pos=STOP0)
+    ticks); k - 59 running steps to the first standing step, the first PASS_STEPS of
+    them taking leg 1's pass (R152: 760 + 710 credited, as 1470 before)."""
+    s = past_pass(leg1_seq(), leg=1)
+    s.i(14_114 - 59 - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[1])
     s.i(sw=B1, pos=STOP1 + e1).stand(STOP1 + e1).mark("judged")
     s.i(C.SCORE_HOLD, sw=B1, pos=STOP1 + e1).mark("end")
     return s
@@ -394,9 +417,10 @@ def test_a_finished_course_is_never_time_over():
 def stand_then_brake_seq():
     """Rolls to a stand with no brake at running step 8686 (1440: 3.0 s early),
     applies B1 300 steps later (8986: floor(8986 x 0.165792) = 1489, 1.9 s late).
-    Not 20 s later: standing 600 steps would be judged by the ten-second rule."""
-    s = GC.Seq().to_run()
-    s.i(8686 - 3, sw=0, pos=1000)
+    Not 20 s later: standing 600 steps would be judged by the ten-second rule.
+    The first PASS_STEPS running steps take the pass (R152)."""
+    s = past_pass(GC.Seq().to_run())
+    s.i(8686 - 3 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
     s.i(sw=0, vel=1000, pos=STOP0 - 30)                  # M_APPROACH entry, rolling
     s.i(sw=0, vel=1000, pos=STOP0 - 10)
     s.i(sw=0, vel=0, pos=STOP0).mark("stood")            # comes to a stand: the arrival
@@ -418,9 +442,10 @@ def test_arrival_is_when_the_train_stands_not_when_the_brake_goes_on():
 
 def restand_seq():
     """Stands with B1 at 5 m short at step 8686 (3.0 s early), holds 30 steps, creeps 2, and
-    stands again at the line at step 8718 (floor(8718 x 0.165792) = 1445: 2.5 s early)."""
-    s = GC.Seq().to_run()
-    s.i(8686 - 2, sw=0, pos=1000)
+    stands again at the line at step 8718 (floor(8718 x 0.165792) = 1445: 2.5 s early).
+    The first PASS_STEPS running steps take the pass (R152)."""
+    s = past_pass(GC.Seq().to_run())
+    s.i(8686 - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
     s.i(sw=B1, vel=1000, pos=STOP0 - 5000)               # entry, braking
     s.i(sw=B1, pos=STOP0 - 5000).mark("first")           # first stand: 0x0020 early
     s.i(29, sw=B1, pos=STOP0 - 5000)
@@ -442,9 +467,10 @@ def test_arrival_is_taken_again_at_every_stand():
 
 def last_stand_seq():
     """The first stand early as above; 260 creeping steps; the second stand at step
-    8976: floor(8976 x 0.165792) = 1488, 1.8 s late: no early bonus."""
-    s = GC.Seq().to_run()
-    s.i(8686 - 2, sw=0, pos=1000)
+    8976: floor(8976 x 0.165792) = 1488, 1.8 s late: no early bonus. The first
+    PASS_STEPS running steps take the pass (R152)."""
+    s = past_pass(GC.Seq().to_run())
+    s.i(8686 - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
     s.i(sw=B1, vel=1000, pos=STOP0 - 5000).i(30, sw=B1, pos=STOP0 - 5000)
     s.i(260, sw=0, vel=200, pos=STOP0 - 1000)
     s.i(sw=B1, pos=STOP0).stand(STOP0, C.STAND_FRAMES - 1)
@@ -635,3 +661,67 @@ def test_cycles_per_step_inside_the_budget():
     r = play(leg1_seq())
     cyc = [x[1].cycles for x in r]
     assert max(cyc) == G.FIXED_CYCLES + C.TICKS_PER_STEP + G.BCD_CYCLES + G.OUT_CYCLES <= 4096
+
+
+# ----------------------------------------------------------- R152: timed passes
+PASS0 = C.PASS_AT[0]
+
+
+def _frames_for(ticks):
+    """Running steps after which the clock has ticked exactly `ticks` tenths."""
+    return -(-ticks * C.TENTH_CYCLES // C.FRAME_CYCLES)
+
+
+def _pass_after(ticks):
+    s = GC.Seq().to_run().i(_frames_for(ticks) - 1, sw=0, pos=PASS0 - 1000).mark("before")
+    s.i(sw=0, pos=PASS0).mark("pass").i(60, sw=0, pos=PASS0 + 1000).mark("after")
+    return s, play(s)
+
+
+@pytest.mark.parametrize("ticks, ok", [(750, 1), (760, 1), (770, 1), (749, 0), (771, 0), (100, 0)])
+def test_a_pass_is_on_time_within_one_second_of_zero(ticks, ok):
+    s, r = _pass_after(ticks)
+    st, out = r[s.marks["pass"]]
+    assert st.passed == 1 and st.pass_ok == ok
+    assert st.score == (C.PTS_PASS if ok else 0)
+    assert out.view.banner == (Banner.BN_PASS_OK if ok else Banner.BN_PASS_MISS)
+
+
+def test_the_pass_is_judged_once_and_credits_the_rest_of_the_leg():
+    s, r = _pass_after(760)
+    p = s.marks["pass"]
+    assert r[p - 2][0].passed == 0 and r[p - 1][0].clk == 0 and r[p - 1][0].pass_ok == 1  # at 0.0
+    # the rest of the leg, 71.0 s, rolls in at 16 tenths a frame
+    assert r[p][0].pend > 0 and r[s.marks["after"] - 1][0].pend == 0
+    assert r[s.marks["after"] - 1][0].clk >= 0x0700 and r[s.marks["after"] - 1][0].late == 0
+    assert all(x[0].score == C.PTS_PASS for x in r[p:s.marks["after"]])        # judged once
+    # the banner holds 2 s from the pass, then the line is clear
+    s2 = GC.Seq().to_run().i(10, sw=0, pos=PASS0 - 1000).mark("p").i(C.PASS_BANNER_FRAMES + 2, sw=0, pos=PASS0 + 5000)
+    r2 = play(s2)
+    bans = [x[1].view.banner for x in r2[s2.marks["p"]:]]
+    assert bans[:C.PASS_BANNER_FRAMES] == [Banner.BN_PASS_MISS] * C.PASS_BANNER_FRAMES
+    assert bans[C.PASS_BANNER_FRAMES] == Banner.BN_NONE
+
+
+def test_before_the_pass_the_readout_counts_to_the_pass_point():
+    s = GC.Seq().to_run().i(sw=0, pos=PASS0 - 250_000).mark("a").i(sw=0, pos=PASS0 + 1).mark("b")
+    r = play(s)
+    assert r[s.marks["a"] - 1][1].view.dist_bcd == 0x0250
+    assert r[s.marks["b"] - 1][1].view.dist_bcd == 0x1039        # now to STEVENS (1,039.999 m)
+
+
+def test_past_pass_leaves_the_leg_as_before_r152():
+    # the helper the older tests use: judged off schedule, no points, banner gone, the
+    # whole 147.0 s credited, still in M_RUN
+    s = past_pass(GC.Seq().to_run())
+    r = play(s)
+    p = s.marks["run"]                                   # the pass step
+    assert s.marks["passed"] - p == PASS_STEPS and r[p - 1][0].passed == 0 and r[p][0].passed == 1 and r[p][0].pass_ok == 0
+    assert r[p][1].view.banner == Banner.BN_PASS_MISS
+    st, out = r[-1]
+    assert st.mode == Mode.M_RUN and st.pend == 0 and st.score == 0
+    assert out.view.banner == Banner.BN_NONE and r[-2][1].view.banner == Banner.BN_PASS_MISS
+    # 1470 - floor(PASS_STEPS x 0.165792) = 1470 - 20 = 1450 tenths early
+    n = PASS_STEPS
+    assert (st.late, st.clk) == (0, G.tenths_bcd(1470 - n * C.FRAME_CYCLES // C.TENTH_CYCLES))
+    assert st.clk == 0x2250

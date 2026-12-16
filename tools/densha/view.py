@@ -36,11 +36,12 @@ class Banner(IntEnum):
     BN_LATE = 6
     BN_SHORT = 7
     BN_OVERRUN = 8
-    BN_BUFFER_COLLISION = 9
+    BN_PASS_OK = 9              # R152 (was BN_BUFFER_COLLISION; R145 removed the buffer)
     BN_EMERGENCY = 10
     BN_ATS = 11
     BN_TIME_OVER = 12
     BN_STATION_AHEAD = 13
+    BN_PASS_MISS = 14           # R152
 
 
 class Jingle(IntEnum):

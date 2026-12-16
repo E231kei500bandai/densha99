@@ -398,8 +398,9 @@ def test_every_subtitle_is_true_to_its_rule():
     assert game.tier_of(-(C.TIER_PERFECT_MM + 1)) == game.GREAT
     assert game.tier_of(C.TIER_PERFECT_MM + 1) == game.GREAT
     assert game.tier_of(C.TIER_GREAT_MM + 1) == game.LATE
-    # BUFFER COLLISION: past BUFFER_MM on the last leg
-    assert S[Banner.BN_BUFFER_COLLISION] == "INTO THE BUFFER STOP" and C.BUFFER_MM > 0
+    # the timed pass (R152): within PASS_TOL_BCD (1.0 s) of 0 for PTS_PASS
+    assert S[Banner.BN_PASS_OK] == "PASSED ON 0.0: +1000" and C.PTS_PASS == 1000
+    assert S[Banner.BN_PASS_MISS] == "PASS WITHIN 1 S OF 0.0" and C.PASS_TOL_BCD == 0x010
     # TIME OVER: LATE_MAX_TENTHS late
     assert C.LATE_MAX_TENTHS == 900 and S[Banner.BN_TIME_OVER] == "1:30.0 BEHIND THE TIMETABLE"
     # the prompt: a stand only counts with the brake on (game.py: stand = 0 if not brake_on)
@@ -407,7 +408,7 @@ def test_every_subtitle_is_true_to_its_rule():
     # STATION AHEAD: from YELLOW_AT_MM before the line, the 45 is advice until the zone (R139)
     assert S[Banner.BN_STATION_AHEAD] == "SLOW TO 45 KM/H" and C.LIMIT_YELLOW_KMH == 45
     assert set(S) == {Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS, Banner.BN_SHORT,
-                      Banner.BN_OVERRUN, Banner.BN_BUFFER_COLLISION, Banner.BN_TIME_OVER,
+                      Banner.BN_OVERRUN, Banner.BN_PASS_OK, Banner.BN_PASS_MISS, Banner.BN_TIME_OVER,
                       Banner.BN_STATION_AHEAD, Banner.BN_PERFECT}
     # PERFECT: within 9 mm, the TV's 0 cm (R146)
     assert S[Banner.BN_PERFECT] == "ON THE MARK" and C.TIER_PERFECT_MM == 9
@@ -417,8 +418,9 @@ def test_every_subtitle_is_true_to_its_rule():
 def test_the_visor_says_next_or_at():
     def label(v):
         fs = hud2.frame_setup(v, hud2.settle(v, 30))
-        return [t for t in _texts(fs) if t in ("NEXT", "AT")]
-    assert label(CRUISING) == ["NEXT"]
+        return [t for t in _texts(fs) if t in ("NEXT", "AT", "PASS")]
+    assert label(CRUISING) == ["PASS"]                          # R152: 500 m, before CASTLE POINT
+    assert label(CRUISING.replace(pos_mm=1_400_000)) == ["NEXT"]
     assert label(PERFECT_STOP.replace(mode=Mode.M_SCORE)) == ["AT"]
     assert label(PERFECT_STOP.replace(mode=Mode.M_RESULT, leg=1)) == ["AT"]
     assert label(CRUISING.replace(mode=Mode.M_RESULT, banner=Banner.BN_TIME_OVER)) == ["NEXT"]

@@ -21,8 +21,8 @@ def test_enum_orders_are_the_encoding():
     assert [a.name for a in Aspect] == ["A_GREEN", "A_YELLOW", "A_RED", "A_CURVE"]
     assert [b.name for b in Banner] == [
         "BN_NONE", "BN_CONTROLLER_READY", "BN_READY_GO", "BN_BRAKE_ZONE", "BN_PERFECT",
-        "BN_GREAT", "BN_LATE", "BN_SHORT", "BN_OVERRUN", "BN_BUFFER_COLLISION",
-        "BN_EMERGENCY", "BN_ATS", "BN_TIME_OVER", "BN_STATION_AHEAD"]
+        "BN_GREAT", "BN_LATE", "BN_SHORT", "BN_OVERRUN", "BN_PASS_OK",
+        "BN_EMERGENCY", "BN_ATS", "BN_TIME_OVER", "BN_STATION_AHEAD", "BN_PASS_MISS"]
     assert int(Mode.M_CALIB) == 0 and int(Banner.BN_TIME_OVER) == 12
 
 

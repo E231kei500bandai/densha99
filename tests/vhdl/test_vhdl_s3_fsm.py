@@ -149,7 +149,7 @@ def mode_cases():
 
 def clock_cases():
     cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.EARLY]
-    cases.append(("timeover", GC.Seq().to_run().i(14_296, sw=0, pos=1000)))
+    cases.append(("timeover", GC.Seq().to_run().i(10_013, sw=0, pos=1000)))    # R152: 76.0 s + 1:30.0 late
     n = -(-2340 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
     s = R.ontime_seq(n, e=-1500)
     cases.append(("debit", s.i(C.SCORE_HOLD, sw=R.B1, pos=R.STOP0 - 1500)))

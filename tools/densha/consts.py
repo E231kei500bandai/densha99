@@ -196,6 +196,13 @@ TENTH_CYCLES = 4_000_000        # phase accumulator: += FRAME_CYCLES per running
 LEG_TENTHS = (1_470, 1_470)     # R143: the pilot under R140 (126.7 s, 126.3 s) + 20 s
 LATE_MAX_TENTHS = 900           # 1:30.0 late: TIME OVER
 ONTIME_TENTHS = 20              # within 2.0 s of the schedule at the first standing frame
+# R152: timed passes. The pass point is the passing platform's far end; departure credits
+# PASS_TENTHS[leg], the pass credits the rest of LEG_TENTHS; on time is |clock| <= 1.0 s
+PASS_AT = (1_360_000, 3_760_000)
+PASS_TENTHS = (760, 760)        # the pilot's clean run passes at 65.6 s, 65.3 s; + the leg's slack share (10.3 s)
+PASS_TOL_BCD = 0x010            # 0:01.0
+PTS_PASS = 1_000
+PASS_BANNER_FRAMES = 120        # the pass banner's 2 s
 TICKS_PER_STEP = 16             # credited / debited tenths applied per frame (M_DEPART, M_SCORE)
 # score; tiers in the order PERFECT, GREAT, LATE, SHORT, OVERRUN (banner_t order)
 TIER_PTS = (10_000, 5_000, 2_000, 0, 0)
@@ -350,11 +357,12 @@ BANNERS = (                     # indexed by banner_t; BN_NONE draws nothing
     Banner("LATE STOP", A_ORANGE, 0),
     Banner("SHORT STOP", A_ORANGE, 0),
     Banner("OVERRUN!", A_RED, 0),
-    Banner("BUFFER COLLISION!", A_RED, 0),
+    Banner("ON TIME PASS!", A_GOLD, 0),             # R152 (the buffer's slot; R145)
     Banner("EMERGENCY BRAKE!", A_RED, 1),
     Banner("ATS BRAKE!", A_RED, 1),
     Banner("TIME OVER", A_RED, 0),
     Banner("STATION AHEAD", A_YELLOW, 0),
+    Banner("OFF SCHEDULE", A_ORANGE, 0),            # R152: a pass not within 1.0 s
 )
 
 # ---- the controller check screen (M_CALIB; direction §4, ruling R20)

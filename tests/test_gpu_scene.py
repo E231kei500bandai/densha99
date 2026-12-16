@@ -182,14 +182,20 @@ def test_sight_is_drawn_only_when_the_flat_renderer_would_draw_its_sight(perfect
     assert not (band == hud2.SIGHT_RGB).any()
 
 
-def test_stop_marker_is_clearly_in_view_at_a_perfect_stop(perfect):
-    """At 1,800 mm the chevron board shows at least 600 red pixels in the
-    buffer and the bar is between the sight's arms."""
-    col = perfect[1].colour
+def _red(col):
     r = (col >> 8) & 15
     g = (col >> 4) & 15
-    red = (r >= 12) & (g <= 5)
-    assert int(red[:G.HZB].sum()) >= 600
+    return (r >= 12) & (g <= 5)
+
+
+def test_stop_marker_stands_at_the_line_and_the_bar_in_the_sight(perfect):
+    """R151: the chevron board stands at the stop line, so at a perfect stop it is
+    beside the cab, out of view (no red pixel), while 8 m out it shows at least 600;
+    the bar is between the sight's arms."""
+    col = perfect[1].colour
+    assert int(_red(col)[:G.HZB].sum()) == 0
+    near8 = engine.render_view(PERFECT_STOP.replace(pos_mm=PERFECT_STOP.pos_mm - 8000))[1].colour
+    assert int(_red(near8)[:G.HZB].sum()) >= 600
     rows = _bar_rows_in_buffer(col)
     far, near, _, _ = scene.sight(G.EYE_H_DEFAULT)
     assert rows and far <= rows[0] and rows[-1] <= near

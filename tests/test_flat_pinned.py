@@ -13,7 +13,7 @@ import densha_sim
 
 PINNED = {
     "sim_calibration": "0056d110291d126dc439103a83fbeaf270f95e11c33907887e41e33d23f6e437",
-    "sim_cruising": "4c1836ca4f5c79c3e8de1c2468a47349c048d9d4f04a2112c0d79a71070f6a74",
+    "sim_cruising": "a22779eb0671b41115b50eea72a98e8789f46b0c27f9fd214149b34a6f11cc6f",
     "sim_perfect_stop": "79210036b089ed5046a86a87bdfb66913b9c60494d2268b3fe51982d7bb2ba03",
     "sim_station_stop": "8da736192ea64c70b657d4806615bbf946c1ccb838bee98afc389a802a887fa2",
 }

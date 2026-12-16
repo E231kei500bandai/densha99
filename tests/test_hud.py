@@ -377,7 +377,7 @@ def test_platform_colours_read_as_three_surfaces():
 
 # ----------------------------------------------------------------- budget
 @pytest.mark.parametrize("v", [CRUISING, STATION_STOP, PERFECT_STOP,
-                               CRUISING.replace(banner=Banner.BN_BUFFER_COLLISION, power_cut=1,
+                               CRUISING.replace(banner=Banner.BN_EMERGENCY, power_cut=1,
                                                 ats=1, overspeed=1, eb_armed=1,
                                                 gap_mask=0xFFFC, frame_ctr=4)])
 def test_line_setup_budget_with_text(v):

@@ -20,6 +20,7 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use work.densha_pkg.all;
+use work.densha_const_pkg.all;
 use work.gpu_hud_pkg.all;
 use work.gpu_hud_const_pkg.all;
 
@@ -62,7 +63,7 @@ begin
 
   process (clk)
     variable f : std_logic_vector(FL_BITS - 1 downto 0);
-    variable blink, thr_ok, brk_ok, all_ok, kmh, lim, half_w, lo, hi, hh, w, rt, bt, ban : natural;
+    variable blink, thr_ok, brk_ok, all_ok, kmh, lim, half_w, lo, hi, hh, w, rt, bt, ban, arrived, pdue : natural;
     variable y : integer;
     variable shown : boolean;
 
@@ -107,7 +108,21 @@ begin
       put(FL_NOT_OK, 1, 1 - all_ok);
       put(FL_START_OK, 1, b(rt >= HUD_RESULT_HOLD));
       put(FL_START_WAIT, 1, b(rt < HUD_RESULT_HOLD));
-      put(FL_ARRIVED, 1, b(vw.mode = M_SCORE or (vw.mode = M_RESULT and vw.banner /= BN_TIME_OVER)));
+      arrived := b(vw.mode = M_SCORE or (vw.mode = M_RESULT and vw.banner /= BN_TIME_OVER));
+      -- R152: before the leg's pass point the line reads PASS and the passing station
+      if (vw.mode = M_DEPART or vw.mode = M_RUN) and
+         ((vw.leg = '0' and vw.pos_mm < to_unsigned(PASS_AT(0), 24)) or
+          (vw.leg = '1' and vw.pos_mm < to_unsigned(PASS_AT(1), 24))) then
+        pdue := 1;
+      else
+        pdue := 0;
+      end if;
+      if pdue = 1 then
+        put(FL_NEXTW, 2, 2);
+      else
+        put(FL_NEXTW, 2, arrived);
+      end if;
+      put(FL_STN, 2, sl(vw.leg) + 2 * pdue);
 
       -- hudprog.flags: the frame's bits
       put(FL_BLINK, 1, blink);

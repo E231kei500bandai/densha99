@@ -167,12 +167,12 @@ def build(pos, eye_h=G.EYE_H_DEFAULT, cnt=None):
             d += 1 << lg
         lo = hi
 
-    # the stop target beyond each stopping platform's stop line
+    # the stop target: the bar beyond each stopping platform's stop line, the sign on it
     mark = stop_mark_z(eye_h)
     for pf in C.ROUTE:
         if pf.stopping:
             emit(pf.stop_line + mark, "stopbar")
-            emit(pf.stop_line + mark, "stopmarker")
+            emit(pf.stop_line, "stopmarker")          # R151: the sign at the line itself
 
     # sleepers, in groups of eight
     d = ((pos - (1 << G.SLEEPER_GROUP_LOG2)) >> G.SLEEPER_GROUP_LOG2) << G.SLEEPER_GROUP_LOG2

@@ -441,8 +441,8 @@ WARN, RESULT, START = 1, 2, 3
 CLASS = {Banner.BN_NONE: 0, Banner.BN_CONTROLLER_READY: START, Banner.BN_READY_GO: START,
          Banner.BN_BRAKE_ZONE: WARN, Banner.BN_PERFECT: RESULT, Banner.BN_GREAT: RESULT,
          Banner.BN_LATE: RESULT, Banner.BN_SHORT: RESULT, Banner.BN_OVERRUN: WARN,
-         Banner.BN_BUFFER_COLLISION: WARN, Banner.BN_EMERGENCY: WARN, Banner.BN_ATS: WARN,
-         Banner.BN_TIME_OVER: WARN, Banner.BN_STATION_AHEAD: WARN}
+         Banner.BN_PASS_OK: WARN, Banner.BN_EMERGENCY: WARN, Banner.BN_ATS: WARN,
+         Banner.BN_TIME_OVER: WARN, Banner.BN_STATION_AHEAD: WARN, Banner.BN_PASS_MISS: WARN}
 BT_MAX = 255
 
 
@@ -526,6 +526,7 @@ SIGNAL = (12, 8, 86, 36)         # the signal head housing's fill; its word on i
 SIG_LAMPS = (26, 49, 72)          # lamp centres         # lamp cells (L size LAMP icon)
 GX, GY = A.GAUGE_CX, A.GAUGE_CY
 STATIONS = ("STEVENS", "WEEHAWKEN")
+PASSING = ("CASTLE POINT", "ELYSIAN")          # R152: by leg, before the pass
 TRAIN = "STEVENS EXPRESS"
 
 # ---- round 11 (R117): candidate G's layout ------------------------------------
@@ -558,8 +559,8 @@ C_FIG_HOT = A.STYLE_FLAT["red"]                 # the dial's inner figures past 
 # meters (G): (x0, pitch, width, heights); their foot row; the lean
 METER_BOT = 562
 METER_LEAN = 3                   # 3/16 px a row: the italic's slant
-P_SEG = (80, 20, 16, tuple(12 + 4 * i for i in range(6)))
-B_SEG = (290, 20, 16, tuple(8 + 4 * i for i in range(8)))
+P_SEG = (56, 20, 16, tuple(12 + 4 * i for i in range(6)))
+B_SEG = (266, 20, 16, tuple(8 + 4 * i for i in range(8)))
 EB_PLATE = (466, 582, 528)       # x0, x1 at the foot row; top row
 EB_LEAN = 6
 # pilot lamps (R115): E's lamps at full resolution
@@ -589,25 +590,19 @@ ALARM_PAD = 9                                   # the bar's rows above the word'
 # The stop marker's screen box (x0, y0, x1, y1) by train position past the
 # stop line (mm), the union of both stations, measured from the 3D engine
 # (round 6; re-measured by the slow test test_the_stored_marker_boxes_are_the_engines)
-MARKER_BOXES = (
-    (-320000, (406, 236, 408, 238)), (-300000, (406, 236, 408, 238)), (-280000, (406, 236, 410, 238)),
-    (-260000, (406, 236, 410, 238)), (-240000, (408, 234, 410, 244)), (-220000, (408, 234, 412, 238)),
-    (-200000, (408, 234, 412, 238)), (-180000, (410, 232, 414, 238)), (-160000, (410, 232, 416, 244)),
-    (-140000, (412, 232, 418, 246)), (-120000, (414, 230, 420, 246)), (-100000, (416, 228, 424, 236)),
-    (-80000, (420, 226, 430, 250)), (-60000, (426, 220, 438, 252)), (-55000, (428, 220, 442, 252)),
-    (-50000, (432, 218, 444, 232)), (-45000, (434, 216, 450, 256)), (-40000, (438, 212, 454, 256)),
-    (-35000, (442, 210, 460, 258)), (-30000, (446, 206, 468, 260)), (-25000, (454, 202, 478, 264)),
-    (-20000, (464, 194, 492, 268)), (-15000, (476, 184, 510, 274)), (-10000, (496, 170, 538, 282)),
-    (-9500, (498, 168, 542, 284)), (-9000, (502, 166, 546, 286)), (-8500, (504, 164, 550, 286)),
-    (-8000, (508, 162, 554, 288)), (-7500, (510, 160, 560, 290)), (-7000, (514, 158, 564, 290)),
-    (-6500, (518, 156, 570, 292)), (-6000, (522, 152, 576, 294)), (-5500, (526, 150, 582, 296)),
-    (-5000, (530, 146, 588, 298)), (-4500, (534, 142, 594, 300)), (-4000, (540, 138, 602, 302)),
-    (-3500, (546, 134, 610, 304)), (-3000, (552, 130, 618, 308)), (-2500, (558, 126, 628, 310)),
-    (-2000, (564, 120, 638, 314)), (-1500, (572, 116, 650, 316)), (-1000, (582, 110, 662, 320)),
-    (-500, (590, 102, 676, 324)), (0, (600, 94, 690, 330)), (500, (612, 86, 708, 334)),
-    (1000, (626, 80, 726, 340)), (1500, (640, 80, 748, 346)), (2000, (658, 80, 772, 354)),
-    (2500, (676, 80, 800, 362)), (3000, (698, 80, 800, 372)), (3500, (726, 80, 800, 384)),
-    (4000, (756, 80, 800, 140)), (4500, (794, 80, 800, 130)),
+MARKER_BOXES = (                # re-measured for R151 (the sign at the stop line)
+    (-320000, (406, 236, 408, 242)), (-300000, (406, 236, 408, 238)), (-280000, (406, 236, 410, 238)),
+    (-260000, (406, 234, 410, 238)), (-240000, (408, 234, 410, 238)), (-220000, (408, 234, 412, 238)),
+    (-200000, (410, 234, 414, 244)), (-180000, (410, 232, 414, 238)), (-160000, (412, 232, 416, 236)),
+    (-140000, (414, 230, 418, 236)), (-120000, (416, 228, 422, 236)), (-100000, (418, 226, 426, 234)),
+    (-80000, (422, 224, 434, 234)), (-60000, (430, 218, 444, 254)), (-55000, (434, 216, 448, 254)),
+    (-50000, (436, 214, 454, 256)), (-45000, (440, 210, 460, 258)), (-40000, (446, 206, 466, 260)),
+    (-35000, (452, 202, 476, 264)), (-30000, (462, 196, 488, 268)), (-25000, (474, 186, 506, 272)),
+    (-20000, (492, 174, 534, 282)), (-15000, (524, 150, 578, 294)), (-10000, (586, 106, 668, 322)),
+    (-9500, (594, 100, 682, 326)), (-9000, (606, 92, 698, 332)), (-8500, (618, 82, 714, 336)),
+    (-8000, (632, 80, 734, 342)), (-7500, (648, 80, 758, 350)), (-7000, (664, 80, 782, 358)),
+    (-6500, (686, 80, 800, 366)), (-6000, (710, 80, 800, 378)), (-5500, (738, 80, 800, 388)),
+    (-5000, (772, 80, 800, 136)),
 )
 
 
@@ -647,6 +642,10 @@ def _derived(view, st):
          "start_wait": int(st.rt < C.RESULT_HOLD),
          "arrived": int(view.mode == Mode.M_SCORE or
                         (view.mode == Mode.M_RESULT and view.banner != Banner.BN_TIME_OVER))}
+    # R152: before the leg's pass point the line names the passing station
+    pdue = int(view.mode in (Mode.M_DEPART, Mode.M_RUN) and view.pos_mm < C.PASS_AT[view.leg])
+    d["nextw"] = 2 if pdue else d["arrived"]           # NEXT, AT, PASS (AT and PASS never together)
+    d["stn"] = int(view.leg) | (pdue << 1)
     for i in range(16):
         d["sw" + str(i)] = (sw >> i) & 1
     return d
@@ -669,8 +668,8 @@ CLOCK = (Sel("time_late", ("", "+")), Dig("time_bcd", 3, -1), Txt(":"), Dig("tim
 SCORE6 = tuple(Dig("score_bcd", n, -1) for n in (5, 4, 3, 2, 1, 0))
 
 
-NEXT_WORD = (Sel("arrived", ("NEXT", "AT")),)
-NEXT_NAME = (Sel("leg", STATIONS),)
+NEXT_WORD = (Sel("nextw", ("NEXT", "AT", "PASS")),)          # R152
+NEXT_NAME = (Sel("stn", STATIONS + PASSING),)
 NEXT_MODE = 1                   # R127: mode 1 chosen. R125: 0 as 11c; 1 caption above; 2 caption below; 3 one baseline
 NEXT_D_R = 400 + ((135 + 8 + 18) >> 1) - 26    # modes 1, 2: 9999 + M centred on 400 (the field fixed)
 NEXT_D_C = NEXT_D_R - (135 >> 1)               # ... and the 4-digit field's centre: the caption's
@@ -840,7 +839,9 @@ def _meters(view, val, blink):
     s = []
     for (x0, pitch, w, hts), n, brake in ((P_SEG, view.p_notch, 0), (B_SEG, view.b_notch, 1)):
         for i, h in enumerate(hts):
-            xa = x0 + i * pitch
+            # R150: power fills right to left like its switches (P1 = SW10, the
+            # right-hand bar); the brakes fill left to right from SW9
+            xa = x0 + (i if brake else len(hts) - 1 - i) * pitch
             on = n > i
             t = (A.BAR_B[i] if brake else A.BAR_P) if on else A.BAR_OFF
             s += box(xa - 1, METER_BOT - h - 1, xa + w + 1, METER_BOT + 1, 0,
@@ -915,7 +916,8 @@ SUBTITLE = {
     Banner.BN_STATION_AHEAD: "SLOW TO 45 KM/H",
     Banner.BN_PERFECT: "ON THE MARK",          # R146: a PERFECT reads 0 cm, never "0 CM SHORT"
     Banner.BN_OVERRUN: "STOPPED PAST THE MARKER",
-    Banner.BN_BUFFER_COLLISION: "INTO THE BUFFER STOP",
+    Banner.BN_PASS_OK: "PASSED ON 0.0: +1000",          # R152
+    Banner.BN_PASS_MISS: "PASS WITHIN 1 S OF 0.0",
     Banner.BN_EMERGENCY: "SW1 UP, SW0 DOWN TO RELEASE",
     Banner.BN_ATS: "OVER THE LIMIT: RELEASES BELOW IT",
     Banner.BN_TIME_OVER: "1:30.0 BEHIND THE TIMETABLE",
@@ -1152,13 +1154,15 @@ def stamp_boxes(b, mode=Mode.M_RUN):
 # result stamps, past the line for OVERRUN and the buffer, the stop line for
 # the departure; none for the calibration page (no 3D view)
 _AP = (-C.BRAKE_ZONE_MM, 0)
+# R152: the pass banners' 2 s past a pass point (both legs' pass points are 1,040 m out)
+_PASS = (-(C.ROUTE[2].stop_line - C.PASS_AT[0]), -(C.ROUTE[2].stop_line - C.PASS_AT[0]) + 70_000)
 BANNER_RANGE = {
     Banner.BN_CONTROLLER_READY: None, Banner.BN_READY_GO: (-C.TIER_PERFECT_MM, C.TIER_PERFECT_MM),
     Banner.BN_BRAKE_ZONE: _AP, Banner.BN_EMERGENCY: _AP, Banner.BN_ATS: _AP, Banner.BN_TIME_OVER: _AP,
     Banner.BN_PERFECT: (-C.TIER_PERFECT_MM, C.TIER_PERFECT_MM),
     Banner.BN_GREAT: (-C.TIER_GREAT_MM, 0), Banner.BN_LATE: (C.TIER_GREAT_MM, C.TIER_LATE_MM),
     Banner.BN_SHORT: (-C.BRAKE_ZONE_MM, -C.TIER_GREAT_MM), Banner.BN_OVERRUN: (C.TIER_LATE_MM, C.BUFFER_MM),
-    Banner.BN_BUFFER_COLLISION: (C.BUFFER_MM, 4500),
+    Banner.BN_PASS_OK: _PASS, Banner.BN_PASS_MISS: _PASS,
     Banner.BN_STATION_AHEAD: (-C.YELLOW_AT_MM, -C.BRAKE_ZONE_MM - 1),
 }
 

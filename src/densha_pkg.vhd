@@ -17,8 +17,9 @@ package densha_pkg is
   type aspect_t is (A_GREEN, A_YELLOW, A_RED, A_CURVE);   -- A_CURVE: R140
   type banner_t is (BN_NONE, BN_CONTROLLER_READY, BN_READY_GO, BN_BRAKE_ZONE,
                     BN_PERFECT, BN_GREAT, BN_LATE, BN_SHORT, BN_OVERRUN,
-                    BN_BUFFER_COLLISION, BN_EMERGENCY, BN_ATS, BN_TIME_OVER,
-                    BN_STATION_AHEAD);                     -- R139
+                    BN_PASS_OK, BN_EMERGENCY, BN_ATS, BN_TIME_OVER,
+                    BN_STATION_AHEAD,                      -- R139
+                    BN_PASS_MISS);                         -- R152 (BN_PASS_OK: the buffer's slot)
   type jingle_t is (J_NONE, J_DEPART, J_VICTORY, J_FAIL);
 
   type view_t is record                      -- everything a frame is drawn from

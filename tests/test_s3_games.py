@@ -81,7 +81,9 @@ def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perf
     assert entries(recs, Mode.M_DEPART)[1] > st[0][0]
     assert st[1][2] == Banner.BN_PERFECT
     run1 = recs[entries(recs, Mode.M_RUN)[1]]
-    assert run1.out.view.dist_bcd == 0x2331              # measured from where it stood
+    # measured from where it stood (2 468 245 mm) to leg 1's pass point (R152: before the
+    # pass the readout counts to it): 3 760 000 - 2 468 245 = 1 291 755 mm
+    assert run1.out.view.dist_bcd == 0x1291
 
 
 def test_late_game():
@@ -123,7 +125,10 @@ def test_time_over():
     _, recs = game("time_over")
     k = entries(recs, Mode.M_RESULT)[0]
     run = entries(recs, Mode.M_RUN)[0]
-    assert k - run == 14_296                            # ceil(2370 x 4e6 / 663168)
+    # R152: an idle train never reaches the pass, so only PASS_TENTHS (76.0 s) is credited:
+    # 760 + 900 = 1660 ticks, ceil(1660 x 4e6 / 663168) = 10 013 (was 1470 + 900: 14 296)
+    assert C.PASS_TENTHS[0] + C.LATE_MAX_TENTHS == 1660
+    assert k - run == 10_013
     assert recs[k].out.view.banner == Banner.BN_TIME_OVER and recs[k].out.view.rank == 4
 
 

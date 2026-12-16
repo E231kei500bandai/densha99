@@ -134,7 +134,7 @@ def _shapes(cond, fn, reg=None, at=(40, 41, 47)):
     return out
 
 
-SEL_FIELDS = {"aspect": 4, "leg": 2, "arrived": 2, "time_late": 2, "err_over": 2, "all_ok": 2,
+SEL_FIELDS = {"aspect": 4, "leg": 2, "arrived": 2, "nextw": 3, "stn": 4, "time_late": 2, "err_over": 2, "all_ok": 2,
               "b_hot": 2, "overspeed": 2, "fig120": 2}
 
 
