@@ -196,7 +196,7 @@ proc get_cells {args} { stubfail get_cells;
     }
     if {[string match *RAM32* $f]} {
         if {[info exists ::env(STUB_LUTRAM)]} { return [stub_n $::env(STUB_LUTRAM)] }
-        return [stub_n [expr {$is3d ? 2290 : 0}]]
+        return [stub_n [expr {$is3d ? 1837 : 0}]]
     }
     if {[string match *MMCME2* $f]} { return mmcm0 }
     if {[string match *ASYNC_REG* $f]} { set l {}; for {set i 0} {$i < 38} {incr i} { lappend l ff_a$i }; return $l }
@@ -420,7 +420,7 @@ def test_build_dry_run_3d_summary_lines(tmp_path):
                  "Picture         3D (G_3D true): renderer block RAM 126",
                  "Block RAM       126 of 135 RAMB36", "renderer 126, table 126  PASS",
                  "Engine memories", "Engine DSPs", "gpu_setup 14/14",
-                 "LUT-RAM         2290 primitives (table 2290",
+                 "LUT-RAM         1837 primitives (table 1837",
                  "Synthesis log   memory in registers 0 (engine memories 0), latch messages 0  PASS",
                  "Removed logic   0 messages", "Shipped generics", "not at their defaults: none  PASS",
                  "Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design",

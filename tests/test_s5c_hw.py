@@ -192,7 +192,7 @@ def _sweeps():
     from densha.view import Banner
     rng = np.random.default_rng(7)
     out = []
-    for sw in [0, 0xFFFF, 0x03FF, 0xFC00] + [int(x) for x in rng.integers(0, 1 << 16, 60)]:
+    for sw in [0, 0xFFFF, 0x03FF, 0x03FE, 0xFC00] + [int(x) for x in rng.integers(0, 1 << 16, 60)]:
         for fc in (0, 4):
             for ban in (Banner.BN_NONE, Banner.BN_CONTROLLER_READY):
                 v = CALIBRATION.replace(sw=sw, frame_ctr=fc, banner=ban)

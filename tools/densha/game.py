@@ -39,7 +39,7 @@ FX_FRAMES = 60                  # the crash flash and shake: the first 60 frames
 DISTM_BITS = 12                 # metres to go fed to bin2bcd (<= 2 550)
 CM_BITS = 8                     # centimetres fed to bin2bcd (<= 200)
 DISTM_PROD_BITS = 46            # 22-bit dist x 24-bit DIV1000_K
-CM_PROD_BITS = 35               # 12-bit (|e| + 9) x 24-bit DIV10_K
+CM_PROD_BITS = 35               # 12-bit |e| x 24-bit DIV10_K (R146: cm rounded down)
 BCD_CYCLES = SCORE_BITS + 1     # the longest of the three conversions
 FIXED_CYCLES = 6                # step to the bcd start: latch, geometry, burst exit, rules, view, multiply
 OUT_CYCLES = 1
@@ -47,7 +47,7 @@ OUT_CYCLES = 1
 # ------------------------------------------------------------ route table
 STOPS = tuple(pf.stop_line for pf in C.ROUTE[1:] if pf.stopping)
 LAST_LEG = len(STOPS) - 1
-POSTURE = 0x03FF                # SW15..10 down, SW9..0 up (R9, R20)
+POSTURE = 0x03FE                # SW15..10 down, SW9..1 up, SW0 down (R138)
 OPEN = 2 * C.WIPE_CENTRE        # wipe fully open
 GAP_THR = 0xFC00
 GAP_BRK = 0x03FC
@@ -75,7 +75,8 @@ def tenths_bcd(t):
 
 LATE_MAX_BCD = tenths_bcd(C.LATE_MAX_TENTHS)
 ONTIME_BCD = tenths_bcd(C.ONTIME_TENTHS)
-LIMIT_BCD = (0x95, 0x45)        # by aspect; checked against LIMIT_*_KMH in the tests
+LIMIT_BCD = (0x120, 0x95, 0x45)  # by limit index; checked against LIMIT_*_KMH in the tests
+LI_BITS = 2
 
 
 # ------------------------------------------------------------ BCD clock
@@ -133,7 +134,7 @@ def tick_early(late, mag):
 
 # ------------------------------------------------------------------ state
 Inp = namedtuple("Inp", "sw btnc btnu p b armed dump gap vel pos speed_bcd power_cut frame_ctr")
-St = namedtuple("St", "mode leg wipe mtimer stand still mov acc late clk pend arr score ats ovl "
+St = namedtuple("St", "mode leg wipe mtimer stand still mov acc late clk pend arr arr_late score ats ovl "
                       "tier clean horn crash tover rank btnc_q btnu_q p_prev b_prev gap_prev "
                       "ok_prev jingle")
 Ctl = namedtuple("Ctl", "run_en pos_clr ats_brake strobe_en")
@@ -141,7 +142,7 @@ Snd = namedtuple("Snd", "horn emg_hiss overspeed power_cut gap_blip ok_chirp jin
 Out = namedtuple("Out", "ctl view snd cycles")
 
 RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, still=0, mov=0, acc=0, late=0,
-           clk=0, pend=0, arr=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
+           clk=0, pend=0, arr=0, arr_late=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
            rank=0, btnc_q=1, btnu_q=0, p_prev=0, b_prev=0, gap_prev=0, ok_prev=0,
            jingle=Jingle.J_NONE)
 CTL_RESET = Ctl(0, 1, 0, 0)
@@ -178,7 +179,9 @@ def tier_of(e):
         return GREAT
     if e <= C.TIER_PERFECT_MM:
         return PERFECT
-    if e <= C.TIER_GREAT_MM:
+    if e <= C.TIER_GREAT_MM:                       # R146: GREAT either side
+        return GREAT
+    if e <= C.TIER_LATE_MM:
         return LATE
     return OVERRUN
 
@@ -195,6 +198,32 @@ def rank_of(score, crash, tover):
 
 def _yellow(dist):
     return 1 if dist <= C.YELLOW_AT_MM else 0
+
+
+def on_curve(pos):
+    """The front of the train on one of the route's curves (eight compares)."""
+    return 1 if any(a <= pos < b for a, b in C.CURVES) else 0
+
+
+def curve_warn(pos):
+    """R140 (4): from CURVE_WARN_MM before a curve to its end."""
+    return 1 if any(a - C.CURVE_WARN_MM <= pos < b for a, b in C.CURVES) else 0
+
+
+def limit_index(appr, pos):
+    """R140: 2 in the brake zone (M_APPROACH), else 1 on a curve, else 0 (straight)."""
+    return 2 if appr else (1 if on_curve(pos) else 0)
+
+
+def early_bonus(late, arr):
+    """R143: PTS_EARLY_PER_S per whole second early at the stand, at most EARLY_CAP_S.
+    Seconds from BCD M:SS.T by shifts and adds: M x 60 + S1 x 10 + S0."""
+    if late:
+        return 0
+    d = _digits(arr)
+    secs = (d[0] << 6) - (d[0] << 2) + (d[1] << 3) + (d[1] << 1) + d[2]
+    secs = min(secs, C.EARLY_CAP_S)
+    return (secs << 6) + (secs << 5) + (secs << 2)       # x 100
 
 
 # ------------------------------------------------------------------- step
@@ -230,16 +259,17 @@ def step(s, i):
     btnu_rise = i.btnu and not s.btnu_q
     moving = i.vel != 0
     thr_ok = 1 if (i.sw >> 10) & 0x3F == 0 else 0
-    brk_ok = 1 if i.sw & 0x3FF == 0x3FF else 0
+    brk_ok = 1 if i.sw & 0x3FF == POSTURE & 0x3FF else 0
     ok_now = (thr_ok << 1) | brk_ok
     ats_old = s.ats | s.ovl                           # the brake physics applied this frame
     brake_on = 1 if (i.b > 0 or i.dump or ats_old) else 0
-    yel = _yellow(dist)
-    ovr = 1 if i.vel >= C.OVERSPEED_UV[yel] else 0
-    ats_hi = 1 if i.vel >= C.ATS_UV[yel] else 0
+    li = limit_index(m == Mode.M_APPROACH, i.pos)       # R140: the track's limit, 45 in the zone
+    ovr = 1 if i.vel >= C.OVERSPEED_UV[li] else 0
+    ats_hi = 1 if i.vel >= C.ATS_UV[li] else 0
+    ovr45 = 1 if i.vel >= C.OVERSPEED_UV[2] else 0
 
     mode, leg, wipe, stand, still = m, s.leg, s.wipe, s.stand, s.still
-    arr, score = s.arr, hw.u(s.score, SCORE_BITS, "score")
+    arr, arr_late, score = s.arr, s.arr_late, hw.u(s.score, SCORE_BITS, "score")
     ats, ovl, tier, clean, horn = s.ats, s.ovl, s.tier, s.clean, s.horn
     crash, tover, rank, jingle = s.crash, s.tover, s.rank, s.jingle
     go = 0
@@ -257,7 +287,7 @@ def step(s, i):
             mode, leg, wipe, stand, still = Mode.M_DEPART, 0, 0, 0, 0
             acc, late, clk = 0, 0, 0
             pend = C.LEG_TENTHS[0]
-            arr, score = 0, 0
+            arr, arr_late, score = 0, 0, 0
             ats = ovl = tier = horn = crash = tover = rank = 0
             clean = 1
             jingle, go = Jingle.J_DEPART, 1
@@ -271,8 +301,8 @@ def step(s, i):
             stand = still = 0
             if dist <= C.BRAKE_ZONE_MM:
                 mode = Mode.M_APPROACH
-                trip = ovr
-            elif not yel:
+                trip = ovr45                            # entering the zone above 45
+            else:
                 trip = ats_hi
         else:
             trip = ats_hi
@@ -298,25 +328,20 @@ def step(s, i):
         if m == Mode.M_APPROACH:
             # the arrival: each time the train comes to a stand, brake or not (R56)
             if not moving and (s.mov or s.mtimer == 0):
-                arr = clk
+                arr, arr_late = clk, late
             if moving or not brake_on:
                 stand = 0
             else:
                 stand = min(stand + 1, STAND_MAX)
             still = 0 if moving else min(still + 1, STILL_MAX)
-        if e >= C.BUFFER_MM and m == Mode.M_APPROACH:
-            if s.leg == LAST_LEG:
-                mode, crash, tover, rank = to_result(1, 0)
-                ats = ovl = 0
-                jingle, go = Jingle.J_FAIL, 1
-            elif not ovl:
-                ovl, clean = 1, 0
+        if e >= C.BUFFER_MM and m == Mode.M_APPROACH and not ovl:
+            ovl, clean = 1, 0                           # R145: past the platform's end, any station
         if mode == Mode.M_APPROACH and (stand == C.STAND_FRAMES or still == C.STAND_MAX_FRAMES):
             t = tier_of(e)
             ok = t in TIER_OK
             score = add(C.TIER_PTS[t])
-            if ok and arr <= ONTIME_BCD:
-                score = add(C.PTS_ONTIME)
+            if ok:
+                score = add(early_bonus(arr_late, arr))     # R143
             if ok and clean:
                 score = add(C.PTS_SMOOTH)
             pend = C.TIER_TENTHS[t]
@@ -352,7 +377,7 @@ def step(s, i):
             stand=hw.u(stand, 6, "stand"), still=hw.u(still, 10, "still"), mov=1 if moving else 0,
             acc=hw.u(acc, ACC_BITS, "acc"), late=late,
             clk=hw.u(clk, CLK_BITS, "clk"), pend=hw.s(pend, PEND_BITS, "pend"),
-            arr=arr, score=hw.u(score, SCORE_BITS, "score"), ats=ats,
+            arr=arr, arr_late=arr_late, score=hw.u(score, SCORE_BITS, "score"), ats=ats,
             ovl=ovl, tier=tier, clean=clean, horn=horn, crash=crash, tover=tover, rank=rank,
             btnc_q=i.btnc, btnu_q=i.btnu, p_prev=i.p, b_prev=i.b, gap_prev=i.gap,
             ok_prev=ok_now, jingle=jingle)
@@ -372,10 +397,10 @@ def step(s, i):
     else:
         prod = hw.mul(hw.u(vdist, 22, "dist"), C.DIV1000_K, DISTM_PROD_BITS, name="dist*K")
         dist_m = hw.u(prod >> C.DIV1000_S, DISTM_BITS, "dist_m")
-    judged = mode in (Mode.M_APPROACH, Mode.M_SCORE)
+    judged = mode in (Mode.M_APPROACH, Mode.M_SCORE, Mode.M_RESULT)    # R141: kept for the result page
     dock = 1 if (judged and vae <= C.DOCK_MM) else 0
     a = vae if vae < C.DOCK_MM else C.DOCK_MM
-    prod = hw.mul(hw.u(a + 9, 12, "|e|+9"), C.DIV10_K, CM_PROD_BITS, name="cm*K")
+    prod = hw.mul(hw.u(a, 12, "|e|"), C.DIV10_K, CM_PROD_BITS, name="cm*K")   # R146: rounded down
     cm = hw.u(prod >> C.DIV10_S, CM_BITS, "cm")
     if not judged:
         err_bcd = 0
@@ -383,7 +408,8 @@ def step(s, i):
         err_bcd = P.bcd(cm, CM_BITS, 3)
     else:
         err_bcd = 0x999
-    vovr = 1 if (running and i.vel >= C.OVERSPEED_UV[vyel]) else 0
+    vli = limit_index(mode == Mode.M_APPROACH, i.pos)
+    vovr = 1 if (running and i.vel >= C.OVERSPEED_UV[vli]) else 0
     if calib:
         banner = Banner.BN_CONTROLLER_READY if i.sw == POSTURE else Banner.BN_NONE
     elif mode == Mode.M_DEPART:
@@ -395,6 +421,8 @@ def step(s, i):
             banner = Banner.BN_EMERGENCY
         elif mode == Mode.M_APPROACH:
             banner = Banner.BN_BRAKE_ZONE
+        elif vyel:
+            banner = Banner.BN_STATION_AHEAD    # the caution aspect: slow to 45 for the station
         else:
             banner = Banner.BN_NONE
     elif mode == Mode.M_SCORE:
@@ -413,8 +441,11 @@ def step(s, i):
         err_over=1 if (judged and ve > 0) else 0, dock=dock, sw=i.sw,
         gap_mask=0 if calib else i.gap, p_notch=i.p, b_notch=i.b, eb_armed=i.armed,
         eb_dump=i.dump, power_cut=i.power_cut if running else 0, overspeed=vovr, ats=ats_out,
-        aspect=Aspect.A_GREEN if (calib or not vyel) else Aspect.A_YELLOW,
-        limit_bcd=0 if calib else LIMIT_BCD[vyel],
+        aspect=(Aspect.A_GREEN if calib else
+                Aspect.A_RED if mode in (Mode.M_DEPART, Mode.M_SCORE, Mode.M_RESULT) else   # R142: stand
+                Aspect.A_YELLOW if vyel else
+                Aspect.A_CURVE if curve_warn(i.pos) else Aspect.A_GREEN),
+        limit_bcd=0 if calib else LIMIT_BCD[vli],
         time_bcd=0 if calib else ns.clk, time_late=0 if calib else ns.late,
         score_bcd=0 if calib else P.bcd(ns.score, SCORE_BITS, 6), banner=banner,
         wipe=0 if calib else ns.wipe, rank=rank if result else 0,

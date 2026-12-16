@@ -10,7 +10,7 @@
 --   S_BURST  in M_DEPART / M_SCORE up to TICKS_PER_STEP pending ticks, one a cycle
 --   S_RULE   modes, ATS, the stand count, judging, scoring, flags (one cycle)
 --   S_VIEW   dist and |e| of the new leg; the multiply operands
---   S_MUL    metres = dist * DIV1000_K >> 33, cm = (min(|e|, DOCK) + 9) * DIV10_K >> 27
+--   S_MUL    metres = dist * DIV1000_K >> 33, cm = min(|e|, DOCK) * DIV10_K >> 27 (R146: rounded down)
 --   S_BCD    three bin2bcd started together (12/4, 8/3, 20/6)
 --   S_WAIT   on the score converter's done: vw, snd and the controls are
 --            registered and done pulses
@@ -64,7 +64,7 @@ architecture rtl of game_fsm is
   constant DM_BITS    : natural := 22;      -- metres operand: dist < 2^22
   constant DISTM_BITS : natural := 12;
   constant CM_BITS    : natural := 8;
-  constant CMA_BITS   : natural := 12;      -- min(|e|, DOCK_MM) + 9
+  constant CMA_BITS   : natural := 12;      -- min(|e|, DOCK_MM)
   constant K_BITS     : natural := 24;
 
   -- the stop lines of the stopping platforms after the origin
@@ -104,12 +104,13 @@ architecture rtl of game_fsm is
     return to_unsigned(m, 4) & to_unsigned(s1, 4) & to_unsigned(s0, 4) & to_unsigned(t, 4);
   end function;
 
-  function kmh_bcd2(k_in : natural) return unsigned is
-    variable k, t : natural := 0;
+  function kmh_bcd3(k_in : natural) return unsigned is
+    variable k, t, h : natural := 0;
   begin
     k := k_in;
+    while k >= 100 loop k := k - 100; h := h + 1; end loop;
     while k >= 10 loop k := k - 10; t := t + 1; end loop;
-    return to_unsigned(t, 4) & to_unsigned(k, 4);
+    return to_unsigned(h, 4) & to_unsigned(t, 4) & to_unsigned(k, 4);
   end function;
 
   function max_leg return natural is
@@ -124,12 +125,13 @@ architecture rtl of game_fsm is
   constant STOP0       : natural := stop_at(0);
   constant STOP1       : natural := stop_at(1);
   constant LATE_MAX_B  : unsigned(15 downto 0) := tenths_bcd(LATE_MAX_TENTHS);
-  constant ONTIME_B    : unsigned(15 downto 0) := tenths_bcd(ONTIME_TENTHS);
-  constant LIM_GREEN_B : unsigned(7 downto 0) := kmh_bcd2(LIMIT_GREEN_KMH);
-  constant LIM_YEL_B   : unsigned(7 downto 0) := kmh_bcd2(LIMIT_YELLOW_KMH);
+  -- R140: the limit by index (0 straight, 1 curve, 2 brake zone)
+  constant LIM_STR_B   : unsigned(11 downto 0) := kmh_bcd3(LIMIT_STRAIGHT_KMH);
+  constant LIM_GREEN_B : unsigned(11 downto 0) := kmh_bcd3(LIMIT_GREEN_KMH);
+  constant LIM_YEL_B   : unsigned(11 downto 0) := kmh_bcd3(LIMIT_YELLOW_KMH);
   constant OPEN_WIPE   : natural := 2 * WIPE_CENTRE;
   constant FX_FRAMES   : natural := 60;      -- the crash flash and shake (R56)
-  constant POSTURE     : std_logic_vector(15 downto 0) := x"03FF";
+  constant POSTURE     : std_logic_vector(15 downto 0) := x"03FE";   -- R138: SW0 rests down
   constant GAP_THR     : std_logic_vector(15 downto 0) := x"FC00";
   constant GAP_BRK     : std_logic_vector(15 downto 0) := x"03FC";
   constant K1000       : unsigned(K_BITS - 1 downto 0) := to_unsigned(DIV1000_K, K_BITS);
@@ -209,7 +211,9 @@ architecture rtl of game_fsm is
       return T_GREAT;
     elsif e <= to_signed(TIER_PERFECT_MM, DIST_BITS) then
       return T_PERFECT;
-    elsif e <= to_signed(TIER_GREAT_MM, DIST_BITS) then
+    elsif e <= to_signed(TIER_GREAT_MM, DIST_BITS) then     -- R146: GREAT either side
+      return T_GREAT;
+    elsif e <= to_signed(TIER_LATE_MM, DIST_BITS) then      -- R145: LATE to 2 m
       return T_LATE;
     end if;
     return T_OVERRUN;
@@ -232,6 +236,46 @@ architecture rtl of game_fsm is
       return to_signed(STOP1, DIST_BITS);
     end if;
     return to_signed(STOP0, DIST_BITS);
+  end function;
+
+  -- R140: the front of the train on a curve; within CURVE_WARN_MM before one or on it
+  function on_curve(p : unsigned(23 downto 0)) return boolean is
+  begin
+    for k in CURVES'range(1) loop
+      if p >= to_unsigned(CURVES(k, 0), 24) and p < to_unsigned(CURVES(k, 1), 24) then
+        return true;
+      end if;
+    end loop;
+    return false;
+  end function;
+
+  function curve_warn(p : unsigned(23 downto 0)) return boolean is
+  begin
+    for k in CURVES'range(1) loop
+      if p >= to_unsigned(CURVES(k, 0) - CURVE_WARN_MM, 24) and p < to_unsigned(CURVES(k, 1), 24) then
+        return true;
+      end if;
+    end loop;
+    return false;
+  end function;
+
+  -- R143: 100 points a whole second early, at most EARLY_CAP_S; 0 when late.
+  -- Seconds = M x 60 + S1 x 10 + S0 by shifts and adds; x 100 = x 64 + x 32 + x 4.
+  function early_bonus(late : std_logic; arr : unsigned(15 downto 0)) return unsigned is
+    variable sec : unsigned(9 downto 0);
+    variable m, s1, s0 : unsigned(9 downto 0);
+  begin
+    if late = '1' then
+      return to_unsigned(0, 20);
+    end if;
+    m := resize(arr(15 downto 12), 10);
+    s1 := resize(arr(11 downto 8), 10);
+    s0 := resize(arr(7 downto 4), 10);
+    sec := shift_left(m, 6) - shift_left(m, 2) + shift_left(s1, 3) + shift_left(s1, 1) + s0;
+    if sec > EARLY_CAP_S then
+      sec := to_unsigned(EARLY_CAP_S, 10);
+    end if;
+    return shift_left(resize(sec, 20), 6) + shift_left(resize(sec, 20), 5) + shift_left(resize(sec, 20), 2);
   end function;
 
   function b(x : boolean) return std_logic is
@@ -266,6 +310,7 @@ architecture rtl of game_fsm is
   signal clk_r     : unsigned(15 downto 0) := (others => '0');         -- BCD M SS T
   signal pend_r    : signed(PEND_BITS - 1 downto 0) := (others => '0');
   signal arr_r     : unsigned(15 downto 0) := (others => '0');
+  signal arr_late_r : std_logic := '0';                                -- R143
   signal score_r   : unsigned(SCORE_BITS - 1 downto 0) := (others => '0');
   signal ats_r, ovl_r, clean_r, crash_r, tover_r : std_logic := '0';
   signal tier_r    : tier_t := 0;
@@ -320,16 +365,18 @@ begin
     report "a tier's time does not drain inside M_SCORE" severity failure;
   assert max_leg + TIER_TENTHS(0) < 5999 and LATE_MAX_TENTHS - TIER_TENTHS(4) < 5999
     report "the clock could pass 9:59.9" severity failure;
-  assert 2 * (TIER_PTS(0) + PTS_ONTIME + PTS_SMOOTH) + WHISTLE'length * PTS_HORN < 2 ** SCORE_BITS
+  assert 2 * (TIER_PTS(0) + PTS_EARLY_PER_S * EARLY_CAP_S + PTS_SMOOTH) + WHISTLE'length * PTS_HORN < 2 ** SCORE_BITS
     report "a game's score does not fit 20 bits" severity failure;
-  assert DOCK_MM + 9 < 2 ** CMA_BITS report "cm operand" severity failure;
+  assert DOCK_MM < 2 ** CMA_BITS report "cm operand" severity failure;
   assert STAND_FRAMES < 63 and STAND_FRAMES < STAND_MAX_FRAMES and STAND_MAX_FRAMES < 1023
     report "stand and still counter widths" severity failure;
   assert FX_FRAMES <= RESULT_HOLD and RESULT_HOLD < 255 report "mtimer width" severity failure;
   assert TENTH_CYCLES + FRAME_CYCLES < 2 ** ACC_BITS report "acc width" severity failure;
   assert LEG_TENTHS'length = 2 and TIER_PTS'length = 5 and TIER_TENTHS'length = 5
-    and RANK_PTS'length = 4 and OVERSPEED_UV'length = 2 and ATS_UV'length = 2
+    and RANK_PTS'length = 4 and OVERSPEED_UV'length = 3 and ATS_UV'length = 3
     report "game table shape" severity failure;
+  assert PTS_EARLY_PER_S = 100 and EARLY_CAP_S < 60 report "early_bonus is x 100 under a minute"
+    severity failure;
 
   bcd_start <= '1' when seq = S_BCD else '0';
   dm_bin <= prod_m(DIV1000_S + DISTM_BITS - 1 downto DIV1000_S);
@@ -362,6 +409,8 @@ begin
     variable v_score : unsigned(SCORE_BITS - 1 downto 0);
     variable v_ats, v_ovl, v_clean, v_crash, v_tover : std_logic;
     variable v_arr   : unsigned(15 downto 0);
+    variable v_arr_late : std_logic;
+    variable ovr45   : boolean;
     variable v_tier  : tier_t;
     variable v_horn  : std_logic_vector(WHISTLE'length - 1 downto 0);
     variable v_rank  : unsigned(2 downto 0);
@@ -373,7 +422,7 @@ begin
     variable good    : boolean;
     variable vd, ve  : signed(DIST_BITS - 1 downto 0);
     variable a       : unsigned(DIST_BITS - 1 downto 0);
-    variable running, calib, judged, result, vyel, vovr, dock : boolean;
+    variable running, calib, judged, result, vyel, vovr, dock, vcur : boolean;
     variable v       : view_t;
     variable s       : snd_t;
     variable ats_out : std_logic;
@@ -390,7 +439,7 @@ begin
         wipe_r <= (others => '0'); mtimer_r <= (others => '0'); stand_r <= (others => '0');
         still_r <= (others => '0'); mov_r <= '0';
         acc_r <= (others => '0'); late_r <= '0'; clk_r <= (others => '0');
-        pend_r <= (others => '0'); arr_r <= (others => '0');
+        pend_r <= (others => '0'); arr_r <= (others => '0'); arr_late_r <= '0';
         score_r <= (others => '0'); ats_r <= '0'; ovl_r <= '0'; clean_r <= '0';
         crash_r <= '0'; tover_r <= '0'; tier_r <= 0; horn_r <= (others => '0');
         rank_r <= (others => '0'); btnc_q <= '1'; btnu_q <= '0';
@@ -472,7 +521,7 @@ begin
             v_mode := m; v_leg := leg_r; v_wipe := wipe_r; v_stand := stand_r;
             v_still := still_r;
             v_acc := acc_r; v_late := late_r; v_clk := clk_r; v_pend := pend_r;
-            v_arr := arr_r; v_score := score_r;
+            v_arr := arr_r; v_arr_late := arr_late_r; v_score := score_r;
             v_ats := ats_r; v_ovl := ovl_r; v_tier := tier_r; v_clean := clean_r;
             v_horn := horn_r; v_crash := crash_r; v_tover := tover_r; v_rank := rank_r;
             v_jingle := jingle_r; v_go := '0'; v_chirp := '0';
@@ -480,16 +529,20 @@ begin
             btnc_rise := i_btnc = '1' and btnc_q = '0';
             btnu_rise := i_btnu = '1' and btnu_q = '0';
             moving := i_vel /= 0;
-            ok_now := b(i_sw(15 downto 10) = "000000") & b(i_sw(9 downto 0) = "1111111111");
+            ok_now := b(i_sw(15 downto 10) = "000000") & b(i_sw(9 downto 0) = POSTURE(9 downto 0));
             brake_on := i_b /= 0 or i_dump = '1' or ats_r = '1' or ovl_r = '1';
-            yel := dist_r <= to_signed(YELLOW_AT_MM, DIST_BITS);
-            if yel then
+            -- R140: the track's limit; 45 in the brake zone
+            if mode_r = M_APPROACH then
+              ovr := i_vel >= to_unsigned(OVERSPEED_UV(2), 26);
+              ats_hi := i_vel >= to_unsigned(ATS_UV(2), 26);
+            elsif on_curve(i_pos) then
               ovr := i_vel >= to_unsigned(OVERSPEED_UV(1), 26);
               ats_hi := i_vel >= to_unsigned(ATS_UV(1), 26);
             else
               ovr := i_vel >= to_unsigned(OVERSPEED_UV(0), 26);
               ats_hi := i_vel >= to_unsigned(ATS_UV(0), 26);
             end if;
+            ovr45 := i_vel >= to_unsigned(OVERSPEED_UV(2), 26);
 
             case m is
               when M_CALIB =>
@@ -499,7 +552,8 @@ begin
                   v_stand := (others => '0');
                   v_acc := (others => '0'); v_late := '0'; v_clk := (others => '0');
                   v_pend := to_signed(LEG_TENTHS(0), PEND_BITS);
-                  v_still := (others => '0'); v_arr := (others => '0'); v_score := (others => '0');
+                  v_still := (others => '0'); v_arr := (others => '0'); v_arr_late := '0';
+                  v_score := (others => '0');
                   v_ats := '0'; v_ovl := '0'; v_tier := 0; v_horn := (others => '0');
                   v_crash := '0'; v_tover := '0'; v_rank := (others => '0');
                   v_clean := '1';
@@ -523,8 +577,8 @@ begin
                   v_still := (others => '0');
                   if dist_r <= to_signed(BRAKE_ZONE_MM, DIST_BITS) then
                     v_mode := M_APPROACH;
-                    trip := ovr;
-                  elsif not yel then
+                    trip := ovr45;                      -- entering the zone above 45
+                  else
                     trip := ats_hi;
                   end if;
                 else
@@ -568,6 +622,7 @@ begin
                 if m = M_APPROACH then
                   if not moving and (mov_r = '1' or mtimer_r = 0) then
                     v_arr := clk_r;
+                    v_arr_late := late_r;
                   end if;
                   if moving or not brake_on then
                     v_stand := (others => '0');
@@ -580,24 +635,17 @@ begin
                     v_still := still_r + 1;
                   end if;
                 end if;
-                -- 3 m past the line
-                if m = M_APPROACH and e_r >= to_signed(BUFFER_MM, DIST_BITS) then
-                  if leg_r = '1' then
-                    v_mode := M_RESULT; v_crash := '1';
-                    v_rank := rank_of(v_score, '1', '0');
-                    v_ats := '0'; v_ovl := '0';
-                    v_jingle := J_FAIL; v_go := '1';
-                  elsif v_ovl = '0' then
-                    v_ovl := '1'; v_clean := '0';
-                  end if;
+                -- R145: past the platform's end, any station: the overrun latch
+                if m = M_APPROACH and e_r >= to_signed(BUFFER_MM, DIST_BITS) and v_ovl = '0' then
+                  v_ovl := '1'; v_clean := '0';
                 end if;
                 if v_mode = M_APPROACH
                    and (v_stand = STAND_FRAMES or v_still = STAND_MAX_FRAMES) then
                   t := tier_of(e_r);
                   good := t = T_PERFECT or t = T_GREAT or t = T_LATE;
                   v_score := v_score + TIER_PTS(t);
-                  if good and v_arr <= ONTIME_B then
-                    v_score := v_score + PTS_ONTIME;
+                  if good then
+                    v_score := v_score + early_bonus(v_arr_late, v_arr);   -- R143
                   end if;
                   if good and v_clean = '1' then
                     v_score := v_score + PTS_SMOOTH;
@@ -648,7 +696,7 @@ begin
             mode_r <= v_mode; leg_r <= v_leg; wipe_r <= v_wipe; stand_r <= v_stand;
             still_r <= v_still; mov_r <= b(moving);
             acc_r <= v_acc; late_r <= v_late; clk_r <= v_clk; pend_r <= v_pend;
-            arr_r <= v_arr; score_r <= v_score;
+            arr_r <= v_arr; arr_late_r <= v_arr_late; score_r <= v_score;
             ats_r <= v_ats; ovl_r <= v_ovl; tier_r <= v_tier; clean_r <= v_clean;
             horn_r <= v_horn; crash_r <= v_crash; tover_r <= v_tover; rank_r <= v_rank;
             jingle_r <= v_jingle; go_r <= v_go; chirp_r <= v_chirp;
@@ -684,9 +732,9 @@ begin
               dm_op <= unsigned(vd(DM_BITS - 1 downto 0));
             end if;
             if a < DOCK_MM then
-              cm_op <= resize(a, CMA_BITS) + 9;
+              cm_op <= resize(a, CMA_BITS);              -- R146: cm rounded down
             else
-              cm_op <= to_unsigned(DOCK_MM + 9, CMA_BITS);
+              cm_op <= to_unsigned(DOCK_MM, CMA_BITS);
             end if;
             seq <= S_MUL;
 
@@ -702,10 +750,13 @@ begin
             if sc_done = '1' then
               running := mode_r = M_RUN or mode_r = M_APPROACH;
               calib := mode_r = M_CALIB;
-              judged := mode_r = M_APPROACH or mode_r = M_SCORE;
+              judged := mode_r = M_APPROACH or mode_r = M_SCORE or mode_r = M_RESULT;   -- R141
               result := mode_r = M_RESULT;
               vyel := vdist_r <= to_signed(YELLOW_AT_MM, DIST_BITS);
-              if vyel then
+              vcur := on_curve(i_pos);
+              if mode_r = M_APPROACH then
+                vovr := running and i_vel >= to_unsigned(OVERSPEED_UV(2), 26);
+              elsif vcur then
                 vovr := running and i_vel >= to_unsigned(OVERSPEED_UV(1), 26);
               else
                 vovr := running and i_vel >= to_unsigned(OVERSPEED_UV(0), 26);
@@ -742,16 +793,24 @@ begin
               v.power_cut := i_pc and b(running);
               v.overspeed := b(vovr);
               v.ats := ats_out;
-              if calib or not vyel then
+              if calib then
                 v.aspect := A_GREEN;
-              else
+              elsif mode_r = M_DEPART or mode_r = M_SCORE or mode_r = M_RESULT then
+                v.aspect := A_RED;                       -- R142: standing
+              elsif vyel then
                 v.aspect := A_YELLOW;
+              elsif curve_warn(i_pos) then
+                v.aspect := A_CURVE;
+              else
+                v.aspect := A_GREEN;
               end if;
               if not calib then
-                if vyel then
+                if mode_r = M_APPROACH then
                   v.limit_bcd := LIM_YEL_B;
-                else
+                elsif vcur then
                   v.limit_bcd := LIM_GREEN_B;
+                else
+                  v.limit_bcd := LIM_STR_B;
                 end if;
                 v.time_bcd := clk_r;
                 v.time_late := late_r;
@@ -773,6 +832,8 @@ begin
                   v.banner := BN_EMERGENCY;
                 elsif mode_r = M_APPROACH then
                   v.banner := BN_BRAKE_ZONE;
+                elsif vyel then
+                  v.banner := BN_STATION_AHEAD;          -- R139
                 else
                   v.banner := BN_NONE;
                 end if;

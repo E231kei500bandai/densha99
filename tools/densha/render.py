@@ -273,7 +273,7 @@ def frame_setup(view, p=tables.DEFAULT):
     blink = (view.frame_ctr >> 2) & 1
     # posture checks for the controller check screen (R20): two compares
     thr_ok = int((view.sw >> 10) & 0x3F == 0)
-    brk_ok = int(view.sw & 0x3FF == 0x3FF)
+    brk_ok = int(view.sw & 0x3FF == 0x3FE)       # R138
     derived = {"thr_ok": thr_ok, "brk_ok": brk_ok, "all_ok": thr_ok & brk_ok}
     cycles += 2
 

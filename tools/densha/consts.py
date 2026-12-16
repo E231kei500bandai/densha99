@@ -47,9 +47,14 @@ DRAG_UV = 250
 BRAKE_UV = (0, 2_002, 4_003, 7_005, 10_008, 13_010, 16_012, 19_015, 22_017)   # B0..B8
 EB_UV = 27_521
 POWER_UV = (0, 3_002, 5_004, 7_005, 9_007, 11_008, 13_010)                    # P0..P6
-POWER_CUTOUT_KMH = (0, 15, 30, 50, 70, 88, 100)
-LIMIT_GREEN_KMH = 95
+POWER_CUTOUT_KMH = (0, 15, 30, 50, 70, 95, 120)   # R140: P6 reaches the straight limit
+LIMIT_STRAIGHT_KMH = 120        # R140: by limit index 0 straight, 1 curve, 2 station caution
+LIMIT_GREEN_KMH = 95            # the curve limit (the old green limit)
 LIMIT_YELLOW_KMH = 45
+# the route's curves (mm, [start, end)): the 3D scenery's (tools/densha/gpu/tables.CURVED, 64 m
+# sections; tests/test_s3_consts.py holds them equal). Legs 1 and 3 have room for 2 sections only.
+CURVE_WARN_MM = 300_000         # R140 (4): the HUD's CURVE 95 from this far before a curve
+CURVES = ((458_752, 655_360), (1_769_472, 1_900_544), (2_818_048, 3_014_656), (4_194_304, 4_259_840))
 
 # ------------------------------------------------------- console (ruling R47)
 DEBOUNCE_CYCLES = 400_000       # 10 ms at CLK_PIX_HZ: an input must be stable this long
@@ -160,10 +165,13 @@ Platform = namedtuple("Platform", "start end stop_line stopping name")
 ROUTE = (
     Platform(0,         15_000,    0,         1, "HOBOKEN"),
     Platform(1_200_000, 1_360_000, 0,         0, "CASTLE POINT"),
-    Platform(2_250_000, 2_410_000, 2_400_000, 1, "STEVENS"),
+    Platform(2_250_000, 2_430_000, 2_400_000, 1, "STEVENS"),       # R145: ends 30 m past the line
     Platform(3_600_000, 3_760_000, 0,         0, "ELYSIAN"),
-    Platform(4_650_000, 4_810_000, 4_800_000, 1, "WEEHAWKEN"),
+    Platform(4_650_000, 4_830_000, 4_800_000, 1, "WEEHAWKEN"),
 )
+# R145 lengthened the stopping platforms by this past their old ends (10 m past the line);
+# the scenery's sections are laid out from the old ends, so nothing else on the route moves
+PLATFORM_EXT_MM = 20_000
 WHISTLE = (800_000, 3_200_000)  # one sign before each passed local
 
 # ------------------------------------------------------ game rules (Stage 3, R53)
@@ -171,9 +179,10 @@ WHISTLE = (800_000, 3_200_000)  # one sign before each passed local
 YELLOW_AT_MM = 600_000          # yellow aspect, 45 km/h, from this far before a stop line
 BRAKE_ZONE_MM = 150_000         # M_APPROACH and BRAKE ZONE! from here
 DOCK_MM = 2_000                 # |e| at most this: docking, err_bcd in cm
-TIER_PERFECT_MM = 300           # |e| <= 300: PERFECT (open-decisions §3.7)
-TIER_GREAT_MM = 1_000           # 301..1000 short: GREAT, past: LATE; beyond: SHORT / OVERRUN
-BUFFER_MM = 3_000               # e >= this: buffer collision (last leg), ATS latch (through station)
+TIER_PERFECT_MM = 9             # R146: |e| <= 9 (under 1 cm, the TV reads 0 cm): PERFECT
+TIER_GREAT_MM = 300             # R146: 10..300 either side: GREAT; beyond short: SHORT
+TIER_LATE_MM = 2_000            # R145: 301..2000 past: LATE; beyond: OVERRUN
+BUFFER_MM = 30_000              # R145: e >= this (the platform's end): the overrun ATS latch, any station
 HORN_WINDOW_MM = 200_000        # a whistle sign's horn window runs this far past the sign
 # frames (game steps)
 STAND_FRAMES = 60               # standing this long with a brake applied in M_APPROACH: judged
@@ -184,23 +193,24 @@ SCORE_HOLD = 180                # M_SCORE shows the result at least this long
 RESULT_HOLD = 180               # M_RESULT ignores BTNC this long
 # the clock, in tenths of a second (time_bcd is M:SS.T)
 TENTH_CYCLES = 4_000_000        # phase accumulator: += FRAME_CYCLES per running frame
-LEG_TENTHS = (1_460, 1_460)     # scheduled running time of each leg (reference drive: 0.6 s early)
+LEG_TENTHS = (1_470, 1_470)     # R143: the pilot under R140 (126.7 s, 126.3 s) + 20 s
 LATE_MAX_TENTHS = 900           # 1:30.0 late: TIME OVER
 ONTIME_TENTHS = 20              # within 2.0 s of the schedule at the first standing frame
 TICKS_PER_STEP = 16             # credited / debited tenths applied per frame (M_DEPART, M_SCORE)
 # score; tiers in the order PERFECT, GREAT, LATE, SHORT, OVERRUN (banner_t order)
 TIER_PTS = (10_000, 5_000, 2_000, 0, 0)
 TIER_TENTHS = (100, 50, 0, -50, -100)
-PTS_ONTIME = 3_000
+PTS_EARLY_PER_S = 100           # R143: per whole second early at the stand
+EARLY_CAP_S = 30
 PTS_SMOOTH = 2_000              # a leg with no gap-on-apply, no EB dump while moving, no ATS
 PTS_HORN = 100                  # per whistle sign sounded in its window
 PTS_ATS = 1_000                 # taken per ATS trip, saturating at 0
-RANK_PTS = (28_000, 20_000, 12_000, 5_000)    # rank A..D from at least these; else E
+RANK_PTS = (26_000, 18_500, 11_000, 4_500)    # rank A..D from at least these; else E (R143: x 28,200 / 30,200)
 # speed thresholds in UV, indexed by aspect (A_GREEN, A_YELLOW); each is the least vel
 # whose displayed km/h ((vel * KMH_FROM_UV_K) >> 32) exceeds the limit (overspeed) or
 # reaches limit + 5 (ATS); tests/test_s3_consts.py proves them
-OVERSPEED_UV = (28_973_148, 13_882_967)
-ATS_UV = (30_180_362, 15_090_181)
+OVERSPEED_UV = (36_518_238, 28_973_148, 13_882_967)    # by limit index (straight, curve, station)
+ATS_UV = (37_725_453, 30_180_362, 15_090_181)
 
 # ---------------------------------------------------------------- colours
 # 12-bit 0xRGB, from docs/direction.md §2-3 unless noted.
@@ -269,14 +279,14 @@ A_WHITE, A_CYAN, A_GREY, A_DIM, A_GREEN, A_YELLOW, A_RED, A_GOLD, A_SHADOW, A_OR
 HUD_PALETTE = (0xEFF, 0x0DF, 0x9AB, 0x445, 0x0E4, 0xFE0, 0xF22, 0xFC2, 0x112, 0xF80,
                0x000, 0x000, 0x000, 0x000, 0x000, 0x000)
 
-ASPECT_ATTRS = (A_GREEN, A_YELLOW, A_RED)
+ASPECT_ATTRS = (A_GREEN, A_YELLOW, A_RED, A_YELLOW)   # A_CURVE in amber on the flat HUD (R140)
 
 # ---- the driving screen (every mode except M_CALIB)
 HUD_DRIVE = (
     # visor, line 1: signal lamp and aspect, service name, clock
     TextLine(14, 1, (
         Field(1, (Lamp(),), AttrSel("aspect", ASPECT_ATTRS), None, 0, 0),
-        Field(3, (Sel("aspect", ("CLEAR  ", "CAUTION", "STOP   ")),),
+        Field(3, (Sel("aspect", ("CLEAR  ", "CAUTION", "STOP   ", "CURVE  ")),),
               AttrSel("aspect", ASPECT_ATTRS), None, 0, 0),
         Field(16, (Txt("STEVENS EXPRESS"),), A_CYAN, None, 0, 0),
         Field(37, (Txt("TIME"),), A_GREY, None, 0, 0),
@@ -301,8 +311,8 @@ HUD_DRIVE = (
         Field(25, tuple(Notch("b_notch", i) for i in range(8)), A_RED, None, 0, 0),
         Field(34, (Txt("B"), Dig("b_notch", 0, -1)), A_RED, None, 0, 0),
         Field(38, (Txt("EB"),), A_RED, En("eb_dump", 1), 1, 0),
-        Field(42, (Txt("LIMIT"),), A_GREY, None, 0, 0),
-        Field(48, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), A_YELLOW, None, 0, 0),
+        Field(41, (Txt("LIMIT"),), A_GREY, None, 0, 0),
+        Field(47, (Dig("limit_bcd", 2, 2), Dig("limit_bcd", 1, 2), Dig("limit_bcd", 0, -1)), A_YELLOW, None, 0, 0),
     )),
     # shelf, line 2 (4x): distance and speed
     TextLine(524, 2, (
@@ -344,6 +354,7 @@ BANNERS = (                     # indexed by banner_t; BN_NONE draws nothing
     Banner("EMERGENCY BRAKE!", A_RED, 1),
     Banner("ATS BRAKE!", A_RED, 1),
     Banner("TIME OVER", A_RED, 0),
+    Banner("STATION AHEAD", A_YELLOW, 0),
 )
 
 # ---- the controller check screen (M_CALIB; direction §4, ruling R20)
@@ -378,7 +389,7 @@ HUD_CALIB = (
         Field(3, (Txt("BRAKES"),), A_WHITE, None, 0, 0),
         Field(13, (Txt("SW9-0"),), A_GREY, None, 0, 0),
         Field(22, (Txt("["),), A_GREY, None, 0, 0),
-        Field(23, tuple(Rcp(b, 1) for b in range(9, -1, -1)), A_WHITE, None, 0, 0),
+        Field(23, tuple(Rcp(b, 1 if b else 0) for b in range(9, -1, -1)), A_WHITE, None, 0, 0),
         Field(33, (Txt("]"),), A_GREY, None, 0, 0),
         Field(35, (Sel("brk_ok", ("[ NG ]", "[ OK ]")),), AttrSel("brk_ok", (A_RED, A_GREEN)),
               None, 0, 0),
@@ -388,7 +399,7 @@ HUD_CALIB = (
     TextLine(CALIB_RECEPTOR_Y0, 2, (
         Field(2, tuple(Rcp(b, 0) for b in range(15, 9, -1)), A_WHITE, None, 0, 1),
         Field(9, tuple(Rcp(b, 1) for b in range(9, 1, -1)), A_WHITE, None, 0, 1),
-        Field(18, (Rcp(1, 1), Rcp(0, 1)), A_WHITE, None, 0, 1),
+        Field(18, (Rcp(1, 1), Rcp(0, 0)), A_WHITE, None, 0, 1),       # R138
     )),
     TextLine(328, 1, (
         Field(4, (Txt("THROTTLE (P0)"),), A_GREY, None, 0, 0),

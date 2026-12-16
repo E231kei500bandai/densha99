@@ -72,11 +72,14 @@ def _sections():
     n = (1 << 24) >> G.SECTION_LOG2
     kind = [G.SEC_OUTSKIRTS] * n
     pfs = C.ROUTE
+
+    def end_of(pf):                 # the layout end: before R145's longer stopping platforms
+        return pf.end - (C.PLATFORM_EXT_MM if pf.stop_line > 0 else 0)
     for a, b in zip(pfs[:-1], pfs[1:]):
         for k in range(n):
             d = k << G.SECTION_LOG2
-            if a.end <= d < b.start:
-                if d < a.end + G.OUTSKIRTS_LEN:
+            if end_of(a) <= d < b.start:
+                if d < end_of(a) + G.OUTSKIRTS_LEN:
                     kind[k] = G.SEC_OUTSKIRTS
                 elif d + sec > b.start - G.BLOCKS_LEN:
                     kind[k] = G.SEC_BLOCKS
@@ -84,7 +87,7 @@ def _sections():
                     kind[k] = G.SEC_HOUSES
     for pf in pfs:
         k0 = max(pf.start - sec, 0) >> G.SECTION_LOG2
-        k1 = (pf.end + sec) >> G.SECTION_LOG2
+        k1 = (end_of(pf) + sec) >> G.SECTION_LOG2
         for k in range(k0, min(k1 + 1, n)):
             kind[k] = G.SEC_STATION
     curved = [0] * n

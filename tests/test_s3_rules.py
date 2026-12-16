@@ -15,8 +15,8 @@ from densha import game_cases as GC
 from densha.view import Mode, Banner, Aspect, Jingle
 
 STOP0, STOP1 = 2_400_000, 4_800_000
-B1, B4, EB = 0x0200, 0x03C0, 0x0003
-P5 = 0xF800
+B1, B4, EB = 0x0200, 0x03C0, 0x0001          # R138: EB fired is SW1 down, SW0 up
+P5 = 0x7C00                                   # R138: SW10..14
 
 
 def play(seq):
@@ -48,8 +48,8 @@ def leg1_seq(e0=0):
 # ------------------------------------------------------------------- modes
 def test_reference_constants():
     assert G.STOPS == (STOP0, STOP1) and G.LAST_LEG == 1
-    assert G.LATE_MAX_BCD == 0x1300 and G.ONTIME_BCD == 0x0020
-    assert G.tenths_bcd(1460) == 0x2260 and G.tenths_bcd(5999) == 0x9599
+    assert G.LATE_MAX_BCD == 0x1300
+    assert G.tenths_bcd(1470) == 0x2270 and G.tenths_bcd(5999) == 0x9599
 
 
 def test_calibration_start_needs_posture_and_a_new_press():
@@ -69,7 +69,7 @@ def test_button_held_through_reset_does_not_start():
 
 
 def test_calibration_view_and_controls():
-    r = play(GC.Seq().i(sw=0x03DF).i(sw=G.POSTURE))
+    r = play(GC.Seq().i(sw=0x03DD).i(sw=G.POSTURE))       # SW5 down, EB fired (R138)
     o0, o1 = r[0][1], r[1][1]
     assert o0.ctl == (0, 1, 0, 0)                 # run_en, pos_clr, ats, strobe
     assert o0.view.gap_mask == 0 and o0.view.b_notch == 7 and o0.view.eb_dump == 1
@@ -88,8 +88,8 @@ def test_departure_is_120_frames_and_the_shutter_opens():
     wipes = [x[1].view.wipe for x in r[d0:d0 + 62]]
     assert wipes[:3] == [0, 10, 20] and wipes[60] == 600 and wipes[61] == 600
     assert r[d0][1].ctl == (0, 0, 0, 1) and r[d0 + 120][1].ctl == (1, 0, 0, 1)
-    # the leg's 146.0 s were credited 16 a frame during M_DEPART: 2:26.0 at M_RUN
-    assert r[d0 + 120][1].view.time_bcd == 0x2260 and r[d0 + 120][0].pend == 0
+    # the leg's 147.0 s were credited 16 a frame during M_DEPART: 2:27.0 at M_RUN
+    assert r[d0 + 120][1].view.time_bcd == 0x2270 and r[d0 + 120][0].pend == 0
 
 
 def test_btnc_means_nothing_while_driving_and_scoring():
@@ -142,12 +142,13 @@ def test_a_missing_or_reset_step_in_every_mode():
 
 
 # ------------------------------------------------------------------- tiers
-TIERS = [  # e mm, tier banner, tier points (hand: §3.7 in mm, R53 change 1)
-    (-1001, Banner.BN_SHORT, 0), (-1000, Banner.BN_GREAT, 5000),
-    (-301, Banner.BN_GREAT, 5000), (-300, Banner.BN_PERFECT, 10000),
-    (300, Banner.BN_PERFECT, 10000), (301, Banner.BN_LATE, 2000),
-    (1000, Banner.BN_LATE, 2000), (1001, Banner.BN_OVERRUN, 0),
-    (2999, Banner.BN_OVERRUN, 0), (3000, Banner.BN_OVERRUN, 0),
+TIERS = [  # e mm, tier banner, tier points (hand: R146 and R145 in mm, R53 change 1)
+    (-301, Banner.BN_SHORT, 0), (-300, Banner.BN_GREAT, 5000),
+    (-10, Banner.BN_GREAT, 5000), (-9, Banner.BN_PERFECT, 10000),
+    (9, Banner.BN_PERFECT, 10000), (10, Banner.BN_GREAT, 5000),
+    (300, Banner.BN_GREAT, 5000), (301, Banner.BN_LATE, 2000),
+    (2000, Banner.BN_LATE, 2000), (2001, Banner.BN_OVERRUN, 0),
+    (29_999, Banner.BN_OVERRUN, 0), (30_000, Banner.BN_OVERRUN, 0),
 ]
 
 
@@ -157,34 +158,30 @@ def test_tier_boundaries_leg0(e, banner, pts):
     r = play(s)
     st, out = r[-1]
     assert st.mode == Mode.M_SCORE and out.view.banner == banner
-    # arrival is early by far more than 2.0 s: no on-time bonus; clean leg: smooth +2000
+    # arrival is early by far more than 30 s: the capped bonus +3000 (R143); clean: +2000
     ok = banner in (Banner.BN_PERFECT, Banner.BN_GREAT, Banner.BN_LATE)
-    assert st.score == pts + (2000 if ok and e < 3000 else 0)
+    assert st.score == pts + (2000 + 3000 if ok else 0)
     assert r[-2][0].mode == Mode.M_APPROACH       # 59 standing steps were not enough
 
 
-@pytest.mark.parametrize("e,banner", [(2999, Banner.BN_OVERRUN), (3000, Banner.BN_BUFFER_COLLISION)])
-def test_buffer_at_the_last_station(e, banner):
+@pytest.mark.parametrize("e,latch", [(29_999, 0), (30_000, 1)])
+def test_no_buffer_at_the_last_station(e, latch):
+    # R145: the last station is overrun as the first; the latch at the platform's end
     s = leg1_seq()
     s.i(sw=0, vel=5000, pos=STOP1 + e).i(sw=0, vel=5000, pos=STOP1 + e).mark("crash")
-    r = play(s)
-    st, out = r[-1]
-    if banner == Banner.BN_BUFFER_COLLISION:
-        assert st.mode == Mode.M_RESULT and out.view.banner == banner
-        assert out.view.rank == 4 and out.view.fx_flash == 1 and out.view.fx_shake == 1
-        assert out.ctl.run_en == 0 and out.snd.jingle == Jingle.J_FAIL
-    else:
-        assert st.mode == Mode.M_APPROACH
+    st, out = play(s)[-1]
+    assert st.mode == Mode.M_APPROACH and st.crash == 0 and out.view.fx_flash == 0
+    assert (st.ovl, out.ctl.ats_brake) == (latch, latch)
 
 
 def test_through_station_overrun_latches_the_ats_brake_without_penalty():
     s = GC.Seq().to_run()
     s.i(sw=P5, vel=3_000_000, pos=STOP0 - 10_000)      # M_APPROACH entry (40 km/h is 12 M UV)
-    s.i(sw=0, vel=3_000_000, pos=STOP0 + 2_999)        # not yet
-    s.i(sw=0, vel=3_000_000, pos=STOP0 + 3_000).mark("latch")
-    s.i(sw=0, vel=1_000_000, pos=STOP0 + 4_000)
-    s.i(sw=0, vel=0, pos=STOP0 + 4_100).mark("stood")  # no notch: the latch is the brake
-    s.stand(STOP0 + 4_100, C.STAND_FRAMES - 1, sw=0).mark("score")
+    s.i(sw=0, vel=3_000_000, pos=STOP0 + 29_999)       # not yet (R145: the platform's end)
+    s.i(sw=0, vel=3_000_000, pos=STOP0 + 30_000).mark("latch")
+    s.i(sw=0, vel=1_000_000, pos=STOP0 + 31_000)
+    s.i(sw=0, vel=0, pos=STOP0 + 31_100).mark("stood")  # no notch: the latch is the brake
+    s.stand(STOP0 + 31_100, C.STAND_FRAMES - 1, sw=0).mark("score")
     r = play(s)
     la = s.marks["latch"]
     assert r[la - 2][1].ctl.ats_brake == 0 and r[la - 1][1].ctl.ats_brake == 1
@@ -207,7 +204,7 @@ def test_standing_with_the_brakes_released_is_never_judged():
     assert all(x[0].mode == Mode.M_APPROACH for x in r[:s.marks["judged"] - 1][-361:])
     assert r[s.marks["59"] - 1][0].stand == 59
     st, out = r[s.marks["judged"] - 1]
-    assert st.mode == Mode.M_SCORE and out.view.banner == Banner.BN_PERFECT
+    assert st.mode == Mode.M_SCORE and out.view.banner == Banner.BN_GREAT     # 4 cm: R146
     assert out.view.err_bcd == 0x004 and out.view.dock == 1
 
 
@@ -218,10 +215,12 @@ def test_the_emergency_brake_counts_as_a_brake():
 
 # ------------------------------------------------------------------ readouts
 @pytest.mark.parametrize("e,err_bcd,dock,over", [
-    (-40, 0x004, 1, 0), (300, 0x030, 1, 1), (301, 0x031, 1, 1), (-2000, 0x200, 1, 0),
-    (2000, 0x200, 1, 1), (-2001, 0x999, 0, 0), (-8000, 0x999, 0, 0), (0, 0x000, 1, 0),
-    (1, 0x001, 1, 1), (-9, 0x001, 1, 0), (-10, 0x001, 1, 0), (-11, 0x002, 1, 0)])
-def test_err_cm_is_the_ceiling_and_saturates_off_the_dock(e, err_bcd, dock, over):
+    (-40, 0x004, 1, 0), (300, 0x030, 1, 1), (309, 0x030, 1, 1), (310, 0x031, 1, 1),
+    (-2000, 0x200, 1, 0), (2000, 0x200, 1, 1), (-2001, 0x999, 0, 0), (-8000, 0x999, 0, 0),
+    (0, 0x000, 1, 0), (1, 0x000, 1, 1), (-9, 0x000, 1, 0), (9, 0x000, 1, 1),
+    (-10, 0x001, 1, 0), (-19, 0x001, 1, 0), (-20, 0x002, 1, 0)])
+def test_err_cm_is_the_floor_and_saturates_off_the_dock(e, err_bcd, dock, over):
+    # R146: rounded down, so the TV reads 0 cm exactly on a PERFECT (|e| <= 9 mm)
     s = GC.Seq().to_run().i(sw=B1, pos=STOP0 + e)       # enters M_APPROACH
     v = play(s)[-1][1].view
     assert (v.err_bcd, v.dock, v.err_over) == (err_bcd, dock, over)
@@ -235,23 +234,44 @@ def test_metres_to_go_is_the_floor(dist, bcd):
 
 
 def test_cruising_readouts_are_zero_off_the_approach():
-    v = play(GC.Seq().to_run().i(sw=P5, pos=500_000, vel=85 * C.UV_PER_KMH))[-1][1].view
-    assert (v.err_bcd, v.dock, v.err_over, v.dist_bcd) == (0, 0, 0, 0x1900)
-    assert v.speed_bcd == 0x085 and v.limit_bcd == 0x95 and v.aspect == Aspect.A_GREEN
+    v = play(GC.Seq().to_run().i(sw=P5, pos=100_000, vel=85 * C.UV_PER_KMH))[-1][1].view
+    assert (v.err_bcd, v.dock, v.err_over, v.dist_bcd) == (0, 0, 0, 0x2300)
+    assert v.speed_bcd == 0x085 and v.limit_bcd == 0x120 and v.aspect == Aspect.A_GREEN
 
 
-@pytest.mark.parametrize("dist,aspect,limit", [(600_001, Aspect.A_GREEN, 0x95),
-                                               (600_000, Aspect.A_YELLOW, 0x45)])
-def test_the_yellow_signal(dist, aspect, limit):
-    v = play(GC.Seq().to_run().i(sw=0, pos=STOP0 - dist))[-1][1].view
+# R140: curve 1 runs 1 769 472 .. 1 900 544 mm; its warning starts 300 m before it.
+# STOP0 - 600 000 = 1 800 000 is on it: the caution and the curve overlap there.
+@pytest.mark.parametrize("pos,aspect,limit", [
+    (1_469_471, Aspect.A_GREEN, 0x120), (1_469_472, Aspect.A_CURVE, 0x120),
+    (1_769_471, Aspect.A_CURVE, 0x120), (1_769_472, Aspect.A_CURVE, 0x95),
+    (1_799_999, Aspect.A_CURVE, 0x95), (1_800_000, Aspect.A_YELLOW, 0x95),
+    (1_900_543, Aspect.A_YELLOW, 0x95), (1_900_544, Aspect.A_YELLOW, 0x120)])
+def test_curves_and_the_yellow_signal(pos, aspect, limit):
+    v = play(GC.Seq().to_run().i(sw=0, pos=pos))[-1][1].view
     assert (v.aspect, v.limit_bcd, v.mode) == (aspect, limit, Mode.M_RUN)
+    assert v.banner == (Banner.BN_STATION_AHEAD if aspect == Aspect.A_YELLOW else Banner.BN_NONE)
+
+
+def test_the_limit_is_45_only_in_the_brake_zone():
+    v = play(GC.Seq().to_run().i(sw=B1, pos=STOP0 - 150_000))[-1][1].view
+    assert (v.mode, v.limit_bcd, v.aspect) == (Mode.M_APPROACH, 0x45, Aspect.A_YELLOW)
+
+
+def test_the_signal_is_red_while_standing():
+    # R142: red through the departure, the score and the result
+    s = leg1_seq()
+    r = play(s)
+    assert r[s.marks["depart"] - 1][1].view.aspect == Aspect.A_RED
+    assert r[s.marks["score0"] - 1][1].view.aspect == Aspect.A_RED
+    assert r[s.marks["run"] - 1][1].view.aspect == Aspect.A_GREEN
 
 
 @pytest.mark.parametrize("dist,mode", [(150_001, Mode.M_RUN), (150_000, Mode.M_APPROACH)])
 def test_the_brake_zone(dist, mode):
     st, out = play(GC.Seq().to_run().i(sw=0, pos=STOP0 - dist))[-1]
     assert st.mode == mode
-    assert out.view.banner == (Banner.BN_BRAKE_ZONE if mode == Mode.M_APPROACH else Banner.BN_NONE)
+    assert out.view.banner == (Banner.BN_BRAKE_ZONE if mode == Mode.M_APPROACH
+                               else Banner.BN_STATION_AHEAD)
 
 
 # ----------------------------------------------------------- clock
@@ -259,14 +279,14 @@ def test_the_clock_ticks_on_the_phase_accumulator():
     s = GC.Seq().to_run().i(6, sw=0, pos=1000).mark("t6").i(sw=0, pos=1000).mark("t7")
     r = play(s)
     # 6 x 663 168 = 3 979 008 < 4 000 000: no tick; 7 x = 4 642 176: one tick
-    assert r[s.marks["t6"] - 1][1].view.time_bcd == 0x2260
-    assert r[s.marks["t7"] - 1][1].view.time_bcd == 0x2259
+    assert r[s.marks["t6"] - 1][1].view.time_bcd == 0x2270
+    assert r[s.marks["t7"] - 1][1].view.time_bcd == 0x2269
     assert r[s.marks["t7"] - 1][0].acc == 642_176
 
 
 def ontime_seq(n_run, e=0):
     """n_run running steps up to and including the first standing step: the arrival
-    snapshot is 1460 - floor(n_run * 663168 / 4e6) tenths (negative: late)."""
+    snapshot is 1470 - floor(n_run * 663168 / 4e6) tenths (negative: late)."""
     s = GC.Seq().to_run()
     s.i(n_run - 2, sw=0, pos=1000)
     s.i(sw=B1, pos=STOP0 + e).mark("snap")       # M_APPROACH entry, then the snapshot
@@ -274,30 +294,35 @@ def ontime_seq(n_run, e=0):
     return s
 
 
-@pytest.mark.parametrize("n_run,late,arr,ontime", [
-    (8685, 0, 0x0021, 0),   # floor(8685 x 0.165792) = 1439: 2.1 s early
-    (8686, 0, 0x0020, 1),   # 1440: 2.0 s early, on time
-    (8927, 1, 0x0020, 1),   # 1480: 2.0 s late, on time
-    (8933, 1, 0x0021, 0),   # 1481: 2.1 s late
-])
-def test_on_time_window(n_run, late, arr, ontime):
+EARLY = [  # n_run, late, arr, bonus (R143: 100 a whole second early, at most 30 s)
+    (7057, 0, 0x0301, 3000),   # floor(7057 x 0.165792) = 1169: 30.1 s early, capped
+    (7058, 0, 0x0300, 3000),   # 1170: 30.0 s
+    (7064, 0, 0x0299, 2900),   # 1171: 29.9 s: 29 whole seconds
+    (8807, 0, 0x0010, 100),    # 1460: 1.0 s
+    (8813, 0, 0x0009, 0),      # 1461: 0.9 s
+    (8873, 1, 0x0001, 0),      # 1471: 0.1 s late
+]
+
+
+@pytest.mark.parametrize("n_run,late,arr,bonus", EARLY)
+def test_early_bonus(n_run, late, arr, bonus):
     s = ontime_seq(n_run)
     r = play(s)
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and st.arr == arr
     assert r[s.marks["snap"]][0].late == late            # the clock's side at the snapshot
-    assert st.score == 10_000 + 2_000 + (3_000 if ontime else 0)
+    assert st.score == 10_000 + 2_000 + bonus
 
 
-def test_on_time_needs_a_good_stop():
+def test_early_bonus_needs_a_good_stop():
     st = play(ontime_seq(8686, e=-1500))[-1][0]
     assert st.tier == G.SHORT and st.score == 0
 
 
 def test_time_over_at_ninety_seconds_late():
-    # 1460 + 900 = 2360 ticks: first at running step ceil(2360 x 4e6 / 663168) = 14 235;
-    # the 14 234th has floor(14234 x 0.165792) = 2359 (1:29.9 late)
-    s = GC.Seq().to_run().i(14_234, sw=0, pos=1000).mark("899").i(sw=0, pos=1000).mark("900")
+    # 1470 + 900 = 2370 ticks: first at running step ceil(2370 x 4e6 / 663168) = 14 296;
+    # the 14 295th has floor(14295 x 0.165792) = 2369 (1:29.9 late)
+    s = GC.Seq().to_run().i(14_295, sw=0, pos=1000).mark("899").i(sw=0, pos=1000).mark("900")
     r = play(s)
     a, b = r[s.marks["899"] - 1], r[s.marks["900"] - 1]
     assert a[0].mode == Mode.M_RUN and (a[0].late, a[0].clk) == (1, 0x1299)
@@ -312,26 +337,26 @@ def test_tier_seconds_then_early_discarded_at_departure():
     before = r[sc][0].clk
     after = r[sc + 179][0].clk                     # +10.0 s credited 16 a frame
     # 61 running steps to the judging step: floor(61 x 0.165792) = 10 ticks
-    assert r[sc][0].late == 0 and before == 0x2250
-    assert after == 0x2350
-    assert r[s.marks["run"] - 1][1].view.time_bcd == 0x2260       # earliness gone
+    assert r[sc][0].late == 0 and before == 0x2260
+    assert after == 0x2360
+    assert r[s.marks["run"] - 1][1].view.time_bcd == 0x2270       # earliness gone
 
 
 def test_lateness_is_carried():
-    s = ontime_seq(10_000)                         # floor(10000 x 0.165792) = 1657: late 19.7
+    s = ontime_seq(10_000)                         # floor(10000 x 0.165792) = 1657: late 18.7
     s.i(C.SCORE_HOLD, sw=B1, pos=STOP0).depart(pos=STOP0)
     r = play(s)
     # 60 standing steps, the snapshot is the first: 10 059 running steps, 1667 ticks,
-    # late 20.7; +10.0 s: late 10.7; then 146.0 s credited: 2:15.3 early
+    # late 19.7; +10.0 s: late 9.7; then 147.0 s credited: 2:17.3 early
     sc = [x[0].mode for x in r].index(Mode.M_SCORE)
-    assert (r[sc][0].late, r[sc][0].clk) == (1, 0x0207)
-    assert r[-1][1].view.time_bcd == 0x2153 and r[-1][1].view.time_late == 0
+    assert (r[sc][0].late, r[sc][0].clk) == (1, 0x0197)
+    assert r[-1][1].view.time_bcd == 0x2173 and r[-1][1].view.time_late == 0
 
 
 def test_a_debit_at_the_station_can_end_the_game():
     # SHORT stop (-5.0 s) at 1:27.0 late: 1:32.0 after the debit: TIME OVER at the hold's end
-    # 1460 + 870 = 2330 ticks at the judging step: first n = ceil(2330 x 4e6 / 663168)
-    n = -(-2330 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
+    # 1470 + 870 = 2340 ticks at the judging step: first n = ceil(2340 x 4e6 / 663168)
+    n = -(-2340 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
     s = ontime_seq(n, e=-1500)
     s.i(C.SCORE_HOLD, sw=B1, pos=STOP0 - 1500)
     r = play(s)
@@ -341,12 +366,12 @@ def test_a_debit_at_the_station_can_end_the_game():
 
 
 def finished_late_seq(e1):
-    """Leg 0 PERFECT and clean, far early (12 000); leg 1 judged at STOP1 + e1 (mm) with
+    """Leg 0 PERFECT and clean, far early (15 000); leg 1 judged at STOP1 + e1 (mm) with
     the clock at 1:27.0 late. Leg 0 ran 61 steps: 10 ticks, acc 453 248 carried. Leg 1:
-    the first k with 453 248 + k x 663 168 >= 2 330 x 4e6 is 14 054 (1460 + 870 = 2330
+    the first k with 453 248 + k x 663 168 >= 2 340 x 4e6 is 14 114 (1470 + 870 = 2340
     ticks); k - 59 running steps to the first standing step."""
     s = leg1_seq()
-    s.i(14_054 - 59 - 2, sw=0, pos=STOP0)
+    s.i(14_114 - 59 - 2, sw=0, pos=STOP0)
     s.i(sw=B1, pos=STOP1 + e1).stand(STOP1 + e1).mark("judged")
     s.i(C.SCORE_HOLD, sw=B1, pos=STOP1 + e1).mark("end")
     return s
@@ -363,12 +388,12 @@ def test_a_finished_course_is_never_time_over():
     assert (st.late, st.clk) == (1, 0x1320)
     assert st.mode == Mode.M_RESULT and r[-2][0].mode == Mode.M_SCORE
     assert out.view.banner == Banner.BN_SHORT and st.tover == 0
-    assert st.score == 12_000 and out.view.rank == 2          # rank C keeps its band
+    assert st.score == 15_000 and out.view.rank == 2          # 11 000 <= 15 000 < 18 500
 
 
 def stand_then_brake_seq():
-    """Rolls to a stand with no brake at running step 8686 (2.0 s early: on time),
-    applies B1 300 steps later (8986: floor(8986 x 0.165792) = 1489, 2.9 s late).
+    """Rolls to a stand with no brake at running step 8686 (1440: 3.0 s early),
+    applies B1 300 steps later (8986: floor(8986 x 0.165792) = 1489, 1.9 s late).
     Not 20 s later: standing 600 steps would be judged by the ten-second rule."""
     s = GC.Seq().to_run()
     s.i(8686 - 3, sw=0, pos=1000)
@@ -384,16 +409,16 @@ def stand_then_brake_seq():
 def test_arrival_is_when_the_train_stands_not_when_the_brake_goes_on():
     s = stand_then_brake_seq()
     r = play(s)
-    assert r[s.marks["stood"] - 1][0].arr == 0x0020 and r[s.marks["stood"] - 1][0].late == 0
-    assert r[s.marks["brake"] - 1][0].clk == 0x0029 and r[s.marks["brake"] - 1][0].late == 1
+    assert r[s.marks["stood"] - 1][0].arr == 0x0030 and r[s.marks["stood"] - 1][0].late == 0
+    assert r[s.marks["brake"] - 1][0].clk == 0x0019 and r[s.marks["brake"] - 1][0].late == 1
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
-    assert st.arr == 0x0020 and st.score == 10_000 + 3_000 + 2_000
+    assert st.arr == 0x0030 and st.score == 10_000 + 300 + 2_000
 
 
 def restand_seq():
-    """Stands with B1 at 5 m short at step 8686 (on time), holds 30 steps, creeps 2, and
-    stands again at the line at step 8718 (floor(8718 x 0.165792) = 1445: 1.5 s early)."""
+    """Stands with B1 at 5 m short at step 8686 (3.0 s early), holds 30 steps, creeps 2, and
+    stands again at the line at step 8718 (floor(8718 x 0.165792) = 1445: 2.5 s early)."""
     s = GC.Seq().to_run()
     s.i(8686 - 2, sw=0, pos=1000)
     s.i(sw=B1, vel=1000, pos=STOP0 - 5000)               # entry, braking
@@ -408,16 +433,16 @@ def restand_seq():
 def test_arrival_is_taken_again_at_every_stand():
     s = restand_seq()
     r = play(s)
-    assert r[s.marks["first"] - 1][0].arr == 0x0020 and r[s.marks["first"] - 1][0].late == 0
-    assert r[s.marks["second"] - 1][0].arr == 0x0015 and r[s.marks["second"] - 1][0].late == 0
+    assert r[s.marks["first"] - 1][0].arr == 0x0030 and r[s.marks["first"] - 1][0].late == 0
+    assert r[s.marks["second"] - 1][0].arr == 0x0025 and r[s.marks["second"] - 1][0].late == 0
     st = r[-1][0]
-    assert st.mode == Mode.M_SCORE and st.arr == 0x0015
-    assert st.score == 10_000 + 3_000 + 2_000
+    assert st.mode == Mode.M_SCORE and st.arr == 0x0025
+    assert st.score == 10_000 + 200 + 2_000
 
 
 def last_stand_seq():
-    """The first stand on time as above; 260 creeping steps; the second stand at step
-    8976: floor(8976 x 0.165792) = 1488, 2.8 s late: no on-time bonus."""
+    """The first stand early as above; 260 creeping steps; the second stand at step
+    8976: floor(8976 x 0.165792) = 1488, 1.8 s late: no early bonus."""
     s = GC.Seq().to_run()
     s.i(8686 - 2, sw=0, pos=1000)
     s.i(sw=B1, vel=1000, pos=STOP0 - 5000).i(30, sw=B1, pos=STOP0 - 5000)
@@ -430,7 +455,7 @@ def test_arrival_on_time_needs_the_last_stand_on_time():
     r = play(last_stand_seq())
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
-    assert (st.arr, st.late, st.score) == (0x0028, 1, 12_000)
+    assert (st.arr, st.late, st.score) == (0x0018, 1, 12_000)
 
 
 def still_seq(n):
@@ -443,7 +468,8 @@ def test_ten_seconds_standing_without_a_brake_is_judged(n, mode):
     st, out = play(still_seq(n))[-1]
     assert st.mode == mode and st.stand == 0
     if mode == Mode.M_SCORE:
-        assert out.view.banner == Banner.BN_PERFECT and st.score == 12_000 and st.still == 0
+        # 4 cm short: GREAT (R146); far early: +3000
+        assert out.view.banner == Banner.BN_GREAT and st.score == 10_000 and st.still == 0
     else:
         assert st.still == 599
 
@@ -484,32 +510,46 @@ def test_the_braked_stand_judges_first():
     assert st.mode == Mode.M_SCORE                       # at 60, not 600
 
 
-@pytest.mark.parametrize("k,fx", [(0, 1), (59, 1), (60, 0), (179, 0)])
-def test_the_crash_effect_lasts_sixty_frames(k, fx):
-    st, out = play(crash_seq(k))[-1]
-    assert st.mode == Mode.M_RESULT and st.mtimer == k and st.crash == 1
-    assert (out.view.fx_flash, out.view.fx_shake) == (fx, fx)
-    assert out.view.banner == Banner.BN_BUFFER_COLLISION
-
-
 def crash_seq(k):
+    """Before R145 this crashed into the buffer; now it latches the ATS brake past the
+    platform's end and keeps driving: no crash, no effect."""
     s = leg1_seq()
-    s.i(sw=0, vel=5000, pos=STOP1 + 3000)                # M_APPROACH entry
-    s.i(sw=0, vel=5000, pos=STOP1 + 3000)                # crashes: M_RESULT, mtimer 0
-    return s.i(k, sw=0, pos=STOP1 + 3000)
+    s.i(sw=0, vel=5000, pos=STOP1 + 30_000)              # M_APPROACH entry
+    s.i(sw=0, vel=5000, pos=STOP1 + 30_000)              # latches
+    return s.i(k, sw=0, pos=STOP1 + 30_000)
+
+
+@pytest.mark.parametrize("k", [0, 57])
+def test_there_is_no_crash(k):
+    # standing under the latch is a braked stand: judged OVERRUN at the 60th step
+    st, out = play(crash_seq(k))[-1]
+    assert st.mode == Mode.M_APPROACH and st.crash == 0 and st.ovl == 1
+    assert (out.view.fx_flash, out.view.fx_shake) == (0, 0)
 
 
 # --------------------------------------------------------------------- ATS
-G_OVR, Y_OVR = 28_973_148, 13_882_967      # displayed km/h 96 and 46 from these (R22)
-G_ATS, Y_ATS = 30_180_362, 15_090_181      # 100 and 50
+# R140: the straight's limit 120, the curve's 95, the brake zone's 45
+G_OVR, C_OVR, Y_OVR = 36_518_238, 28_973_148, 13_882_967   # displayed 121, 96, 46 (R22)
+G_ATS, C_ATS, Y_ATS = 37_725_453, 30_180_362, 15_090_181   # 125, 100, 50
 
 
 @pytest.mark.parametrize("vel,ovr,trip", [(G_OVR - 1, 0, 0), (G_OVR, 1, 0),
                                           (G_ATS - 1, 1, 0), (G_ATS, 1, 1)])
-def test_ats_on_the_green(vel, ovr, trip):
+def test_ats_on_the_straight(vel, ovr, trip):
     st, out = play(GC.Seq().to_run().i(sw=0, vel=vel, pos=1000))[-1]
     assert (out.view.overspeed, out.snd.overspeed, out.ctl.ats_brake) == (ovr, ovr, trip)
     assert out.view.banner == (Banner.BN_ATS if trip else Banner.BN_NONE)
+
+
+@pytest.mark.parametrize("vel,ovr,trip", [(C_OVR - 1, 0, 0), (C_OVR, 1, 0),
+                                          (C_ATS - 1, 1, 0), (C_ATS, 1, 1)])
+def test_ats_on_a_curve(vel, ovr, trip):
+    # R140: the front of the train on curve 0 (458 752 .. 655 360 mm)
+    for pos in (458_752, 655_359):
+        st, out = play(GC.Seq().to_run().i(sw=0, vel=vel, pos=pos))[-1]
+        assert (out.view.overspeed, out.ctl.ats_brake, out.view.limit_bcd) == (ovr, trip, 0x95)
+    out = play(GC.Seq().to_run().i(sw=0, vel=C_ATS, pos=655_360))[-1][1]
+    assert (out.view.overspeed, out.ctl.ats_brake) == (0, 0)
 
 
 def test_ats_releases_when_no_longer_overspeed_and_costs_1000_once():
@@ -519,7 +559,7 @@ def test_ats_releases_when_no_longer_overspeed_and_costs_1000_once():
     s.i(sw=0, vel=G_OVR - 1, pos=STOP0 + 4000).mark("off")
     r = play(s)
     assert r[s.marks["on"] - 1][0].ats == 1 and r[s.marks["off"] - 1][0].ats == 0
-    assert r[s.marks["off"] - 1][0].score == 12_000 - 1_000
+    assert r[s.marks["off"] - 1][0].score == 15_000 - 1_000
 
 
 def test_ats_at_score_zero_stays_zero():
@@ -527,9 +567,11 @@ def test_ats_at_score_zero_stays_zero():
     assert st.ats == 1 and st.score == 0
 
 
-def test_yellow_before_the_zone_warns_but_does_not_trip():
+def test_the_caution_before_the_zone_is_advice_only():
+    # R140: from 600 m to the zone, 45 is advice: no overspeed, no ATS, the track's limit
     st, out = play(GC.Seq().to_run().i(sw=0, vel=Y_ATS + 10_000, pos=STOP0 - 300_000))[-1]
-    assert out.view.overspeed == 1 and st.ats == 0 and out.view.limit_bcd == 0x45
+    assert out.view.overspeed == 0 and st.ats == 0 and out.view.limit_bcd == 0x120
+    assert out.view.aspect == Aspect.A_YELLOW
 
 
 @pytest.mark.parametrize("vel,trip", [(Y_OVR - 1, 0), (Y_OVR, 1)])
@@ -564,16 +606,17 @@ def smooth_leg(words):
 
 
 def test_smooth_bonus():
-    assert smooth_leg([]) == 12_000
-    assert smooth_leg([(0x0280, 0)]) == 10_000                     # SW9+SW7 applied: gap
-    assert smooth_leg([(0x0380, 0), (0x0180, 0)]) == 12_000        # B3, SW9 released first
-    assert smooth_leg([(0xA000, 0)]) == 10_000                     # SW15+SW13: throttle gap
-    assert smooth_leg([(EB, 100)]) == 10_000                       # EB dump while moving
-    assert smooth_leg([(EB, 0)]) == 12_000                         # EB at rest
+    # every leg here is far early: +3000 (R143)
+    assert smooth_leg([]) == 15_000
+    assert smooth_leg([(0x0280, 0)]) == 13_000                     # SW9+SW7 applied: gap
+    assert smooth_leg([(0x0380, 0), (0x0180, 0)]) == 15_000        # B3, SW9 released first
+    assert smooth_leg([(0x1400, 0)]) == 13_000                     # SW10+SW12: throttle gap
+    assert smooth_leg([(EB, 100)]) == 13_000                       # EB dump while moving
+    assert smooth_leg([(EB, 0)]) == 15_000                         # EB at rest
 
 
-@pytest.mark.parametrize("score,rank", [(28_000, 0), (27_999, 1), (20_000, 1), (19_999, 2),
-                                        (12_000, 2), (11_999, 3), (5_000, 3), (4_999, 4), (0, 4)])
+@pytest.mark.parametrize("score,rank", [(26_000, 0), (25_999, 1), (18_500, 1), (18_499, 2),
+                                        (11_000, 2), (10_999, 3), (4_500, 3), (4_499, 4), (0, 4)])
 def test_rank_bands(score, rank):
     assert G.rank_of(score, 0, 0) == rank
     assert G.rank_of(score, 1, 0) == 4 and G.rank_of(score, 0, 1) == 4

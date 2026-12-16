@@ -381,7 +381,7 @@ R_TICK_MAJOR = 70
 R_ZONE_IN = 80                  # the overspeed zone and the track: R_ZONE_IN .. R_FACE
 R_HUB = 9                       # round 9 (R103): round 2's graded hub ...
 R_CAP = 3                       # ... and its small dark cap
-R_NEEDLE = 43                   # tip: inside the figures' ring (R80 item 11)
+R_NEEDLE = 74                   # tip: touches the minor ticks (R148, Master 12-16; was 43, R80 item 11)
 R_TAIL = 12
 R_FIG_IN = 48                   # every figure's nearest pixel to the hub: the needle never reaches them
 FIG_TRACK = 2                   # the figures' digits are set this much tighter than the type's advance
@@ -444,7 +444,7 @@ END_C = SINE[ANG_QUARTER >> 1]
 MARK_TIP, MARK_BASE, MARK_K = 82, 91, 36      # limit marker, seated in the bezel: px along its ray; half width K/64 a px
 NEEDLE_SHADOW = (2, 3)          # px, down and right
 NEEDLE_HW0 = 26                 # round 2's needle: half width at the hub, eighths of a px ...
-NEEDLE_TAPER = 48               # ... losing TAPER/1024 px of half width a px towards the tip
+NEEDLE_TAPER = 32               # ... losing TAPER/1024 px of half width a px towards the tip (R148: 0.9 px at the tip)
 
 # ----------------------------------------------------------------- colour tables
 # Round 7 (rulings R92, R93): THE FLAT RULE. Every colour the face draws is

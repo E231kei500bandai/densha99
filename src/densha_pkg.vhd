@@ -14,10 +14,11 @@ use ieee.numeric_std.all;
 package densha_pkg is
 
   type mode_t   is (M_CALIB, M_DEPART, M_RUN, M_APPROACH, M_SCORE, M_RESULT);
-  type aspect_t is (A_GREEN, A_YELLOW, A_RED);
+  type aspect_t is (A_GREEN, A_YELLOW, A_RED, A_CURVE);   -- A_CURVE: R140
   type banner_t is (BN_NONE, BN_CONTROLLER_READY, BN_READY_GO, BN_BRAKE_ZONE,
                     BN_PERFECT, BN_GREAT, BN_LATE, BN_SHORT, BN_OVERRUN,
-                    BN_BUFFER_COLLISION, BN_EMERGENCY, BN_ATS, BN_TIME_OVER);
+                    BN_BUFFER_COLLISION, BN_EMERGENCY, BN_ATS, BN_TIME_OVER,
+                    BN_STATION_AHEAD);                     -- R139
   type jingle_t is (J_NONE, J_DEPART, J_VICTORY, J_FAIL);
 
   type view_t is record                      -- everything a frame is drawn from
@@ -40,7 +41,7 @@ package densha_pkg is
     overspeed  : std_logic;
     ats        : std_logic;
     aspect     : aspect_t;
-    limit_bcd  : unsigned(7 downto 0);
+    limit_bcd  : unsigned(11 downto 0);                    -- R140: 120
     time_bcd   : unsigned(15 downto 0);
     time_late  : std_logic;
     score_bcd  : unsigned(23 downto 0);

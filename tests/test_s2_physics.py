@@ -32,9 +32,10 @@ def test_p1_from_rest_to_cutout():
 
 
 def test_p6_from_rest_to_cutout():
+    # R140: P6 cuts out at 120 (was 100)
     st, f = run_until(P.ZERO, 6, 0, lambda s: s.vel >= P.CUT_UV[6])
-    assert (f, st.vel, st.pos_q >> 16) == (2366, 30190160, 545197)
-    assert P.kmh(st.vel) == 100
+    assert (f, st.vel, st.pos_q >> 16) == (2839, 36225640, 784918)
+    assert P.kmh(st.vel) == 120
 
 
 def test_p6_from_rest_to_80():
@@ -68,12 +69,12 @@ def test_coast_ten_seconds_from_60():
 
 # ------------------------------------------------------------------- the step
 def test_vel_max_bound():
-    assert P.VEL_MAX == 30194509 and P.VEL_MAX < (1 << P.VEL_BITS)   # R49 (was 30194259)
+    assert P.VEL_MAX == 36230809 and P.VEL_MAX < (1 << P.VEL_BITS)   # R140 (R49: 30194509)
     st, top = P.ZERO, 0
     for _ in range(5000):
         st = P.step(st, 6, 0)
         top = max(top, st.vel)
-    assert top == 30194500 and top <= P.VEL_MAX and P.kmh(top) == 100   # R49 (was 30194250)
+    assert top == 36230800 and top <= P.VEL_MAX and P.kmh(top) == 120   # R140 (R49: 30194500)
 
 
 def test_every_notch_settles_at_its_cutout():
@@ -166,9 +167,9 @@ def test_display_agrees_with_thresholds():
 def test_display_whole_range():
     np = pytest.importorskip("numpy")
     # boundaries of the floor function, from exact integer arithmetic
-    first = [((k << 32) + C.KMH_FROM_UV_K - 1) // C.KMH_FROM_UV_K for k in range(102)]
+    first = [((k << 32) + C.KMH_FROM_UV_K - 1) // C.KMH_FROM_UV_K for k in range(122)]
     bad = 0
-    for k in range(101):
+    for k in range(121):
         if P.kmh(first[k]) != k or (first[k] and P.kmh(first[k] - 1) != k - 1):
             bad += 1
     assert bad == 0
@@ -182,7 +183,7 @@ def test_display_whole_range():
         worst += int((d != ref).sum())
         assert int(d[0]) >= prev and bool((np.diff(d) >= 0).all())
         prev = int(d[-1])
-    assert worst == 0 and prev == 100 == P.kmh(P.VEL_MAX)
+    assert worst == 0 and prev == 120 == P.kmh(P.VEL_MAX)
 
 
 def test_bcd_exhaustive():

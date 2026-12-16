@@ -22,27 +22,27 @@ def least_vel_displaying(k):
 
 
 def test_overspeed_is_the_displayed_speed_above_the_limit():
-    for idx, lim in ((0, C.LIMIT_GREEN_KMH), (1, C.LIMIT_YELLOW_KMH)):
+    for idx, lim in ((0, C.LIMIT_STRAIGHT_KMH), (1, C.LIMIT_GREEN_KMH), (2, C.LIMIT_YELLOW_KMH)):
         v = C.OVERSPEED_UV[idx]
         assert v == least_vel_displaying(lim + 1)
         assert P.kmh(v) == lim + 1 and P.kmh(v - 1) == lim
 
 
 def test_ats_is_the_displayed_speed_at_limit_plus_5():
-    for idx, lim in ((0, C.LIMIT_GREEN_KMH), (1, C.LIMIT_YELLOW_KMH)):
+    for idx, lim in ((0, C.LIMIT_STRAIGHT_KMH), (1, C.LIMIT_GREEN_KMH), (2, C.LIMIT_YELLOW_KMH)):
         v = C.ATS_UV[idx]
         assert v == least_vel_displaying(lim + 5)
         assert P.kmh(v) == lim + 5 and P.kmh(v - 1) == lim + 4
 
 
 def test_hand_values_of_the_thresholds():
-    # ceil((L + 1) * 2^32 / 14231): 46 -> 13 882 967, 96 -> 28 973 148, 50, 100
-    assert C.OVERSPEED_UV == (28_973_148, 13_882_967)
-    assert C.ATS_UV == (30_180_362, 15_090_181)
-    # P6 settles at a display of 100: it trips ATS on the green (R53, question 2)
-    assert P.kmh(P.CUT_UV[6]) == 100 and P.CUT_UV[6] >= C.ATS_UV[0]
-    # P5 (88) never shows overspeed on the green
-    assert P.kmh(P.TRAC_LIM_UV[5] + C.POWER_UV[5]) < 96
+    # ceil((L + 1) * 2^32 / 14231): 121, 96, 46 overspeed; 125, 100, 50 ATS (R140)
+    assert C.OVERSPEED_UV == (36_518_238, 28_973_148, 13_882_967)
+    assert C.ATS_UV == (37_725_453, 30_180_362, 15_090_181)
+    # R140: P6 settles at a display of 120, the straight's limit: no overspeed there
+    assert P.kmh(P.CUT_UV[6]) == 120 and P.CUT_UV[6] < C.OVERSPEED_UV[0]
+    # P5 settles at 95, the curve's limit: no overspeed on a curve
+    assert P.kmh(P.TRAC_LIM_UV[5] + C.POWER_UV[5]) == 95 < 96
 
 
 def test_the_yellow_signal_is_where_the_3d_world_puts_it():
@@ -50,7 +50,8 @@ def test_the_yellow_signal_is_where_the_3d_world_puts_it():
 
 
 def test_limit_bcd_matches_the_limits():
-    assert G.LIMIT_BCD == (P.bcd(C.LIMIT_GREEN_KMH, 8, 2), P.bcd(C.LIMIT_YELLOW_KMH, 8, 2))
+    assert G.LIMIT_BCD == tuple(P.bcd(k, 12, 3) for k in
+                                (C.LIMIT_STRAIGHT_KMH, C.LIMIT_GREEN_KMH, C.LIMIT_YELLOW_KMH))
 
 
 def test_route_has_two_legs_far_enough_apart():
@@ -70,11 +71,27 @@ def test_bounds_that_are_asserted_instead_of_clamped():
     assert max(C.LEG_TENTHS) + max(C.TIER_TENTHS) < 5999
     assert C.LATE_MAX_TENTHS - min(C.TIER_TENTHS) < 5999
     # the most one game can score fits six digits and 20 bits
-    best = len(G.STOPS) * (max(C.TIER_PTS) + C.PTS_ONTIME + C.PTS_SMOOTH) + \
-        len(C.WHISTLE) * C.PTS_HORN
+    best = len(G.STOPS) * (max(C.TIER_PTS) + C.PTS_EARLY_PER_S * C.EARLY_CAP_S
+                           + C.PTS_SMOOTH) + len(C.WHISTLE) * C.PTS_HORN
     assert best == 30_200 and best < 10 ** 6 and best < 1 << G.SCORE_BITS
     # the accumulator meets TENTH_CYCLES exactly only at a multiple of 31 250 running
     # frames, which no game reaches (TIME OVER first): >= and > are the same machine
     run_max = len(C.LEG_TENTHS) * ((max(C.LEG_TENTHS) + C.LATE_MAX_TENTHS + 1) * 4_000_000
                                    // C.FRAME_CYCLES + C.STAND_FRAMES)
     assert run_max < 31_250
+
+
+def test_the_rules_curves_are_the_sceneries():
+    """R140: the limit drops to 95 exactly where the 3D track curves."""
+    from densha.gpu import tables as T, consts as GPU_C
+    runs, k, n = [], 0, len(T.CURVED)
+    while k < n:
+        if T.CURVED[k]:
+            j = k
+            while j < n and T.CURVED[j]:
+                j += 1
+            runs.append((k << GPU_C.SECTION_LOG2, j << GPU_C.SECTION_LOG2))
+            k = j
+        else:
+            k += 1
+    assert tuple(runs) == C.CURVES

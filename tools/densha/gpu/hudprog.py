@@ -93,7 +93,7 @@ def flags(view, st):
     # the banner: shown, its size, its flash, its line (hud2.stamp_phase, _banner)
     b = st.ban
     shown, v, flash = hud2.stamp_phase(st, blink)
-    if b == Banner.BN_BRAKE_ZONE and not hud2.pop_on(view, st):
+    if b in hud2.POP_BANNERS and not hud2.pop_on(view, st):
         shown = False
     d.update(ban=b, shown=int(shown), slam=int(v == 2), flash=int(flash),
              band_on=int(b in hud2.ALARMS),
@@ -134,7 +134,7 @@ def _shapes(cond, fn, reg=None, at=(40, 41, 47)):
     return out
 
 
-SEL_FIELDS = {"aspect": 3, "leg": 2, "arrived": 2, "time_late": 2, "err_over": 2, "all_ok": 2,
+SEL_FIELDS = {"aspect": 4, "leg": 2, "arrived": 2, "time_late": 2, "err_over": 2, "all_ok": 2,
               "b_hot": 2, "overspeed": 2, "fig120": 2}
 
 
@@ -261,7 +261,7 @@ def build():
             shapes += _shapes(DRV + (("lamp_" + flag, on),),
                               lambda r, o=on: hud2.lamp(x0, hud2.LAMP_Y0, x1, hud2.LAMP_Y1, bool(o), lit))
     # the signal head, by aspect
-    for asp in range(3):
+    for asp in range(4):
         shapes += _shapes(DRV + (("aspect", asp),), lambda r, a=asp: hud2._signal(_view(aspect=Aspect(a))))
     # text: the lamp legends, then the drive items
     for label, flag, lit, bl, x0, x1 in hud2.LAMP_BOXES:
@@ -338,7 +338,7 @@ def _banner_program():
                     words.append(TextE(c0 + sc + (("flash", fl),), it, None, 0, (0, 0), "z", fill, v, 1))
             yl = hud2.stamp_y(b, mode) + hud2.SUB_DY
             lc = c0 + (("sub_on", 1),)
-            if cls == hud2.RESULT and b != Banner.BN_SHORT:
+            if cls == hud2.RESULT and b not in (Banner.BN_SHORT, Banner.BN_PERFECT):
                 toks = ERR_TOKS + (hud2.Sel("err_over", ("SHORT", "OVER")),)
                 it = hud2.item("T", 400, yl, toks, style=0xFFF, align="c")
                 lines += _texts(lc + (("dock", 1),), lambda r, it=it: [it])
@@ -412,7 +412,7 @@ def _calib_program():
             shapes += _shapes(CAL + ((ok, v),), lambda r, s=s, a=idx: s[a:a + n_bank])
         idx += n_bank
     for b in range(15, -1, -1):
-        want = 0 if b >= 10 else 1
+        want = 0 if (b >= 10 or b == 0) else 1      # R138: SW0 rests down
         for up in (0, 1):
             for bl in ((0, 1) if up != want else (None,)):
                 s, _ = parts(up << b, 0, 0, bl or 0)

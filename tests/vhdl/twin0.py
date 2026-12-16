@@ -1,6 +1,8 @@
-"""The Stage 0 twin exactly as tagged: tools/densha at densha99-stage0, extracted
-into the build dir and run in its own interpreter, so later edits to the live
-twin (Stage 0b) cannot move the reference the VHDL is held to.
+"""The flat twin the VHDL renderer is held to, run in its own interpreter. Until
+Stage 5d this was tools/densha exactly as tagged at densha99-stage0; Stage 5d
+changed the flat picture's rules (R138 to R146: the curve aspect, the three-digit
+limit, the posture), so it is now the live twin, whose flat frames
+tests/test_flat_pinned.py pins by hash.
 
 Drafted with generative AI (Claude Opus, Stage 1 coder session)."""
 import io
@@ -38,7 +40,12 @@ json.dump(out, open(sys.argv[2] + "stats.json", "w"), default=str)
 
 
 def tools_dir():
-    """tools/ of the tag, extracted once into build/stage0/tools."""
+    """The live twin's tools/ (Stage 5d)."""
+    return os.path.join(ROOT, "tools")
+
+
+def tag_tools_dir():
+    """tools/ of the tag, extracted once into build/stage0/tools (before Stage 5d)."""
     d = nvc_util.build_dir("stage0")
     tools = os.path.join(d, "tools")
     if not os.path.isdir(os.path.join(tools, "densha")):

@@ -1,8 +1,10 @@
 """M4/M5: src/densha_render.vhd against the flat Stage 0 picture.
 
 Drafted with generative AI (Claude Opus, Stage 1 coder session).
-References are the .rgb12 dumps at tag densha99-stage0 (read with git show,
-never from the working tree, which Stage 0b may change)."""
+References were the .rgb12 dumps at tag densha99-stage0; Stage 5d changed the flat
+picture (R138 to R146: posture, the curve aspect, the three-digit limit, the stop
+fixture), so they are now the committed docs/shots dumps, which tests/test_dumps.py
+and tests/test_flat_pinned.py hold to the twin."""
 import os
 import subprocess
 
@@ -20,15 +22,8 @@ ROOT = os.path.dirname(os.path.dirname(nvc_util.HERE))
 
 
 def reference(name):
-    """The Stage 0 dump `name` (e.g. sim_cruising) from the tag, as (600, 800)."""
-    d = nvc_util.build_dir("ref")
-    path = os.path.join(d, name + ".rgb12")
-    if not os.path.exists(path):
-        raw = subprocess.run(["git", "show", "{}:{}{}.rgb12".format(TAG, REPO_PATH, name)],
-                             cwd=ROOT, check=True, capture_output=True).stdout
-        with open(path, "wb") as f:
-            f.write(raw)
-    return VH.read_dump(path)
+    """The committed dump `name` (e.g. sim_cruising), as (600, 800)."""
+    return VH.read_dump(os.path.join(ROOT, "docs", "shots", name + ".rgb12"))
 
 
 def run_shot(name, view):
@@ -107,8 +102,8 @@ def _offpath():
         ("bar_edge_far", s.replace(pos_mm=_edge(_C.STOP_BAR_HALF, False))),
         ("bar_edge_near", s.replace(pos_mm=_edge(-_C.STOP_BAR_HALF, False))),
         ("bar_just_out", s.replace(pos_mm=_edge(-_C.STOP_BAR_HALF - 1, False))),
-        ("calib_all_ok_blink_on", k.replace(sw=0x03FF, frame_ctr=0x04)),
-        ("calib_all_ok_blink_off", k.replace(sw=0x03FF, frame_ctr=0x03)),
+        ("calib_all_ok_blink_on", k.replace(sw=0x03FE, frame_ctr=0x04)),
+        ("calib_all_ok_blink_off", k.replace(sw=0x03FE, frame_ctr=0x03)),
         ("calib_all_wrong", k.replace(sw=0xFC00, frame_ctr=0x04, eb_armed=1)),
         ("calib_blink_off", k.replace(frame_ctr=0x00)),
     ]

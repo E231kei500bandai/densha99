@@ -361,8 +361,11 @@ def tree(big):
         p0 = (r * math.sin(a0), r * math.cos(a0))
         p1 = (r * math.sin(a1), r * math.cos(a1))
         n = (math.sin((a0 + a1) / 2), 0, math.cos((a0 + a1) / 2))
-        b.poly([(p0[0], 0, p0[1]), (p1[0], 0, p1[1]), (p1[0], y0 + 600, p1[1]),
-                (p0[0], y0 + 600, p0[1])], [(0, 8), (1, 8), (1, 0), (0, 0)], "bark", n)
+        # the trunk runs a quarter crown into the foliage, so they meet (Master, 12-16:
+        # the crowns floated above their trunks; the texture's bottom 12 rows are empty)
+        top = y0 + (2 * R * 12 >> 6) + (R >> 2)
+        b.poly([(p0[0], 0, p0[1]), (p1[0], 0, p1[1]), (p1[0], top, p1[1]),
+                (p0[0], top, p0[1])], [(0, 8), (1, 8), (1, 0), (0, 0)], "bark", n)
     leaves = "leaves" if big else "leaves_b"
     for i in range(3):
         a = math.pi * i / 3 + 0.3
@@ -374,7 +377,8 @@ def tree(big):
     return b.model(zfar=196608)
 
 
-TREE_CROWN = {True: (2700, 1700), False: (2000, 1300)}     # crown half width, crown foot
+TREE_CROWN = {True: (2700, 900), False: (2000, 700)}       # crown half width, crown quad's foot
+# (the foliage starts 12/64 of the crown's height above the foot: 1.9 m and 1.45 m)
 
 
 def house(red):

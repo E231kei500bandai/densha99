@@ -822,7 +822,7 @@ begin
               end if;
               f_blink   <= view_cur.frame_ctr(2);
               f_thr_ok  <= bool_sl(view_cur.sw(15 downto 10) = "000000");
-              f_brk_ok  <= bool_sl(view_cur.sw(9 downto 0) = "1111111111");
+              f_brk_ok  <= bool_sl(view_cur.sw(9 downto 0) = "1111111110");
               fs_state <= FS_FIN;
 
             when FS_FIN =>

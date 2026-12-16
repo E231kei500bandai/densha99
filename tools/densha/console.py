@@ -22,7 +22,7 @@ BTNU_BIT = 17
 SYNC_STAGES = 2
 DEB_BITS = 19                   # counter 0 .. DEBOUNCE_CYCLES - 1 = 399 999
 
-THROTTLE = (15, 14, 13, 12, 11, 10)    # sweep order: base first
+THROTTLE = (10, 11, 12, 13, 14, 15)    # sweep order: base first (R138: P1 is SW10)
 BRAKES = (9, 8, 7, 6, 5, 4, 3, 2)
 
 Snap = namedtuple("Snap", "sw btnc btnu p b armed dump gap")
@@ -49,7 +49,7 @@ def b_notch(sw):
 
 def gap_mask(sw):
     """Bit i set when switch i is down and a switch later in its bank's sweep
-    (further from the base SW15 / SW9) is up: switch i was skipped."""
+    (further from the base SW10 / SW9) is up: switch i was skipped."""
     g = 0
     for bank in (THROTTLE, BRAKES):
         later_up = 0
@@ -61,11 +61,13 @@ def gap_mask(sw):
 
 
 def eb_armed(sw):
-    return bit(sw, 1) ^ bit(sw, 0)
+    """R138: the rest position, SW1 up and SW0 down."""
+    return bit(sw, 1) & (1 - bit(sw, 0))
 
 
 def eb_dump(sw):
-    return bit(sw, 1) & bit(sw, 0)
+    """R138: both flipped from rest, SW1 down and SW0 up; one alone does nothing."""
+    return (1 - bit(sw, 1)) & bit(sw, 0)
 
 
 def snapshot(word):

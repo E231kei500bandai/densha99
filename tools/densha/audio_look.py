@@ -237,7 +237,7 @@ def display_views():
         ("calibration, notches P2 B6, one corner switch up",
          View(mode=Mode.M_CALIB, p_notch=2, b_notch=6, sw=0x0001)),
         ("calibration, posture: rEdy PASS",
-         View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FF, b_notch=8)),
+         View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FE, b_notch=8)),
         ("depart: standing, 2,400 m to go", View(mode=Mode.M_DEPART, dist_bcd=0x2400)),
         ("run: 65 km/h, 1,500 m", run),
         ("overspeed, blink on (frame_ctr bit 3 = 0)",

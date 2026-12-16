@@ -31,12 +31,13 @@ def sweep_words():
     """Throttle and brake bars up and down, gaps in both banks, buttons, EB."""
     w = []
     for p in range(7):
-        w += [(((1 << p) - 1) << (16 - p)) & 0xFC00] * 3
+        w += [(((1 << p) - 1) << 10) & 0xFC00] * 3                            # R138: from SW10
     for b in range(9):
         w += [((((1 << b) - 1) << (10 - b)) & 0x3FC) | 0xFC00] * 3
-    w += [SW(9, 7, 6)] * 9 + [SW(15, 13, 12)] * 9 + [SW(14, 9, 2)] * 9        # gaps
-    w += [SW(1)] * 4 + [SW(1, 0)] * 9 + [SW(0)] * 4 + [0] * 3                # EB: armed, dump, armed, clear
-    w += [SW(1, 0, 15, 14) | 0x3FC] * 9 + [SW(9, 1, 0)] * 9                   # dump with power, with a gap
+    w += [SW(9, 7, 6)] * 9 + [SW(10, 12, 13)] * 9 + [SW(11, 9, 2)] * 9        # gaps
+    # R138 EB: armed (SW1), dump (SW0), both up and both down do nothing, armed, clear
+    w += [SW(1)] * 4 + [SW(0)] * 9 + [SW(1, 0)] * 4 + [0] * 3 + [SW(1)] * 3
+    w += [SW(0, 10, 11) | 0x3FC] * 9 + [SW(9, 0)] * 9                         # dump with power, with a gap
     w += [SW(K.BTNC_BIT)] * 3 + [SW(K.BTNU_BIT, 3)] * 3 + [0] * 3
     return w
 

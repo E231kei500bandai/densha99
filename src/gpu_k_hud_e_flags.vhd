@@ -76,10 +76,10 @@ begin
       f := (others => '0');
       blink := sl(vw.frame_ctr(HUD_BLINK_BIT));
       thr_ok := b(vw.sw(15 downto 10) = "000000");
-      brk_ok := b(vw.sw(9 downto 0) = "1111111111");
+      brk_ok := b(vw.sw(9 downto 0) = "1111111110");     -- R138: SW0 rests down
       all_ok := thr_ok * brk_ok;
       kmh := bcd3(vw.speed_bcd);
-      lim := bcd3(resize(vw.limit_bcd, 12));
+      lim := bcd3(vw.limit_bcd);
       rt := to_integer(st.rt);
       bt := to_integer(st.bt);
       ban := to_integer(st.ban);
@@ -157,7 +157,7 @@ begin
 
       -- the banner (hud2.stamp_phase with no hold and no blinking stamp; hud2.pop_on)
       shown := ban /= 0;
-      if ban = banner_t'pos(BN_BRAKE_ZONE) and
+      if (ban = banner_t'pos(BN_BRAKE_ZONE) or ban = banner_t'pos(BN_STATION_AHEAD)) and   -- POP_BANNERS
          not (bt < HUD_POP_FRAMES and to_integer(vw.dist_bcd) >= HUD_POP_MIN_BCD) then
         shown := false;
       end if;

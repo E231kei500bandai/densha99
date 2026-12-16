@@ -201,12 +201,11 @@ def _lineside():
             d = _mast_mid((k << G.SECTION_LOG2) + 262144)
             if section_at(d) == G.SEC_HOUSES:
                 put(d, "overpass", 0, 0, yaw=-(G.YAW_STEPS // 12))   # 30 degrees
-            put(_mast_mid(k << G.SECTION_LOG2), "signal_g", -2700)
         prev = SECTIONS[k]
     # --- the yellow approach signal before every stop line, and the whistle signs
     for pf in C.ROUTE:
         if pf.stopping and pf.stop_line >= G.APPROACH_SIGNAL:
-            put(_mast_mid(pf.stop_line - G.APPROACH_SIGNAL), "signal_y", -2700)
+            put(pf.stop_line - G.APPROACH_SIGNAL, "signal_y", -2700)   # where the aspect changes
     for d in C.WHISTLE:
         put(d, "whistle", -2500)
     # --- the stations

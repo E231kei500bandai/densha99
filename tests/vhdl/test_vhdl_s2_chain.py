@@ -21,11 +21,11 @@ def offpath_drive():
     w = [0xFC00] * 400                                   # P6 to about 32 km/h
     w += [0xFC00 | SW(9)] * 20                           # power and brake together
     w += [0xFC00 | SW(1)] * 10                           # EB armed with power: traction stays
-    w += [0xFC00 | SW(1, 0)] * 60                        # EB dump: power cut, EB rate
+    w += [0xFC00 | SW(0)] * 60                           # EB dump (R138): power cut, EB rate
     w += [SW(0)] * 5 + [0] * 5                           # released
     w += [SW(15, 13, 12)] * 60                           # throttle gap: P3, SW14 flagged
     w += [SW(9, 7, 6)] * 400                             # brake gap: B3 to a stand
-    w += [0x03FC] * 10 + [SW(1, 0)] * 5                  # braking at zero
+    w += [0x03FC] * 10 + [SW(0)] * 5                     # braking at zero
     ctrl = [D.CTRL_DRIVE] * len(w)
     for i in range(560, 570):
         ctrl[i] = D.Ctrl(1, 1, 0, 1)                     # ATS brake
@@ -36,13 +36,13 @@ def offpath_drive():
 
 
 def p6_settle_drive():
-    """Speed at the limit: P6 for 3 000 frames, settling on the 100 km/h cut-out."""
-    return D.from_frames([0xFC00] * 3000, F, N)
+    """Speed at the limit: P6 for 4 000 frames, settling on the 120 km/h cut-out (R140)."""
+    return D.from_frames([0xFC00] * 4000, F, N)
 
 
 def landing_drives():
     """Exact cut-out landings through the console (p words per frame)."""
-    word = {0: 0, 3: SW(15, 14, 13), 6: 0xFC00}
+    word = {0: 0, 3: SW(10, 11, 12), 6: 0xFC00}                  # R138: P1 is SW10
     words = []
     for p in (2, 4, 5):
         for target in (P.CUT_UV[p], P.TRAC_LIM_UV[p]):      # R49: both sides of the limit
@@ -73,8 +73,8 @@ def test_s2_drive_pass():
         if name == "reference":
             assert (frames[1893][11], frames[1893][12] >> 16) == (24154680, 349036)
         if name == "p6_settle":
-            assert max(r[11] for r in frames) == 30194500     # R49 (was 30194250)
-            assert frames[-1][13] == 0x100
+            assert max(r[11] for r in frames) == 36230800     # R140 (R49: 30194500)
+            assert frames[-1][13] == 0x120
     print("\nS2 DRIVE PASS: {} scripts, {} frames, twin == VHDL".format(len(scripts), total))
 
 
@@ -83,7 +83,7 @@ def test_s2_realframe_chain():
     """vga_timing's frame_tick, the 400 000-cycle debounce, F = 663 168: the chain
     finishes CHAIN_LATENCY cycles after frame_tick, far inside the budget."""
     fl = C.FRAME_CYCLES
-    ev = [(10, 0xFC00 | SW(1, 0)), (4 * fl + 1000, 0xFC00 | SW(9, 8)), (5 * fl + 50, SW(9, 7))]
+    ev = [(10, 0xFC00 | SW(0)), (4 * fl + 1000, 0xFC00 | SW(9, 8)), (5 * fl + 50, SW(9, 7))]   # R138: SW0 alone fires
     script = D.Script(fl, C.DEBOUNCE_CYCLES, ev, [D.CTRL_DRIVE] * 7)
     frames, rgb, _, out = run_chain(script, "s2_realframe", use_vga=True, use_default_deb=True)
     want_f, want_rgb = twin_chain(script)

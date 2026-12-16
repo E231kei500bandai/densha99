@@ -59,7 +59,7 @@ def twin_chain(script):
     return out
 
 
-GAMES = ["perfect", "overrun", "through", "late", "creep", "crash", "ats", "time_over"]
+GAMES = ["perfect", "overrun", "through", "late", "creep", "last_overrun", "ats", "time_over"]
 
 
 @pytest.mark.nvc
@@ -74,8 +74,8 @@ def test_s3_game(name):
     print("\nS3 GAME {}: {} frames, twin == VHDL, chain max {} cycles after frame_tick, "
           "nvc {:.1f} s".format(name, len(frames), chain_max, secs))
     assert last[OFF + F_MODE] == Mode.M_RESULT
-    if name == "crash":
-        assert last[OFF + F_BANNER] == Banner.BN_BUFFER_COLLISION
+    if name == "last_overrun":                          # R145: no buffer
+        assert last[OFF + F_BANNER] == Banner.BN_OVERRUN
     if name == "time_over":
         assert last[OFF + F_BANNER] == Banner.BN_TIME_OVER
 

@@ -82,23 +82,25 @@ def moments(views, sts):
     """(name, caption, view, state) of every full-frame picture."""
     out = []
     out.append(("cruising", "cruising, 85 km/h, P5", CRUISING, None))
-    k = first(views, lambda v: v.mode == Mode.M_RUN and v.speed_bcd == 0x052 and v.p_notch == 5)
+    k = first(views, lambda v: v.mode == Mode.M_RUN and v.speed_bcd == 0x052 and v.p_notch == 6)
     out.append(("accelerating", "accelerating through 52 km/h (game frame {})".format(k), views[k],
                 sts[k]))
     ky = first(views, lambda v: v.mode == Mode.M_RUN and v.aspect == Aspect.A_YELLOW)
-    vo = views[ky + 60].replace(speed_bcd=0x053, overspeed=1, b_notch=0, p_notch=3,
-                                sw=0b1110_0000_0000_0000, frame_ctr=0x04)
-    out.append(("overspeed", "overspeed: 53 km/h under the yellow, limit 45", vo, None))
+    out.append(("station_ahead", "STATION AHEAD at 600 m: slow to 45 (game frame {})".format(ky + 30),
+                views[ky + 30], sts[ky + 30]))
+    vo = CRUISING.replace(speed_bcd=0x098, overspeed=1, b_notch=0, p_notch=6,
+                          sw=0b1111_1100_0000_0010, frame_ctr=0x04)
+    out.append(("overspeed", "overspeed: 98 km/h on a curve, limit 95", vo, None))
     out.append(("brake_zone", "brake zone, 12 km/h, B3", STATION_STOP, None))
     ve = CRUISING.replace(speed_bcd=0x061, p_notch=0, b_notch=8, eb_dump=1, eb_armed=0,
-                          sw=0b0000_0011_1111_1111, banner=Banner.BN_EMERGENCY, frame_ctr=0x2C)
-    out.append(("emergency", "emergency brake, 61 km/h, both EB switches up", ve, None))
+                          sw=0b0000_0011_1111_1101, banner=Banner.BN_EMERGENCY, frame_ctr=0x2C)
+    out.append(("emergency", "emergency brake, 61 km/h, SW1 down and SW0 up", ve, None))
     va = CRUISING.replace(speed_bcd=0x101, overspeed=1, ats=1, banner=Banner.BN_ATS, p_notch=6,
-                          sw=0b1111_1100_0000_0000, frame_ctr=0x24)
-    out.append(("ats", "ATS brake at 101 km/h", va, None))
-    out.append(("perfect_stop", "perfect stop, 4 cm short", PERFECT_STOP, None))
-    vg = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x072, err_over=0)
-    out.append(("great", "great stop, 72 cm short", vg, None))
+                          sw=0b1111_1100_0000_0010, frame_ctr=0x24)
+    out.append(("ats", "ATS brake at 101 km/h on a curve", va, None))
+    out.append(("perfect_stop", "perfect stop, on the mark", PERFECT_STOP, None))
+    vg = PERFECT_STOP.replace(banner=Banner.BN_GREAT, err_bcd=0x027, err_over=0)
+    out.append(("great", "great stop, 27 cm short", vg, None))
     vl = PERFECT_STOP.replace(banner=Banner.BN_LATE, err_bcd=0x150, err_over=1)
     out.append(("late", "late stop", vl, None))
     vs = PERFECT_STOP.replace(banner=Banner.BN_SHORT, dock=0, err_bcd=0x999)
@@ -106,7 +108,7 @@ def moments(views, sts):
     vov = PERFECT_STOP.replace(banner=Banner.BN_OVERRUN, mode=Mode.M_SCORE, err_bcd=0x999, dock=0)
     out.append(("overrun", "overrun", vov, None))
     vb = PERFECT_STOP.replace(banner=Banner.BN_BUFFER_COLLISION, mode=Mode.M_RESULT, rank=4, fx_shake=0)
-    out.append(("buffer", "buffer collision (result page, rank E)", vb, None))
+    out.append(("buffer", "buffer collision (result page, rank E; no game makes it since R145)", vb, None))
     vt = CRUISING.replace(banner=Banner.BN_TIME_OVER, mode=Mode.M_RESULT, rank=4, speed_bcd=0,
                           p_notch=0, time_late=1, time_bcd=0x1300)
     out.append(("time_over", "time over (result page)", vt, None))
@@ -118,7 +120,7 @@ def moments(views, sts):
         "ABCDE"[views[kq].rank]), views[kq].replace(frame_ctr=views[kq].frame_ctr | (1 << hud2.BLINK_BIT)),
         sts[kq]))
     out.append(("calibration", "calibration, SW5 still down", CALIBRATION, None))
-    vc = CALIBRATION.replace(sw=0x03FF, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04)
+    vc = CALIBRATION.replace(sw=0x03FE, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04)
     out.append(("calib_ready", "calibration, both banks right: CONTROLLER READY!", vc, None))
     vn = STATION_STOP.replace(speed_bcd=0, b_notch=0, sw=0, frame_ctr=0x04)
     out.append(("stand_nobrake", "standing in the brake zone with the brakes off: the prompt", vn, None))

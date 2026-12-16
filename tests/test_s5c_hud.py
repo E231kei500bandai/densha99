@@ -384,27 +384,33 @@ def test_every_subtitle_is_true_to_its_rule():
     S = hud2.SUBTITLE
     # BRAKE ZONE: M_APPROACH, within BRAKE_ZONE_MM of the stop marker
     assert S[Banner.BN_BRAKE_ZONE] == "STOP AT THE MARKER" and C.BRAKE_ZONE_MM > 0
-    # EMERGENCY: the dump is SW1 and SW0 both up; either one down releases it
-    assert S[Banner.BN_EMERGENCY] == "LOWER SW1 OR SW0 TO RELEASE"
-    assert console.eb_dump(0b11) == 1 and console.eb_dump(0b01) == 0 and console.eb_dump(0b10) == 0
+    # EMERGENCY: the dump is SW1 down and SW0 up; the rest position releases it (R138)
+    assert S[Banner.BN_EMERGENCY] == "SW1 UP, SW0 DOWN TO RELEASE"
+    assert console.eb_dump(0b01) == 1 and console.eb_dump(0b10) == 0 and console.eb_dump(0b11) == 0
     # ATS: trips over the limit and releases once no longer overspeed
     assert S[Banner.BN_ATS] == "OVER THE LIMIT: RELEASES BELOW IT"
     # SHORT and OVERRUN: the tiers beyond the GREAT window on each side
     assert game.tier_of(-(C.TIER_GREAT_MM + 1)) == game.SHORT
     assert S[Banner.BN_SHORT] == "STOPPED SHORT OF THE MARKER"
-    assert game.tier_of(C.TIER_GREAT_MM + 1) == game.OVERRUN
+    assert game.tier_of(C.TIER_LATE_MM + 1) == game.OVERRUN
     assert S[Banner.BN_OVERRUN] == "STOPPED PAST THE MARKER"
-    # GREAT is the short side, LATE the over side (the err line is from view_t)
+    # GREAT on both sides (R146), LATE beyond it on the over side (the err line is from view_t)
     assert game.tier_of(-(C.TIER_PERFECT_MM + 1)) == game.GREAT
-    assert game.tier_of(C.TIER_PERFECT_MM + 1) == game.LATE
+    assert game.tier_of(C.TIER_PERFECT_MM + 1) == game.GREAT
+    assert game.tier_of(C.TIER_GREAT_MM + 1) == game.LATE
     # BUFFER COLLISION: past BUFFER_MM on the last leg
     assert S[Banner.BN_BUFFER_COLLISION] == "INTO THE BUFFER STOP" and C.BUFFER_MM > 0
     # TIME OVER: LATE_MAX_TENTHS late
     assert C.LATE_MAX_TENTHS == 900 and S[Banner.BN_TIME_OVER] == "1:30.0 BEHIND THE TIMETABLE"
     # the prompt: a stand only counts with the brake on (game.py: stand = 0 if not brake_on)
     assert hud2.PROMPT_NOBRAKE == "APPLY THE BRAKE TO STOP"
+    # STATION AHEAD: from YELLOW_AT_MM before the line, the 45 is advice until the zone (R139)
+    assert S[Banner.BN_STATION_AHEAD] == "SLOW TO 45 KM/H" and C.LIMIT_YELLOW_KMH == 45
     assert set(S) == {Banner.BN_BRAKE_ZONE, Banner.BN_EMERGENCY, Banner.BN_ATS, Banner.BN_SHORT,
-                      Banner.BN_OVERRUN, Banner.BN_BUFFER_COLLISION, Banner.BN_TIME_OVER}
+                      Banner.BN_OVERRUN, Banner.BN_BUFFER_COLLISION, Banner.BN_TIME_OVER,
+                      Banner.BN_STATION_AHEAD, Banner.BN_PERFECT}
+    # PERFECT: within 9 mm, the TV's 0 cm (R146)
+    assert S[Banner.BN_PERFECT] == "ON THE MARK" and C.TIER_PERFECT_MM == 9
 
 
 # ------------------------------------------------------------------ result, visor, doors
@@ -459,7 +465,7 @@ WORST = (
     CRUISING.replace(mode=Mode.M_DEPART, wipe=0, banner=Banner.BN_READY_GO, dist_bcd=0x9999,
                      time_bcd=0x9599),
     CALIBRATION,
-    CALIBRATION.replace(sw=0x03FF, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04),
+    CALIBRATION.replace(sw=0x03FE, banner=Banner.BN_CONTROLLER_READY, frame_ctr=0x04),
 )
 
 
@@ -509,10 +515,10 @@ def test_new_face_draws_no_8x8_glyph(monkeypatch, view):
 
 @pytest.mark.slow
 def test_old_face_untouched_beside_the_new():
-    """scanout.compose still draws the Stage 0b face (the VHDL equals it); the
+    """scanout.compose_0b still draws the Stage 0b face (the VHDL equals it); the
     new face differs from it in the HUD rows and nowhere in the view's middle."""
     buf = engine.render_view(CRUISING)[1]
-    old = scanout.compose(buf, CRUISING, LOOK)
+    old = scanout.compose_0b(buf, CRUISING, LOOK)
     new = hud2.compose(buf, CRUISING, LOOK)
     assert int((old[:80] != new[:80]).sum()) > 1000
     mid = (slice(110, 380), slice(0, 600))

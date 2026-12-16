@@ -77,27 +77,32 @@ def unit_cases():
     cases = []
     for e, banner, pts in R.TIERS:
         cases.append(("tier%d" % e, R.judged(e)))
-    for e in (2999, 3000):
+    for e in (29_999, 30_000):                            # R145: no buffer; the latch
         s = R.leg1_seq()
         s.i(sw=0, vel=5000, pos=R.STOP1 + e).i(sw=0, vel=5000, pos=R.STOP1 + e)
         cases.append(("buffer%d" % e, s))
     cases.append(("eb", R.judged(0, sw=R.EB)))
     for vel in (R.G_OVR - 1, R.G_OVR, R.G_ATS - 1, R.G_ATS):
         cases.append(("green%d" % vel, GC.Seq().to_run().i(sw=0, vel=vel, pos=1000)))
+    for vel in (R.C_OVR - 1, R.C_OVR, R.C_ATS - 1, R.C_ATS):           # R140: on a curve
+        for pos in (458_751, 458_752, 655_359, 655_360):
+            cases.append(("curve%d_%d" % (vel, pos), GC.Seq().to_run().i(sw=0, vel=vel, pos=pos)))
+    for pos in (1_469_471, 1_469_472, 1_769_471, 1_769_472, 1_900_543, 1_900_544):
+        cases.append(("warn%d" % pos, GC.Seq().to_run().i(sw=0, pos=pos)))
     for vel in (R.Y_OVR - 1, R.Y_OVR):
         s = GC.Seq().to_run().i(sw=0, vel=vel, pos=R.STOP0 - 150_001)
         cases.append(("zone%d" % vel, s.i(sw=0, vel=vel, pos=R.STOP0 - 150_000)))
     for vel in (R.Y_ATS - 1, R.Y_ATS):
         s = GC.Seq().to_run().i(sw=0, vel=R.Y_OVR - 1, pos=R.STOP0 - 150_000)
         cases.append(("inzone%d" % vel, s.i(sw=0, vel=vel, pos=R.STOP0 - 140_000)))
-    for e in (-40, 300, 301, -2000, 2000, -2001, 0, -11):
+    for e in (-40, 300, 309, 310, -2000, 2000, -2001, 0, 9, -9, -10, -19, -20):
         cases.append(("err%d" % e, GC.Seq().to_run().i(sw=R.B1, pos=R.STOP0 + e)))
     for dist in (8_999, 8_000, 1_000, 999, -5, 600_000, 600_001, 150_001):
         cases.append(("dist%d" % dist, GC.Seq().to_run().i(sw=0, pos=R.STOP0 - dist)))
     for pos in (799_999, 800_000, 999_999, 1_000_000):
         s = GC.Seq().to_run().i(sw=0, btnu=1, pos=pos).i(sw=0, pos=pos).i(sw=0, btnu=1, pos=pos)
         cases.append(("horn%d" % pos, s))
-    for k, words in enumerate([[], [(0x0280, 0)], [(0x0380, 0), (0x0180, 0)], [(0xA000, 0)],
+    for k, words in enumerate([[], [(0x0280, 0)], [(0x0380, 0), (0x0180, 0)], [(0x1400, 0)],
                                [(R.EB, 100)], [(R.EB, 0)]]):
         s = GC.Seq().to_run().i(sw=0, pos=5000)
         for w, vel in words:
@@ -108,7 +113,7 @@ def unit_cases():
     return cases
 
 
-G_POSTURE = 0x03FF
+G_POSTURE = 0x03FE
 
 
 def mode_cases():
@@ -143,9 +148,9 @@ def mode_cases():
 
 
 def clock_cases():
-    cases = [("ontime%d" % n, R.ontime_seq(n)) for n in (8685, 8686, 8927, 8933)]
-    cases.append(("timeover", GC.Seq().to_run().i(14_235, sw=0, pos=1000)))
-    n = -(-2330 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
+    cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.EARLY]
+    cases.append(("timeover", GC.Seq().to_run().i(14_296, sw=0, pos=1000)))
+    n = -(-2340 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
     s = R.ontime_seq(n, e=-1500)
     cases.append(("debit", s.i(C.SCORE_HOLD, sw=R.B1, pos=R.STOP0 - 1500)))
     s = R.ontime_seq(10_000)
@@ -160,8 +165,9 @@ def test_s3_fsm_unit_cases():
     for e, banner, pts in R.TIERS:                       # hand values, on the VHDL's records
         r = last(recs, where, "tier%d" % e)
         assert r[OFF + F_MODE] == Mode.M_SCORE and r[OFF + F_BANNER] == banner
-    assert last(recs, where, "buffer3000")[OFF + F_BANNER] == Banner.BN_BUFFER_COLLISION
-    assert last(recs, where, "buffer2999")[OFF + F_MODE] == Mode.M_APPROACH
+    assert last(recs, where, "buffer30000")[OFF + F_MODE] == Mode.M_APPROACH
+    assert last(recs, where, "buffer30000")[4] == 1                  # ats_brake: the latch
+    assert last(recs, where, "buffer29999")[4] == 0
     for vel, trip in ((R.G_ATS - 1, 0), (R.G_ATS, 1)):
         assert last(recs, where, "green%d" % vel)[4] == trip
     for vel, trip in ((R.Y_OVR - 1, 0), (R.Y_OVR, 1)):
@@ -181,9 +187,9 @@ def test_s3_fsm_modes_reset_missing_and_double_steps():
 def test_s3_fsm_clock_cases():
     seq, where = concat(clock_cases())
     recs, max_cyc = check(seq, "s3_fsm_clock")
-    for n, ontime in ((8685, 0), (8686, 1), (8927, 1), (8933, 0)):
+    for n, late, arr, bonus in R.EARLY:
         r = last(recs, where, "ontime%d" % n)
-        score = 10_000 + 2_000 + (3_000 if ontime else 0)
+        score = 10_000 + 2_000 + bonus
         assert r[OFF + F_SCORE] == int(str(score), 16)        # score_bcd, BCD digits
     r = last(recs, where, "timeover")
     assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_TIME_OVER
@@ -197,7 +203,7 @@ def r56_cases():
              ("restand", R.restand_seq()), ("last_stand", R.last_stand_seq()),
              ("still_mixed", R.still_mixed_seq())]
     cases += [("still%d" % n, R.still_seq(n)) for n in (599, 600)]
-    cases += [("fx%d" % k, R.crash_seq(k)) for k in (59, 60)]
+    cases += [("fx%d" % k, R.crash_seq(k)) for k in (0, 57)]
     cases += [("still_brake%d" % n, R.still_brake_seq(n)) for n in (49, 50)]
     return cases
 
@@ -209,12 +215,12 @@ def test_s3_fsm_r56_cases():
     r = last(recs, where, "finished")                   # hand values, on the VHDL's records
     assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_SHORT
     names = [f[0] for f in FIELDS]
-    assert r[OFF + F_SCORE] == 0x012000 and r[OFF + names.index("rank")] == 2
-    assert last(recs, where, "stand_brake")[OFF + F_SCORE] == 0x015000
+    assert r[OFF + F_SCORE] == 0x015000 and r[OFF + names.index("rank")] == 2
+    assert last(recs, where, "stand_brake")[OFF + F_SCORE] == 0x012300
     assert last(recs, where, "last_stand")[OFF + F_SCORE] == 0x012000
     assert last(recs, where, "still599")[OFF + F_MODE] == Mode.M_APPROACH
     assert last(recs, where, "still600")[OFF + F_MODE] == Mode.M_SCORE
     assert last(recs, where, "still_brake49")[OFF + F_MODE] == Mode.M_APPROACH
     assert last(recs, where, "still_brake50")[OFF + F_MODE] == Mode.M_SCORE
     fx = names.index("fx_flash")
-    assert last(recs, where, "fx59")[OFF + fx] == 1 and last(recs, where, "fx60")[OFF + fx] == 0
+    assert last(recs, where, "fx0")[OFF + fx] == 0 and last(recs, where, "fx57")[OFF + fx] == 0

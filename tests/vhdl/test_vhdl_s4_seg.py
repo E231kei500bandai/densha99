@@ -51,7 +51,7 @@ def views():
     """Every display group, the maxima, bad nibbles, letters, and the calibration dots."""
     a = RUN.replace(mode=Mode.M_APPROACH, dock=1)
     out = [
-        View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FF, b_notch=8),
+        View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FE, b_notch=8),
         View(mode=Mode.M_CALIB, p_notch=3, b_notch=5, sw=0x0002),
         View(mode=Mode.M_CALIB, p_notch=7, b_notch=15, sw=0x0001),
         RUN, RUN.replace(speed_bcd=0), RUN.replace(speed_bcd=0x100, dist_bcd=0x1500),

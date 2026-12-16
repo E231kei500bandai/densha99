@@ -8,7 +8,7 @@ from densha.fixtures import CALIBRATION
 from densha.view import Banner
 
 T = tables
-PARK = 0x03FF                     # throttle all down, brakes and EB all up
+PARK = 0x03FE                     # R138: throttle all down, brakes and SW1 up, SW0 down
 
 
 def text_at(v, y):
@@ -26,10 +26,10 @@ def _receptor_cells(v):
     return [(lr.codes[c], lr.attrs[c]) for c in cols]
 
 
-def test_calibration_fixture_is_throttle_ok_one_brake_down():
+def test_calibration_fixture_is_throttle_ok_one_brake_down_eb_at_rest():
     sw = CALIBRATION.sw
     assert sw >> 10 == 0
-    assert bin(sw & 0x3FF).count("1") == 9
+    assert bin(sw & 0x3FF).count("1") == 8 and sw & 0x3 == 0x2      # R138: SW0 rests down
 
 
 def test_bank_status_follows_posture():
@@ -59,7 +59,7 @@ def test_wrong_receptor_red_and_blinking_right_one_green():
         for i in range(16):
             bit = 15 - i
             up = (sw >> bit) & 1
-            wrong = up if bit >= 10 else not up
+            wrong = up if (bit >= 10 or bit == 0) else not up     # R138: SW0 rests down
             if wrong:
                 assert on[i][1] == C.A_RED and off[i][0] == T.SPACE
             else:

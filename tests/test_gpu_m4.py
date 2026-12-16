@@ -365,13 +365,14 @@ def test_ballast_shoulder_is_dark_gravel_within_the_triangle_budget():
 
 
 def test_signal_lenses_are_the_exact_aspect_colours(signals):
-    """Green #0C6 on the running signal, yellow #FA0 on the approach signal
-    142 m ahead, each a lit lens of several pixels; the housing #112."""
+    """Yellow #FA0 on the approach signal 142 m ahead, a lit lens of several
+    pixels; no green: the decorative running signals are gone (R139); the
+    housing #112."""
     f = signals[0]
     view = f[G.VIEW_TOP:G.VIEW_TOP + 2 * G.BH]
     green = int((view == 0x0C6).sum())
     yellow = int((view == 0xFA0).sum())
-    assert green >= 40 and yellow >= 4, (green, yellow)
+    assert green == 0 and yellow >= 4, (green, yellow)
     body = textures.TEXTURES[textures.TEX_ID["signal_body"]].palette[8]
     assert body == textures.c6(0x112)
 

@@ -46,12 +46,12 @@ def test_platform_alongside_runs_off_the_right_edge(p):
 
 def test_platform_top_rows_hand_computed():
     """Camera C, by hand: FH = 2^20, the top plane's depth is (2^20 // r) >> 1.
-    8 m short of STEVENS the platform's far end is 18 000 mm ahead; the first
-    row with (2^20 // r) >> 1 <= 18 000 is r = 30 (17 476; r = 29 gives 18 078),
-    so the top starts at row 270. 20 m short of its near end the top spans
+    8 m short of STEVENS the platform's far end is 38 000 mm ahead (R145: it ends
+    30 m past the line); the first row with (2^20 // r) >> 1 <= 38 000 is r = 14
+    (37 449; r = 13 gives 40 329), so the top starts at row 254. 20 m short of its near end the top spans
     z 20 000 .. 180 000 mm: r = 3 (174 762) .. r = 26 (20 164), rows 243..266."""
     f = render.render(STATION_STOP)
-    assert f[270, 799] == C.COL_PLATFORM and f[269, 799] not in PLATFORM
+    assert f[254, 500] == C.COL_PLATFORM and f[253, 500] not in PLATFORM
     v = CRUISING.replace(pos_mm=STOP1.start - 20_000)
     f = render.render(v)
     assert f[243, 430] in (C.COL_PLATFORM, C.COL_YELLOW)

@@ -91,13 +91,13 @@ def test_banner_strings_fit_and_centre():
 # ---------------------------------------------------------------- the HUD
 def test_visor_and_shelf_read_correctly():
     v = CRUISING
-    assert text_at(v, 14).startswith(" ") and "CLEAR" in text_at(v, 14)
+    assert text_at(v, 14).startswith(" ") and "CURVE" in text_at(v, 14)     # on curve 0 (R140)
     assert "STEVENS EXPRESS" in text_at(v, 14)
     assert " 1:32.4" in text_at(v, 14)
     l2 = text_at(v, 42)
     assert "NEXT STEVENS" in l2 and "001250" in l2
     s1 = text_at(v, 506)
-    assert "P5" in s1 and "B0" in s1 and "LIMIT 95" in s1
+    assert "P5" in s1 and "B0" in s1 and "LIMIT  95" in s1        # three digits (R140)
     s2 = text_at(v, 524)
     assert "1900M" in s2 and " 85 KM/H" in s2
 

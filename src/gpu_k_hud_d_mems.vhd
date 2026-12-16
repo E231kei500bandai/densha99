@@ -2,7 +2,7 @@
 -- hudart2.py, hudprog.py, hudpack.py). Do not edit.
 -- Drafted with generative AI (Claude Opus 5.5, Stage 5c lead session); starting point:
 -- tools/gen_vhdl_gpu.py.
--- inputs sha256 47f041feca04e7f3dffa64e2cce76e4fca5ad86f06ab943f2285721bcbfd720c
+-- inputs sha256 811311841bc915d4da551f196f06743a88dfe60e115cd85d742f7cf298589b72
 
 -- One entity per Block RAM face of the HUD: gen_vhdl_gpu's memory entity (G_FLAT,
 -- read latency MEM_LAT = 3), reading gpu_hud_rom_pkg.

@@ -70,7 +70,7 @@ def test_bad_nibbles_and_spare_codes():
 
 
 def test_calibration_posture_and_notches():
-    ready = View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FF,
+    ready = View(mode=Mode.M_CALIB, banner=Banner.BN_CONTROLLER_READY, sw=0x03FE,
                  b_notch=8)
     assert show(ready) == "rEdyPASS"
     assert dots(ready) == 0                    # no dots on rEdy PASS (R62)

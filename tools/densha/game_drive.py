@@ -73,15 +73,31 @@ def fly(pilot, F=128, N=8, max_frames=60_000):
 
 
 # ------------------------------------------------------------- switch words
+ARM = 0x0002                    # R138: the emergency brake at rest (SW1 up, SW0 down)
+
+
 def throttle(p):
-    return ((1 << p) - 1) << (16 - p) if p else 0
+    """P1 is SW10, P6 adds SW15 (R138); the emergency brake held at rest."""
+    return (((1 << p) - 1) << 10) | ARM
 
 
 def brake(b):
-    return ((1 << b) - 1) << (10 - b) if b else 0
+    return (((1 << b) - 1) << (10 - b)) | ARM
 
 
-EB = 0x0003
+EB = 0x0001                     # R138: SW1 down, SW0 up
+
+
+def brake_dist(ps, target_uv, b):
+    """mm run while braking at notch b from ps until vel <= target_uv."""
+    p0 = ps.pos_q >> 16
+    while ps.vel > target_uv:
+        ps = P.step(ps, 0, b)
+    return (ps.pos_q >> 16) - p0
+
+
+CURVE_AIM_KMH = 93              # the pilot meets a curve at this or less (limit 95, R140)
+MARGIN_MM = 25_000              # braking starts this much before it is needed
 
 
 def stop_error(ps, b, coast=0, p=0):
@@ -98,10 +114,12 @@ class Pilot(object):
     """A driver that follows a plan per leg.
 
     plan per leg: dict with
-      cruise   power notch on the green (default 5)
-      yellow   brake notch from the yellow signal until `slow` km/h (default 5)
-      slow     km/h to slow to after the yellow (default 45)
+      cruise   power notch on the straights (default 6; R140: P6 holds 120)
+      yellow   brake notch for the station, until `slow` km/h (default 5)
+      slow     km/h to enter the brake zone at (default 44; R140: over 45 trips the ATS)
+      curves   slow for the curves (default True); on a curve P5 holds 95
       final    brake notch for the stop (default 4)
+      trim     re-pick the brake notch every frame to land on `aim` (default True, R146)
       aim      target e in mm for the stop (default 0); None: never brake (overrun)
       late_by  frames to brake later than the best frame (default 0)
       short    stop this many mm short first, release, wait `wait` frames, creep in
@@ -121,9 +139,22 @@ class Pilot(object):
         self.honked = set()
         self.wait = 0
 
+    def cruise(self, ps, pos, pl):
+        """R140: the track's limit; P5 on a curve, brake for one ahead."""
+        if not pl["curves"]:
+            return throttle(pl["cruise"])
+        aim = CURVE_AIM_KMH * C.UV_PER_KMH
+        for a, b in C.CURVES:
+            if a <= pos < b:
+                return throttle(min(5, pl["cruise"]))
+            if pos < a and ps.vel > aim and a - pos <= 700_000 and \
+                    a - pos <= brake_dist(ps, aim, 5) + MARGIN_MM:
+                return brake(5)
+        return throttle(pl["cruise"])
+
     def plan(self):
-        d = dict(cruise=5, yellow=5, slow=45, final=4, aim=0, late_by=0, short=None, wait=300,
-                 idle=False)
+        d = dict(cruise=6, yellow=5, slow=44, curves=True, final=4, aim=0, late_by=0, short=None, wait=300,
+                 idle=False, trim=True)
         d.update(self.plans[self.leg])
         return d
 
@@ -160,10 +191,15 @@ class Pilot(object):
                     else:
                         extra = BTNU
         if self.phase == "cruise":
-            if dist <= C.YELLOW_AT_MM:
+            slow_uv = pl["slow"] * C.UV_PER_KMH
+            to_zone = dist - C.BRAKE_ZONE_MM
+            if ps.vel > slow_uv and to_zone <= 900_000 and \
+                    to_zone <= brake_dist(ps, slow_uv, pl["yellow"]) + MARGIN_MM:
+                self.phase = "yellow"
+            elif to_zone <= 0:
                 self.phase = "yellow"
             else:
-                return throttle(pl["cruise"]) | extra
+                return self.cruise(ps, pos, pl) | extra
         if self.phase == "yellow":
             if ps.vel <= pl["slow"] * C.UV_PER_KMH:
                 self.phase = "coast"
@@ -187,7 +223,13 @@ class Pilot(object):
             if pl["short"] is not None and ps.vel == 0 and r.snap.b > 0:
                 self.phase = "release"
                 return 0
-            return brake(pl["final"]) | extra
+            if not pl["trim"] or ps.vel == 0:
+                return brake(pl["final"]) | extra
+            # R146: PERFECT is within 9 mm, so the pilot trims the notch every frame:
+            # the one whose stop lands nearest the target, the lower notch on a tie
+            target = pl["aim"] if pl["short"] is None else -pl["short"]
+            best = min(range(1, 9), key=lambda b: (abs(stop_error(ps, b) - stop - target), b))
+            return brake(best) | extra
         if self.phase == "release":
             self.wait += 1
             if self.wait < pl["wait"]:
@@ -200,7 +242,10 @@ class Pilot(object):
             else:
                 return throttle(1)
         if self.phase == "creep_brake":
-            return brake(2)
+            if ps.vel == 0:
+                return brake(2)
+            best = min(range(1, 9), key=lambda b: (abs(stop_error(ps, b) - stop), b))
+            return brake(best)
         return 0
 
 
@@ -210,8 +255,8 @@ def perfect_game():
 
 
 def overrun_game():
-    """STEVENS overrun by a few cm under 3 m (OVERRUN), WEEHAWKEN perfect."""
-    return fly(Pilot([dict(aim=1_700), {}]))
+    """STEVENS overrun by 5 m, past LATE's 2 m and short of the platform's end (R145)."""
+    return fly(Pilot([dict(aim=5_000), {}]))
 
 
 def through_game():
@@ -229,14 +274,15 @@ def creep_game():
     return fly(Pilot([dict(short=5_000), {}]))
 
 
-def crash_game():
-    """WEEHAWKEN passed at 40 km/h: buffer collision."""
+def last_overrun_game():
+    """WEEHAWKEN passed at 40 km/h: no buffer (R145); the latch stops it, OVERRUN, the end."""
     return fly(Pilot([{}, dict(slow=40, aim=None)]))
 
 
 def ats_game():
-    """P6 on the green (ATS at 100 km/h), then the brake zone entered above 45."""
-    return fly(Pilot([dict(cruise=6, slow=60), {}]))
+    """P6 into a curve without slowing (ATS at 100 there, R140), then the brake zone
+    entered above 45."""
+    return fly(Pilot([dict(cruise=6, curves=False, slow=60), {}]))
 
 
 def time_over_game():
@@ -245,5 +291,5 @@ def time_over_game():
 
 
 GAMES = {"perfect": perfect_game, "overrun": overrun_game, "through": through_game,
-         "late": late_game, "creep": creep_game, "crash": crash_game, "ats": ats_game,
+         "late": late_game, "creep": creep_game, "last_overrun": last_overrun_game, "ats": ats_game,
          "time_over": time_over_game}

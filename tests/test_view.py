@@ -18,11 +18,11 @@ def test_fields_mirror_view_t_in_order():
 def test_enum_orders_are_the_encoding():
     assert [m.name for m in Mode] == ["M_CALIB", "M_DEPART", "M_RUN", "M_APPROACH",
                                        "M_SCORE", "M_RESULT"]
-    assert [a.name for a in Aspect] == ["A_GREEN", "A_YELLOW", "A_RED"]
+    assert [a.name for a in Aspect] == ["A_GREEN", "A_YELLOW", "A_RED", "A_CURVE"]
     assert [b.name for b in Banner] == [
         "BN_NONE", "BN_CONTROLLER_READY", "BN_READY_GO", "BN_BRAKE_ZONE", "BN_PERFECT",
         "BN_GREAT", "BN_LATE", "BN_SHORT", "BN_OVERRUN", "BN_BUFFER_COLLISION",
-        "BN_EMERGENCY", "BN_ATS", "BN_TIME_OVER"]
+        "BN_EMERGENCY", "BN_ATS", "BN_TIME_OVER", "BN_STATION_AHEAD"]
     assert int(Mode.M_CALIB) == 0 and int(Banner.BN_TIME_OVER) == 12
 
 

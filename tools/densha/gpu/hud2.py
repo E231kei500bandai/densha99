@@ -442,7 +442,7 @@ CLASS = {Banner.BN_NONE: 0, Banner.BN_CONTROLLER_READY: START, Banner.BN_READY_G
          Banner.BN_BRAKE_ZONE: WARN, Banner.BN_PERFECT: RESULT, Banner.BN_GREAT: RESULT,
          Banner.BN_LATE: RESULT, Banner.BN_SHORT: RESULT, Banner.BN_OVERRUN: WARN,
          Banner.BN_BUFFER_COLLISION: WARN, Banner.BN_EMERGENCY: WARN, Banner.BN_ATS: WARN,
-         Banner.BN_TIME_OVER: WARN}
+         Banner.BN_TIME_OVER: WARN, Banner.BN_STATION_AHEAD: WARN}
 BT_MAX = 255
 
 
@@ -551,7 +551,8 @@ C_LABEL = A.STYLE_FLAT["grey"]                  # 0x9BD: every label
 C_WHITE = A.STYLE_FLAT["white"]
 C_LATE = A.TYPE_MID["red"]                      # the clock when late; the dial's 120 past the limit
 C_GOLD = A.TYPE_MID["gold"]                     # M, the score
-C_ASPECT = (A.TYPE_MID["green"], A.TYPE_MID["yellow"], A.TYPE_MID["red"])
+C_ASPECT = (A.TYPE_MID["green"], A.TYPE_MID["yellow"], A.TYPE_MID["red"], A.TYPE_MID["amber"])
+ASPECT_LAMP = (0, 1, 2, 0)     # R140: CURVE lights the green lens
 C_FIG_HOT = A.STYLE_FLAT["red"]                 # the dial's inner figures past the limit (round 9)
 
 # meters (G): (x0, pitch, width, heights); their foot row; the lean
@@ -581,6 +582,7 @@ START_CY = 291                                  # READY... GO! and CONTROLLER RE
                                                 # fill 182 .. 256 (departure), so round 11's place stays
 RESULT_STAMP_CY = 170                           # M_RESULT: the block centred between the strip and the panel
 SUB_DY = 52                                     # the line's cap top below the word's
+POP_BANNERS = (Banner.BN_BRAKE_ZONE, Banner.BN_STATION_AHEAD)   # drawn only for their pop
 POP_FRAMES = 120                                # BRAKE ZONE! drawn while bt < this (2 s; bt is 8 bit)
 POP_MIN_BCD = 0x0060                            # ... and while dist_bcd >= this (60 m; BCD compares as binary)
 ALARM_PAD = 9                                   # the bar's rows above the word's cap and below the line's
@@ -629,7 +631,7 @@ def _val_fn(fr, derived):
 def _derived(view, st):
     sw = view.sw
     thr_ok = int((sw >> 10) & 0x3F == 0)
-    brk_ok = int(sw & 0x3FF == 0x3FF)
+    brk_ok = int(sw & 0x3FF == 0x3FE)            # R138: SW9..1 up, SW0 down
     kmh = bcd3(view.speed_bcd)
     lim = bcd3(view.limit_bcd)
     d = {"thr_ok": thr_ok, "brk_ok": brk_ok, "all_ok": thr_ok & brk_ok,
@@ -708,10 +710,10 @@ NEXT_SPILL = (0, 5, 5, 0)                       # rows past 79 the strip's boxes
 def _drive_items():
     it = []
     # the strip, left: the signal's word beside the head; "LIMIT 95 KM/H" under it (R122)
-    it.append(item("T", G_WORD_X, G_WORD_Y, (Sel("aspect", ("CLEAR", "CAUTION", "STOP")),),
+    it.append(item("T", G_WORD_X, G_WORD_Y, (Sel("aspect", ("CLEAR", "SLOW TO 45", "STOP", "CURVE 95")),),
                    style=("sel", "aspect", C_ASPECT)))
     it.append(item("T", SIGNAL[0], G_LIM_Y + 13, "LIMIT", style=C_LABEL))
-    it.append(item("W", LIM_GAP, G_LIM_Y, (Dig("limit_bcd", 1, 1), Dig("limit_bcd", 0, -1)), style=C_WHITE,
+    it.append(item("W", LIM_GAP, G_LIM_Y, (Dig("limit_bcd", 2, 2), Dig("limit_bcd", 1, 2), Dig("limit_bcd", 0, -1)), style=C_WHITE,
                    align="a"))
     it.append(item("T", KMH_GAP, G_LIM_Y + 13, "KM/H", style=C_LABEL, align="a"))
     it += _next_items(NEXT_MODE)
@@ -886,11 +888,11 @@ def _signal(view):
     out = []
     cy = (SIGNAL[1] + SIGNAL[3]) >> 1
     for i, cx in enumerate(SIG_LAMPS):
-        if int(view.aspect) == i:
+        if ASPECT_LAMP[int(view.aspect)] == i:
             out.append(Disc(cx, cy, 13, ("solid", A.SIG_HALO[i][0])))
             out.append(Disc(cx, cy, 11, ("solid", A.SIG_HALO[i][1])))
     for i, cx in enumerate(SIG_LAMPS):
-        lit = int(view.aspect) == i
+        lit = ASPECT_LAMP[int(view.aspect)] == i
         out.append(Disc(cx, cy, 9, ("solid", 0x000)))
         if lit:
             t, m, f = A.SIG_LENS[i]
@@ -910,9 +912,11 @@ BANNER_TEXT = {b: (C.BANNERS[b].text if C.BANNERS[b] else "") for b in range(len
 # test lists each against game.py / console.py)
 SUBTITLE = {
     Banner.BN_BRAKE_ZONE: "STOP AT THE MARKER",
+    Banner.BN_STATION_AHEAD: "SLOW TO 45 KM/H",
+    Banner.BN_PERFECT: "ON THE MARK",          # R146: a PERFECT reads 0 cm, never "0 CM SHORT"
     Banner.BN_OVERRUN: "STOPPED PAST THE MARKER",
     Banner.BN_BUFFER_COLLISION: "INTO THE BUFFER STOP",
-    Banner.BN_EMERGENCY: "LOWER SW1 OR SW0 TO RELEASE",
+    Banner.BN_EMERGENCY: "SW1 UP, SW0 DOWN TO RELEASE",
     Banner.BN_ATS: "OVER THE LIMIT: RELEASES BELOW IT",
     Banner.BN_TIME_OVER: "1:30.0 BEHIND THE TIMETABLE",
     Banner.BN_SHORT: "STOPPED SHORT OF THE MARKER",
@@ -1061,7 +1065,7 @@ def _banner(view, st, val, blink):
     # its own row under the stop sight, clear of the marker board.
     nob = ([_trun(PROMPT_NOBRAKE, PROMPT_NOBRAKE_Y, 0xFB0)]
            if b == Banner.BN_BRAKE_ZONE and val("stand_nobrake") and blink else [])
-    if b == Banner.BN_BRAKE_ZONE and not pop_on(view, st):
+    if b in POP_BANNERS and not pop_on(view, st):
         shown = False
     if not shown:
         return ("stamp", None, nob, band)
@@ -1073,7 +1077,7 @@ def _banner(view, st, val, blink):
     lines = []
     if st.bt > A.STAMP_FLASH:
         sub, col = None, 0xFFF
-        if cls == RESULT and val("dock") and b != Banner.BN_SHORT:
+        if cls == RESULT and val("dock") and b not in (Banner.BN_SHORT, Banner.BN_PERFECT):
             sub = _err_text(val)
         else:
             sub = SUBTITLE.get(b)
@@ -1152,9 +1156,10 @@ BANNER_RANGE = {
     Banner.BN_CONTROLLER_READY: None, Banner.BN_READY_GO: (-C.TIER_PERFECT_MM, C.TIER_PERFECT_MM),
     Banner.BN_BRAKE_ZONE: _AP, Banner.BN_EMERGENCY: _AP, Banner.BN_ATS: _AP, Banner.BN_TIME_OVER: _AP,
     Banner.BN_PERFECT: (-C.TIER_PERFECT_MM, C.TIER_PERFECT_MM),
-    Banner.BN_GREAT: (-C.TIER_GREAT_MM, 0), Banner.BN_LATE: (0, C.TIER_GREAT_MM),
-    Banner.BN_SHORT: (-C.BRAKE_ZONE_MM, -C.TIER_GREAT_MM), Banner.BN_OVERRUN: (C.TIER_GREAT_MM, C.BUFFER_MM),
+    Banner.BN_GREAT: (-C.TIER_GREAT_MM, 0), Banner.BN_LATE: (C.TIER_GREAT_MM, C.TIER_LATE_MM),
+    Banner.BN_SHORT: (-C.BRAKE_ZONE_MM, -C.TIER_GREAT_MM), Banner.BN_OVERRUN: (C.TIER_LATE_MM, C.BUFFER_MM),
     Banner.BN_BUFFER_COLLISION: (C.BUFFER_MM, 4500),
+    Banner.BN_STATION_AHEAD: (-C.YELLOW_AT_MM, -C.BRAKE_ZONE_MM - 1),
 }
 
 
@@ -1292,7 +1297,7 @@ def _calib(view, val, blink):
     it.append(item("T", 400, 116, "SET THE CONSOLE FOR DEPARTURE", style=C_LABEL, align="c"))
     for row, (label, swl, ok) in enumerate((
             ("THROTTLE", "SW15 - SW10   ALL DOWN   POWER P0", "thr_ok"),
-            ("BRAKES", "SW9 - SW0   ALL UP   B8 AND EB", "brk_ok"))):
+            ("BRAKES", "SW9 - SW1 UP   SW0 DOWN   B8", "brk_ok"))):
         y = 150 + row * 48
         it.append(item("T", 66, y + 8, label, style=C_WHITE))
         it.append(item("T", CAL_TXT_X, y + 8, swl, style=C_LABEL))
@@ -1310,19 +1315,19 @@ def _calib(view, val, blink):
     for b in range(15, -1, -1):
         x = _cal_switch_x(b)
         up = (view.sw >> b) & 1
-        want = 0 if b >= 10 else 1
+        want = 0 if (b >= 10 or b == 0) else 1      # R138: SW0 rests down
         s += _cal_switch(x, y, up, up == want, blink)
         it.append(item("T", x + (CAL_SW[2] >> 1), y + CAL_SW[3] + 8, str(b), style=C_LABEL, align="c"))
     # group brackets and their requirements
-    for lo_b, hi_b, name, need in ((10, 15, "THROTTLE", "DOWN"), (2, 9, "AIR BRAKES", "UP"),
-                                   (0, 1, "CORNER EB", "UP")):
+    for lo_b, hi_b, name, need in ((10, 15, "THROTTLE", "ALL DOWN"), (2, 9, "AIR BRAKES", "ALL UP"),
+                                   (0, 1, "CORNER EB", "1 UP 0 DOWN")):
         xa = _cal_switch_x(hi_b) - 2
         xb = _cal_switch_x(lo_b) + CAL_SW[2] + 2
         yb = y + CAL_SW[3] + 30
         s += rect(xa, yb, xb, yb + 2, ("solid", 0x0DF))
         s += rect(xa, yb - 6, xa + 2, yb, ("solid", 0x0DF)) + rect(xb - 2, yb - 6, xb, yb, ("solid", 0x0DF))
         it.append(item("T", (xa + xb) >> 1, yb + 6, name, style=A.TYPE_MID["cyan"], align="c"))
-        it.append(item("T", (xa + xb) >> 1, yb + 28, "ALL " + need, style=C_LABEL, align="c"))
+        it.append(item("T", (xa + xb) >> 1, yb + 28, need, style=C_LABEL, align="c"))
     # the foot: the start lamp (BTNC starts only with both banks set: game.py),
     # dead while it waits, lit once both banks are set
     ok = val("all_ok") == 1
@@ -1425,7 +1430,7 @@ def frame_setup(view, st, sight=None):
     lim = derived["lim"]
     derived["fig120"] = int(0 < lim < A.FULL_KMH)
     for i in range(3):
-        derived["lamp" + str(i)] = int(int(view.aspect) == i)
+        derived["lamp" + str(i)] = int(ASPECT_LAMP[int(view.aspect)] == i)
     derived["b_hot"] = int(view.b_notch >= 7)
     derived["calib_msg"] = int(not (derived["all_ok"] and st.ban == Banner.BN_CONTROLLER_READY
                                     and st.lt == 0))

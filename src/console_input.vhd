@@ -10,11 +10,11 @@
 --     cycle in which the synchronised input differs from q; any shorter run
 --     never appears. Pin to q is DEB_CYCLES + 2 cycles (10 ms + 50 ns).
 --   * Snapshot on frame_tick: sw, btnc, btnu, p_notch (popcount of SW15..10),
---     b_notch (popcount of SW9..2), eb_armed (SW1 xor SW0), eb_dump (SW1 and SW0)
+--     b_notch (popcount of SW9..2), eb_armed (SW1 and not SW0), eb_dump (SW0 and not SW1)
 --     and gap_mask are registered together and change only on the edge after
 --     frame_tick; done is that edge's one-cycle pulse.
 --   * gap_mask bit i: switch i is down while a switch later in its bank's sweep
---     (from the base SW15 towards SW10, from the base SW9 towards SW2) is up.
+--     (from the base SW10 towards SW15, from the base SW9 towards SW2) is up (R138).
 --     Example: SW9, SW7, SW6 up is B3 with SW8 flagged. Bits 1..0 are always 0.
 --   * LEDs (registered): the snapshot's switches; with strobe_en, a flagged
 --     switch's LED follows blink, and on eb_dump LED9..0 all follow blink.
@@ -90,7 +90,7 @@ architecture rtl of console_input is
     variable later : std_logic;
   begin
     later := '0';
-    for i in 10 to 15 loop                -- from the far end towards the base SW15
+    for i in 15 downto 10 loop            -- from the far end towards the base SW10 (R138)
       if v(i) = '0' and later = '1' then
         g(i) := '1';
       end if;
@@ -158,8 +158,8 @@ begin
           btnu_s  <= q(17);
           p_s     <= resize(popcount(q, 10, 15), 3);
           b_s     <= popcount(q, 2, 9);
-          armed_s <= q(1) xor q(0);
-          dump_s  <= q(1) and q(0);
+          armed_s <= q(1) and not q(0);         -- R138: at rest, SW1 up and SW0 down
+          dump_s  <= not q(1) and q(0);         -- both flipped; one switch alone does nothing
           gap_s   <= gap_f(q(15 downto 0));
         end if;
       end if;

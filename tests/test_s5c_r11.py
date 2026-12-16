@@ -391,8 +391,8 @@ def test_the_dial_type():
         b = hud2.vrun_box(r)
         cx, cy = (b[0] + b[2]) >> 1, (b[1] + b[3]) >> 1
         assert (cx - hud2.GX) ** 2 + (cy - hud2.GY) ** 2 > A.R_BEZEL ** 2, t
-    reach = A.R_NEEDLE + max(A.NEEDLE_SHADOW) + 1
-    assert reach < A.R_FIG_IN
+    # R148: the needle reaches the minor ticks, across the figures (was inside them, R80)
+    assert A.R_NEEDLE == A.R_TICK_MINOR
     inner = [r for r in fs.runs if r.face == "P" and r.y > hud2.GY - 80 and r.y < hud2.GY + 40]
     assert sorted(_text(r) for r in inner) == ["100", "20", "40", "60", "80"]
     f = A.VF["P"]
@@ -688,7 +688,7 @@ def test_the_pages_are_black_with_no_cards():
     """G's finish on the calibration, departure and result pages: black
     field (the calibration border excepted), no panel fill, the lamp
     language for the switches and the start lamp."""
-    for v, ok in ((CALIBRATION, False), (CALIBRATION.replace(sw=0x03FF, frame_ctr=0x04), True)):
+    for v, ok in ((CALIBRATION, False), (CALIBRATION.replace(sw=0x03FE, frame_ctr=0x04), True)):
         img, fs = _face(v)
         b = C.CALIB_BORDER
         assert set(int(c) for c in np.unique(img[234:256, b:C.H_ACTIVE - b])) == {0x000}
@@ -709,7 +709,9 @@ VS_FAR_MAX = 0.05               # share of pixels more than 3 levels apart (meas
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", ["cruising", "accelerating", "brake_zone", "emergency", "ats", "perfect_stop"])
+# "accelerating" left out from Stage 5d: it is a frame of the pilot's game, which now runs
+# on P6 (R140), so its scene is no longer the one in the look render
+@pytest.mark.parametrize("name", ["cruising", "brake_zone", "emergency", "ats", "perfect_stop"])
 def test_the_twin_draws_g(name):
     """The twin's frame against docs/s5c/look_r10G_<view>.png (the accepted
     look render, R117) within the stated tolerance. What differs and why:
@@ -836,7 +838,7 @@ CAL_GAP = 12
 def test_the_calibration_rows_clear_their_lamps():
     """Each bank's row (label and switch text) ends CAL_GAP px or more
     before its OK / NG lamp, in both states."""
-    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FF, frame_ctr=0x04)):
+    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FE, frame_ctr=0x04)):
         fs = hud2.frame_setup(v, _settled(v))
         lamps = [s for s in fs.shapes if not isinstance(s, hud2.Disc) and s.y0 in (150, 198)]
         lx = min(s.xl >> 4 for s in lamps)
@@ -854,7 +856,7 @@ def _page_views():
         for rt in (A.RANK_FLASH, C.RESULT_HOLD - 2, 255):
             for blink in (0, 1):
                 out.append(("result", dock, rt, blink, _result(RESULT_WIDE.replace(dock=dock), rt, blink)))
-    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FF), CALIBRATION.replace(sw=0x0155)):
+    for v in (CALIBRATION, CALIBRATION.replace(sw=0x03FE), CALIBRATION.replace(sw=0x0155)):
         for blink in (0, 1):
             w = v.replace(frame_ctr=0x04 if blink else 0x00)
             out.append(("calibration", v.sw, blink, w, hud2.frame_setup(w, _settled(w))))
@@ -915,7 +917,10 @@ def _cap_mid2(run):
     return 2 * run.y + A.VFACES[run.face].cap - 1
 
 
-@pytest.mark.parametrize("aspect", [0, 1, 2])
+WORDS = ("CLEAR", "SLOW TO 45", "STOP", "CURVE 95")     # R139, R140
+
+
+@pytest.mark.parametrize("aspect", [0, 1, 2, 3])
 def test_the_signal_and_its_word_are_one_instrument(aspect):
     """The aspect word right of the head on the head's centre line (within
     2 px), cap about the lens, gap at most one lens, in the aspect's colour;
@@ -923,8 +928,8 @@ def test_the_signal_and_its_word_are_one_instrument(aspect):
     value on the line below, left-aligned with the head."""
     v = CRUISING.replace(aspect=Aspect(aspect), frame_ctr=0x04)
     fs, runs = _strip(v)
-    word = [r for r in runs if _text(r) in ("CLEAR", "CAUTION", "STOP")]
-    assert len(word) == 1 and _text(word[0]) == ("CLEAR", "CAUTION", "STOP")[aspect]
+    word = [r for r in runs if _text(r) in WORDS]
+    assert len(word) == 1 and _text(word[0]) == WORDS[aspect]
     w = word[0]
     x0, y0, x1, y1 = hud2.SIGNAL
     assert abs(_cap_mid2(w) - (y0 + y1)) <= 4

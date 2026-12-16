@@ -23,6 +23,7 @@ class Aspect(IntEnum):
     A_GREEN = 0
     A_YELLOW = 1
     A_RED = 2
+    A_CURVE = 3             # R140: green, a curve within 300 m or under the train
 
 
 class Banner(IntEnum):
@@ -39,6 +40,7 @@ class Banner(IntEnum):
     BN_EMERGENCY = 10
     BN_ATS = 11
     BN_TIME_OVER = 12
+    BN_STATION_AHEAD = 13
 
 
 class Jingle(IntEnum):
@@ -69,7 +71,7 @@ FIELDS = (
     ("overspeed", 1),
     ("ats", 1),
     ("aspect", Aspect),
-    ("limit_bcd", 8),
+    ("limit_bcd", 12),
     ("time_bcd", 16),
     ("time_late", 1),
     ("score_bcd", 24),

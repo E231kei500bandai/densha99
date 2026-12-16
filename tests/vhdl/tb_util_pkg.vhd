@@ -33,7 +33,7 @@ package body tb_util_pkg is
     variable v : view_t;
     -- field widths in record order; 0 marks an enum (checked by its 'val)
     constant WIDTH : integer_vector(0 to VIEW_FIELDS - 1) :=
-      (0, 8, 24, 1, 12, 16, 12, 1, 1, 16, 16, 3, 4, 1, 1, 1, 1, 1, 0, 8, 16, 1, 24, 0, 10, 3, 1, 1);
+      (0, 8, 24, 1, 12, 16, 12, 1, 1, 16, 16, 3, 4, 1, 1, 1, 1, 1, 0, 12, 16, 1, 24, 0, 10, 3, 1, 1);
 
     function u(x, w : integer) return unsigned is
     begin
@@ -78,7 +78,7 @@ package body tb_util_pkg is
     v.overspeed := b(vals(16));
     v.ats       := b(vals(17));
     v.aspect    := aspect_t'val(vals(18));
-    v.limit_bcd := u(vals(19), 8);
+    v.limit_bcd := u(vals(19), 12);
     v.time_bcd  := u(vals(20), 16);
     v.time_late := b(vals(21));
     v.score_bcd := u(vals(22), 24);

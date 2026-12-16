@@ -139,10 +139,14 @@ architecture rtl of gpu_hud_face is
     return to_unsigned(v, 12);
   end function;
 
-  function bcd2(v : unsigned(7 downto 0)) return unsigned is
+  -- three BCD digits (at most 120, R140) to binary: x 100 = x 64 + x 32 + x 4, x 10 = x 8 + x 2
+  function bcd3l(v : unsigned(11 downto 0)) return unsigned is
+    variable h, t : unsigned(6 downto 0);
   begin
-    return resize(shift_left(resize(v(7 downto 4), 7), 3) + shift_left(resize(v(7 downto 4), 7), 1)
-                  + resize(v(3 downto 0), 7), 7);
+    h := resize(v(11 downto 8), 7);
+    t := resize(v(7 downto 4), 7);
+    return resize(shift_left(h, 6) + shift_left(h, 5) + shift_left(h, 2)
+                  + shift_left(t, 3) + shift_left(t, 1) + resize(v(3 downto 0), 7), 7);
   end function;
 
   -- ---- frame registers
@@ -214,7 +218,7 @@ architecture rtl of gpu_hud_face is
   signal p0x : px_t;
 begin
   assert G2_ANG_PER_KMH = 24 and G2_FINE = 4 report "gpu_hud_face: the angle's shift-adds" severity failure;
-  assert G2_MARK_K = 36 and G2_NEEDLE_TAPER = 48 report "gpu_hud_face: the constant shift-adds" severity failure;
+  assert G2_MARK_K = 36 and G2_NEEDLE_TAPER = 32 report "gpu_hud_face: the constant shift-adds" severity failure;
   assert G2_GY + G2_R_BEZEL < V_ACTIVE report "gpu_hud_face: the dial's rows" severity failure;
 
   u_sine : entity work.gpu_mem_hud_sine generic map (G_FLAT => G_FLAT)
@@ -263,13 +267,13 @@ begin
           if setup = '1' then
             calib <= '1' when vw.mode = M_CALIB else '0';
             gauge_on <= '0' when vw.mode = M_CALIB else '1';
-            lim := bcd2(vw.limit_bcd);
+            lim := bcd3l(vw.limit_bcd);
             lim_on <= '1' when lim /= 0 and lim < HUD_FULL_KMH else '0';
             wide <= '1' when lim < 40 else '0';
             band_on <= '1' when st.ban = banner_t'pos(BN_EMERGENCY) or st.ban = banner_t'pos(BN_ATS) else '0';
             band_red <= vw.frame_ctr(HUD_BLINK_BIT);
             thr_ok := unsigned(vw.sw(15 downto 10)) = 0;
-            brk_ok := vw.sw(9 downto 0) = "1111111111";
+            brk_ok := vw.sw(9 downto 0) = "1111111110";        -- R138: SW0 rests down
             gold <= '1' when thr_ok and brk_ok and vw.frame_ctr(HUD_BLINK_BIT) = '1' else '0';
             flash <= vw.fx_flash and vw.frame_ctr(2);
             -- the needle: ANG_ZERO - nd >> FINE, a turn added below 0
@@ -499,15 +503,15 @@ begin
       g.mh := shift_right(shift_left(z, 5) + shift_left(z, 2), 6);
       g.ae := abs(e_lim);
       g.mon := '1' when f_lim >= (G2_MARK_TIP - 1) * 2 ** 15 and f_lim <= (G2_MARK_BASE + 1) * 2 ** 15 else '0';
-      -- the needle, its shadow (1) and itself (0): half width (HW0 << 12) - (f x 48) >> 10
+      -- the needle, its shadow (1) and itself (0): half width (HW0 << 12) - (f x 32) >> 10 (R148)
       f := f0 + offf;
       e := e0 + offe;
       g.nok1 := '1' when f >= -(G2_R_TAIL * 2 ** 15) and f <= G2_R_NEEDLE * 2 ** 15 else '0';
-      w := shift_left(resize(f, 38), 5) + shift_left(resize(f, 38), 4);
+      w := shift_left(resize(f, 38), 5);
       g.hn1 := G2_NEEDLE_HW0 * 2 ** 12 - resize(shift_right(w, 10), 32);
       g.ae1 := abs(e);
       g.nok0 := '1' when f0 >= -(G2_R_TAIL * 2 ** 15) and f0 <= G2_R_NEEDLE * 2 ** 15 else '0';
-      w := shift_left(resize(f0, 38), 5) + shift_left(resize(f0, 38), 4);
+      w := shift_left(resize(f0, 38), 5);
       g.hn0 := G2_NEEDLE_HW0 * 2 ** 12 - resize(shift_right(w, 10), 32);
       g.ae0 := abs(e0);
       g.e0 := e0;

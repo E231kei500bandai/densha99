@@ -48,9 +48,11 @@ def stops(recs):
 
 def test_perfect_game():
     _, recs = game("perfect")
-    # leg 0: P5, B5 from the yellow to 45, coast, B4 at the best frame
-    assert stops(recs) == [(8955, 88, Banner.BN_PERFECT, 0, 0x0006, 15_100),
-                           (18085, -22, Banner.BN_PERFECT, 0, 0x0006, 30_200)]
+    # P6 on the straights, P5 on the curves (R140), B5 to 44 for the zone, coast, then
+    # the notch trimmed every frame onto the line (R146); 20 s early as the timetable
+    # intends (R143): 10 000 + 2 000 smooth + 2 000 early + 100 horn a leg
+    assert stops(recs) == [(7845, 0, Banner.BN_PERFECT, 0, 0x0200, 14_100),
+                           (15814, 0, Banner.BN_PERFECT, 0, 0x0209, 28_200)]
     end = recs[-1]
     assert end.gst.mode == Mode.M_RESULT and end.out.view.rank == 0
     assert max(r.out.cycles for r in recs) <= 4096
@@ -59,9 +61,9 @@ def test_perfect_game():
 def test_overrun_at_steven_then_on():
     _, recs = game("overrun")
     st = stops(recs)
-    assert st[0][2] == Banner.BN_OVERRUN and 1001 <= st[0][1] < C.BUFFER_MM
+    assert st[0][2] == Banner.BN_OVERRUN and C.TIER_LATE_MM < st[0][1] < C.BUFFER_MM
     assert st[0][5] == 100                              # the horn, nothing for the stop
-    assert st[1][2] == Banner.BN_PERFECT and st[1][3] == 1      # carried lateness: late
+    assert st[1][2] == Banner.BN_PERFECT
 
 
 def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perfect():
@@ -73,18 +75,20 @@ def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perf
     first = latch[0]
     kmh = first.phys.speed_bcd
     assert 0x038 <= kmh <= 0x040                         # 38 to 40 km/h at the latch
+    # the latch at the platform's end, 30 m past (R145); 39 km/h stops 38 m further on
+    assert st[0][1] == 68_245
     assert first.gst.score == 100                        # no points taken for the latch
     assert entries(recs, Mode.M_DEPART)[1] > st[0][0]
     assert st[1][2] == Banner.BN_PERFECT
     run1 = recs[entries(recs, Mode.M_RUN)[1]]
-    assert run1.out.view.dist_bcd == 0x2359              # measured from where it stood
+    assert run1.out.view.dist_bcd == 0x2331              # measured from where it stood
 
 
 def test_late_game():
     _, recs = game("late")
     st = stops(recs)
     assert [s[2] for s in st] == [Banner.BN_PERFECT] * 2
-    assert all(s[3] == 1 and s[4] > 0x0020 for s in st)
+    assert [(s[3], s[4]) for s in st] == [(1, 0x0141), (1, 0x0193)]   # 14.1 s, 19.3 s late
     assert recs[-1].gst.score == 24_200 and recs[-1].out.view.rank == 1
 
 
@@ -96,13 +100,14 @@ def test_creeping_after_standing_released():
     assert stops(recs)[0][2] == Banner.BN_PERFECT
 
 
-def test_buffer_collision_at_the_terminal():
-    _, recs = game("crash")
+def test_overrun_at_the_terminal_ends_the_game_normally():
+    # R145: no buffer; the latch stops it past the platform's end, OVERRUN, the result
+    _, recs = game("last_overrun")
+    st = stops(recs)
+    assert st[1][2] == Banner.BN_OVERRUN and st[1][1] >= C.BUFFER_MM
     end = recs[-1]
-    assert end.gst.mode == Mode.M_RESULT and end.out.view.banner == Banner.BN_BUFFER_COLLISION
-    k = entries(recs, Mode.M_RESULT)[0]
-    assert (recs[k].phys.pos_q >> 16) - G.STOPS[1] >= C.BUFFER_MM
-    assert recs[k + 2].phys.vel == 0                    # run_en '0' the next frame
+    assert end.gst.mode == Mode.M_RESULT and end.out.view.banner == Banner.BN_OVERRUN
+    assert end.gst.crash == 0 and end.out.view.rank == 2 and end.gst.score == 14_200
 
 
 def test_ats_game():
@@ -118,7 +123,7 @@ def test_time_over():
     _, recs = game("time_over")
     k = entries(recs, Mode.M_RESULT)[0]
     run = entries(recs, Mode.M_RUN)[0]
-    assert k - run == 14_235                            # ceil(2360 x 4e6 / 663168)
+    assert k - run == 14_296                            # ceil(2370 x 4e6 / 663168)
     assert recs[k].out.view.banner == Banner.BN_TIME_OVER and recs[k].out.view.rank == 4
 
 

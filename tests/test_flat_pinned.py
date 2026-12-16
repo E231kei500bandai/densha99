@@ -1,5 +1,6 @@
 """R40 condition 9: the flat path is untouched. The four committed Stage 0
-dumps keep their sha256, and a fresh render still produces those bytes."""
+dumps keep their sha256, and a fresh render still produces those bytes.
+Re-pinned for Stage 5d (R138 to R146: posture, curve aspect, three-digit limit, tiers)."""
 import hashlib
 import os
 
@@ -11,10 +12,10 @@ from densha.fixtures import SHOTS
 import densha_sim
 
 PINNED = {
-    "sim_calibration": "5fcc788fbc750ec92cf4208990c4f57902b8ea0168be6cbbca8c7f897106f770",
-    "sim_cruising": "02baf851aa46ffbb99e51db57c3e5afa2c828c7c60fe035fe829585c2ce2ba44",
-    "sim_perfect_stop": "d78886895ae2ebc3e7142d27d38fa245578d12e3eb63b778c403ffabd1fd5b9d",
-    "sim_station_stop": "7ebc431619ded621a14750269cbdada1b39b69430c81d4032d31fc532774b7b8",
+    "sim_calibration": "0056d110291d126dc439103a83fbeaf270f95e11c33907887e41e33d23f6e437",
+    "sim_cruising": "4c1836ca4f5c79c3e8de1c2468a47349c048d9d4f04a2112c0d79a71070f6a74",
+    "sim_perfect_stop": "79210036b089ed5046a86a87bdfb66913b9c60494d2268b3fe51982d7bb2ba03",
+    "sim_station_stop": "8da736192ea64c70b657d4806615bbf946c1ccb838bee98afc389a802a887fa2",
 }
 
 
