@@ -149,7 +149,9 @@ def mode_cases():
 
 def clock_cases():
     cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.EARLY]
-    cases.append(("timeover", GC.Seq().to_run().i(10_013, sw=0, pos=1000)))    # R152: 76.0 s + 1:30.0 late
+    cases.append(("timeover", GC.Seq().to_run().i(10_013, sw=0, pos=1000)))
+    for t in (749, 750, 770, 771):                     # R152: the pass window's edges
+        cases.append(("pass%d" % t, R._pass_after(t)[0]))    # R152: 76.0 s + 1:30.0 late
     n = -(-2340 * 4_000_000 // 663_168) - (C.STAND_FRAMES - 1)
     s = R.ontime_seq(n, e=-1500)
     cases.append(("debit", s.i(C.SCORE_HOLD, sw=R.B1, pos=R.STOP0 - 1500)))
@@ -191,6 +193,10 @@ def test_s3_fsm_clock_cases():
         r = last(recs, where, "ontime%d" % n)
         score = 10_000 + 2_000 + bonus
         assert r[OFF + F_SCORE] == int(str(score), 16)        # score_bcd, BCD digits
+    for t, ok in ((749, 0), (750, 1), (770, 1), (771, 0)):          # R152, on the VHDL's records
+        r = last(recs, where, "pass%d" % t)
+        assert r[OFF + F_SCORE] == (0x001000 if ok else 0)
+        assert r[OFF + F_BANNER] == (Banner.BN_PASS_OK if ok else Banner.BN_PASS_MISS)
     r = last(recs, where, "timeover")
     assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_TIME_OVER
     r = recs[where["timeover"][1] - 2]

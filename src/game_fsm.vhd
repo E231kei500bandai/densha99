@@ -762,7 +762,7 @@ begin
               a := unsigned(ve);
             end if;
             vae_r <= a;
-            if passed_r = '0' then                       -- R152: count to the pass point first
+            if passed_r = '0' and (mode_r = M_DEPART or mode_r = M_RUN) then   -- R152: to the pass point
               vd := to_signed(PASS_AT(idx(leg_r)), DIST_BITS) - signed(resize(i_pos, DIST_BITS));
             end if;
             if mode_r = M_CALIB or vd <= 0 then

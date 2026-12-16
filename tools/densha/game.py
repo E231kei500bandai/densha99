@@ -145,7 +145,7 @@ Out = namedtuple("Out", "ctl view snd cycles")
 RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, still=0, mov=0, acc=0, late=0,
            clk=0, pend=0, arr=0, arr_late=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
            rank=0, btnc_q=1, btnu_q=0, p_prev=0, b_prev=0, gap_prev=0, ok_prev=0,
-           jingle=Jingle.J_NONE, passed=0, pass_ok=0, pass_t=0)
+           jingle=Jingle.J_NONE, passed=0, pass_ok=0, pass_t=C.PASS_BANNER_FRAMES)
 CTL_RESET = Ctl(0, 1, 0, 0)
 SND_ZERO = Snd(0, 0, 0, 0, 0, 0, Jingle.J_NONE, 0)
 RUNNING = (Mode.M_RUN, Mode.M_APPROACH)
@@ -407,7 +407,9 @@ def step(s, i):
     vdist, ve, vae = geometry(leg, i.pos)
     vyel = _yellow(vdist)
     # R152: before the pass the readout counts to the pass point
-    shown = vdist if ns.passed else hw.rom(C.PASS_AT, leg, "PASS_AT") - i.pos
+    # (only while the line says PASS: M_DEPART and M_RUN, as hud2._derived's pdue)
+    pdue = not ns.passed and mode in (Mode.M_DEPART, Mode.M_RUN)
+    shown = hw.rom(C.PASS_AT, leg, "PASS_AT") - i.pos if pdue else vdist
     if calib or shown <= 0:
         dist_m = 0
     else:
