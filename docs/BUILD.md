@@ -6,6 +6,14 @@ Written by the Stage 5 coders (Claude Opus, generative AI) for Stages 5a and 5b,
 
 **Stage 5c (the new HUD).** The 3D picture now ends in the new HUD (`src/gpu_k_hud_*.vhd`). Its LUT-RAM figure in the table is an estimate, so a WARN on the LUT-RAM line is expected on the first run: send the line back. The example summary in section 3 ("What success looks like") shows the table's figures; the LUT, flip-flop and timing numbers in it are illustrations, not results.
 
+**Stage 5d (the gameplay changes, December 2026).** The game logic (`src/game_fsm.vhd`) gained the curve limits, the early bonus and the timed passes. No Vivado run has timed that logic yet, and its score update is a long chain of adds inside one 25 ns clock cycle. After Run 3 (the 3D build), send back these lines from `vivado_out/summary.txt`, even when everything passes:
+
+- the `Setup timing` and `Hold timing` lines (WNS, WHS, failing paths);
+- the whole `Worst 5 setup paths` list;
+- and say whether any of those paths starts or ends in `game_fsm` (names like `score_r`, `clk_r`, `pend_r`, `pass_ok_r`, `oncur_r`). If one does, also send `vivado_out/timing_summary.rpt`.
+
+A negative WNS on a `game_fsm` path has a known fix on our side (one more pipeline step in the score update); it is not something to change in Vivado.
+
 ---
 
 ## 1. Before you start
@@ -214,3 +222,6 @@ If you skip a switch (for example SW9 and SW7 up but SW8 down), that switch's LE
 - [ ] **Audio, hiss:** pull the emergency brake while moving. Is the hiss a steady hiss, or does it have an audible rhythm?
 - [ ] **Audio, on at all:** the horn (BTNU) sounds. If there is no sound at all, the `AUD_SD` pin's polarity is wrong; say so (it is tied high in this build).
 - [ ] **Buttons:** BTNC starts a game only from the park position; BTNU sounds the horn.
+- [ ] **Stage 5d, controls:** park position is SW9 to SW1 up, SW0 down (`rEdy PASS`). Raising SW10 first gives P1 with no switch blinking; raising SW15 first blinks SW10 to SW14. The on-screen POWER bar fills from the right, the BRAKE bar from the left. Flipping only SW1 or only SW0 does nothing; flipping both fires the emergency brake.
+- [ ] **Stage 5d, the run:** the clock starts at 1:16.0 and the top line reads PASS CASTLE POINT. Passing the platform's far end shows ON TIME PASS! (within 1 s of 0.0) or OFF SCHEDULE, then the clock jumps up and the line reads NEXT STEVENS. On the curves the signal reads CURVE 95; from 600 m out, STATION AHEAD.
+- [ ] **Stage 5d, the stop:** the red-and-white chevron sign slides past the cab in the last few metres; at a perfect stop it is out of view and the red bar sits between the gold brackets, with PERFECT STOP! and ON THE MARK. Overrunning the platform's end (30 m past the line) brings on the ATS brake; no crash.
