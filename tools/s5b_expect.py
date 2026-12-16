@@ -37,7 +37,8 @@ def values():
          "ROMs and tables {} (resources.table) + frame buffers {} (consts.BUFFER_RAMB36)".format(
              rom, G.BUFFER_RAMB36)),
         ("BUILD_RAMB36_BUFFERS", G.BUFFER_RAMB36, "the frame buffers alone"),
-        ("BUILD_LUTRAM_3D", RS.LUTRAM_PRIMS, "resources.LUTRAM_PRIMS: vertex cache, flags and the HUD (an estimate)"),
+        ("BUILD_LUTRAM_3D", RS.LUTRAM_MEASURED,
+         "resources.LUTRAM_MEASURED: the 2026-12-15 board build (R137); the estimate was {}".format(RS.LUTRAM_PRIMS)),
         ("BUILD_DSP_FLAT", RS.RENDER_DSP, "resources.RENDER_DSP: densha_render alone"),
     ] + [("BUILD_PART_" + n, v, "XC7A100T (DS180)") for n, v in PART]
 

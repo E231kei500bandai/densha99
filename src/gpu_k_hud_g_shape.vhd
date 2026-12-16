@@ -65,8 +65,7 @@ architecture rtl of gpu_hud_shape is
 
   -- the line buffer: bank b, lane l is memory b * 8 + l, 100 words of on & colour
   type lane_t is array (0 to 99) of std_logic_vector(12 downto 0);
-  type lanes_t is array (0 to 15) of lane_t;
-  signal lb : lanes_t := (others => (others => (others => '0')));
+  attribute ram_style : string;
   type q_t is array (0 to 15) of std_logic_vector(12 downto 0);
   signal q : q_t;
   signal lane_we : std_logic_vector(0 to 7);
@@ -106,18 +105,24 @@ begin
     constant B : std_logic := bank_of(m);
     constant L : natural := to_integer(to_unsigned(m, 4)(2 downto 0));
     signal addr : natural range 0 to 127;
+    signal mem : lane_t := (others => (others => '0'));
+    attribute ram_style of mem : signal is "distributed";
+    signal writing, we : std_logic;
+    signal wd : std_logic_vector(12 downto 0);
   begin
-    addr <= blk when B = wb and draw = '1' else to_integer(px_x(9 downto 3));
-    q(m) <= lb(m)(addr) when addr < 100 else (others => '0');
+    writing <= '1' when B = wb and draw = '1' else '0';
+    addr <= blk when writing = '1' else to_integer(px_x(9 downto 3));
+    q(m) <= mem(addr) when addr < 100 else (others => '0');
+    -- Drawing owns its bank even when this lane is masked off.
+    wd <= '1' & std_logic_vector(col) when writing = '1' else (others => '0');
+    we <= '0' when addr >= 100 else
+          lane_we(L) when writing = '1' else
+          px_en when B = rbank and to_integer(px_x(2 downto 0)) = L else '0';
     process (clk)
     begin
       if rising_edge(clk) then
-        if draw = '1' and B = wb then
-          if lane_we(L) = '1' and addr < 100 then
-            lb(m)(addr) <= '1' & std_logic_vector(col);
-          end if;
-        elsif px_en = '1' and B = rbank and to_integer(px_x(2 downto 0)) = L and addr < 100 then
-          lb(m)(addr) <= (others => '0');
+        if we = '1' then
+          mem(addr) <= wd;
         end if;
       end if;
     end process;

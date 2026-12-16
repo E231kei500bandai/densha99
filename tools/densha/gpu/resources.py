@@ -64,6 +64,9 @@ HUD_LUTRAM = (
 )
 HUD_LUTRAM_PRIMS = sum(((d + 63) >> 6) * w * n for _, d, w, n in HUD_LUTRAM)
 LUTRAM_PRIMS = ENGINE_LUTRAM_PRIMS + HUD_LUTRAM_PRIMS
+# Master's board build of 2026-12-15 with the memory patch (R137): Vivado reported
+# 1,837 LUTs as memory, against the estimate above; the build checks against what was measured
+LUTRAM_MEASURED = 1_837
 DISTRIBUTED = ("vertex cache (RAM)",)
 
 

@@ -3,7 +3,7 @@
 # Drafted with generative AI (Claude Opus, Coder99 session); starting point: none.
 set BUILD_RAMB36_3D 126    ;# ROMs and tables 36 (resources.table) + frame buffers 90 (consts.BUFFER_RAMB36)
 set BUILD_RAMB36_BUFFERS 90    ;# the frame buffers alone
-set BUILD_LUTRAM_3D 2290    ;# resources.LUTRAM_PRIMS: vertex cache, flags and the HUD (an estimate)
+set BUILD_LUTRAM_3D 1837    ;# resources.LUTRAM_MEASURED: the 2026-12-15 board build (R137); the estimate was 2290
 set BUILD_DSP_FLAT 2    ;# resources.RENDER_DSP: densha_render alone
 set BUILD_PART_RAMB36 135    ;# XC7A100T (DS180)
 set BUILD_PART_DSP 240    ;# XC7A100T (DS180)

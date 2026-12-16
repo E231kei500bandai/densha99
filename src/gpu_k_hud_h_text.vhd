@@ -111,14 +111,10 @@ architecture rtl of gpu_hud_text is
 
   -- the line buffer: bank b, parity p is memory b * 2 + p: 400 words of code & tag
   type half_t is array (0 to 399) of std_logic_vector(7 downto 0);
-  type halves_t is array (0 to 3) of half_t;
-  signal lb : halves_t := (others => (others => (others => '0')));
+  attribute ram_style : string;
   type a4_t is array (0 to 3) of natural range 0 to 511;
-  signal la : a4_t;
   type w4_t is array (0 to 3) of std_logic_vector(7 downto 0);
   signal lq : w4_t := (others => (others => '0'));
-  signal lwd : w4_t;
-  signal lwe : std_logic_vector(0 to 3);
   -- the read-modify-write's two pixels: their memory (parity), address, data
   signal rmw_a : a4_t;                       -- by parity 0, 1 (the draw bank)
   signal rmw_we : std_logic_vector(0 to 1);
@@ -393,18 +389,24 @@ begin
     end function;
     constant B : std_logic := bank_of(m);
     constant P : natural := to_integer(to_unsigned(m, 2)(0 downto 0));
+    signal mem : half_t := (others => (others => '0'));
+    attribute ram_style of mem : signal is "distributed";
+    signal writing, we : std_logic;
+    signal wd : std_logic_vector(7 downto 0);
+    signal addr : natural range 0 to 511;
   begin
-    la(m) <= rmw_a(P) when B = wb and dr_act = '1' else to_integer(px_x(9 downto 1));
-    lq(m) <= lb(m)(la(m)) when la(m) < 400 else (others => '0');
+    writing <= '1' when B = wb and dr_act = '1' else '0';
+    addr <= rmw_a(P) when writing = '1' else to_integer(px_x(9 downto 1));
+    lq(m) <= mem(addr) when addr < 400 else (others => '0');
+    wd <= rmw_wd(P) when writing = '1' else (others => '0');
+    we <= '0' when addr >= 400 else
+          rmw_we(P) when writing = '1' else
+          px_en when B = rbank and to_integer(px_x(0 downto 0)) = P else '0';
     process (clk)
     begin
       if rising_edge(clk) then
-        if B = wb and dr_act = '1' then
-          if rmw_we(P) = '1' and la(m) < 400 then
-            lb(m)(la(m)) <= rmw_wd(P);
-          end if;
-        elsif px_en = '1' and B = rbank and to_integer(px_x(0 downto 0)) = P and la(m) < 400 then
-          lb(m)(la(m)) <= (others => '0');
+        if we = '1' then
+          mem(addr) <= wd;
         end if;
       end if;
     end process;
