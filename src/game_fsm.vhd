@@ -311,6 +311,7 @@ architecture rtl of game_fsm is
   signal pend_r    : signed(PEND_BITS - 1 downto 0) := (others => '0');
   signal arr_r     : unsigned(15 downto 0) := (others => '0');
   signal arr_late_r : std_logic := '0';                                -- R143
+  signal oncur_r, cwarn_r : std_logic := '0';     -- R140: i_pos on / near a curve (S_GEO)
   signal score_r   : unsigned(SCORE_BITS - 1 downto 0) := (others => '0');
   signal ats_r, ovl_r, clean_r, crash_r, tover_r : std_logic := '0';
   signal tier_r    : tier_t := 0;
@@ -440,6 +441,7 @@ begin
         still_r <= (others => '0'); mov_r <= '0';
         acc_r <= (others => '0'); late_r <= '0'; clk_r <= (others => '0');
         pend_r <= (others => '0'); arr_r <= (others => '0'); arr_late_r <= '0';
+        oncur_r <= '0'; cwarn_r <= '0';
         score_r <= (others => '0'); ats_r <= '0'; ovl_r <= '0'; clean_r <= '0';
         crash_r <= '0'; tover_r <= '0'; tier_r <= 0; horn_r <= (others => '0');
         rank_r <= (others => '0'); btnc_q <= '1'; btnu_q <= '0';
@@ -483,6 +485,8 @@ begin
                 acc_r <= v_acc;
               end if;
             end if;
+            oncur_r <= b(on_curve(i_pos));                 -- registered off the rule path
+            cwarn_r <= b(curve_warn(i_pos));
             burst_n <= 0;
             seq <= S_BURST;
 
@@ -535,7 +539,7 @@ begin
             if mode_r = M_APPROACH then
               ovr := i_vel >= to_unsigned(OVERSPEED_UV(2), 26);
               ats_hi := i_vel >= to_unsigned(ATS_UV(2), 26);
-            elsif on_curve(i_pos) then
+            elsif oncur_r = '1' then
               ovr := i_vel >= to_unsigned(OVERSPEED_UV(1), 26);
               ats_hi := i_vel >= to_unsigned(ATS_UV(1), 26);
             else
@@ -753,7 +757,7 @@ begin
               judged := mode_r = M_APPROACH or mode_r = M_SCORE or mode_r = M_RESULT;   -- R141
               result := mode_r = M_RESULT;
               vyel := vdist_r <= to_signed(YELLOW_AT_MM, DIST_BITS);
-              vcur := on_curve(i_pos);
+              vcur := oncur_r = '1';
               if mode_r = M_APPROACH then
                 vovr := running and i_vel >= to_unsigned(OVERSPEED_UV(2), 26);
               elsif vcur then
@@ -799,7 +803,7 @@ begin
                 v.aspect := A_RED;                       -- R142: standing
               elsif vyel then
                 v.aspect := A_YELLOW;
-              elsif curve_warn(i_pos) then
+              elsif cwarn_r = '1' then
                 v.aspect := A_CURVE;
               else
                 v.aspect := A_GREEN;

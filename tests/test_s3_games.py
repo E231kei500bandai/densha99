@@ -63,7 +63,7 @@ def test_overrun_at_steven_then_on():
     st = stops(recs)
     assert st[0][2] == Banner.BN_OVERRUN and C.TIER_LATE_MM < st[0][1] < C.BUFFER_MM
     assert st[0][5] == 100                              # the horn, nothing for the stop
-    assert st[1][2] == Banner.BN_PERFECT
+    assert st[1][2] == Banner.BN_PERFECT and (st[1][3], st[1][4]) == (0, 0x0207)   # 20.7 s early
 
 
 def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perfect():
