@@ -219,7 +219,24 @@ Board photos from live Nexys A7-100T testing (VGA output on TV, 8-digit 7-segmen
 
 ![The game on a TV over VGA: the result screen at WEEHAWKEN](images/board_tv_screen.jpg)
 
+*The end of a test run on a TV over VGA. The train has stopped at WEEHAWKEN, 29.7 s
+behind the timetable, so the stop is judged a LATE STOP. WEEHAWKEN is the last stop of
+the line, so instead of moving on to the next leg the game ends here: the FINAL RANK
+panel gives the grade for the whole run (rank E, 2,100 points, finished 29.7 s late),
+and PRESS START asks the player to press BTNC to go back to the start screen and play
+again. Around it is the HUD: the CAUTION signal
+and 45 km/h limit of the brake zone (top left), 0 m to go (top centre), the clock and
+score (top right), the power and brake notch bars (P0, B0) with the emergency-brake plate
+(bottom), and the speedometer at 0 km/h (bottom right).*
+
 ![The Nexys A7-100T as the controller: power and brake switches, LEDs, and the 7-segment display showing speed and metres to go](images/board_controls.jpg)
+
+*The board as the driver's desk, with the emergency brake activated. The two RGB LEDs
+(LD16, LD17) strobe red and the brake LEDs light up to show the emergency brake is on.
+The 7-segment display shows the train slowing through 23 km/h (left four digits) with
+1,299 m to go to the next stop (right four). The switches along the bottom are the
+controls: SW15-SW10 are the power notches, SW9-SW2 the brake notches and SW1-SW0 the
+emergency brake.*
 
 ## Modifications
 
