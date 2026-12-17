@@ -200,18 +200,21 @@ the audio jack as outputs.
 src/            the VHDL design (densha_top.vhd is the top; gpu_*.vhd the 3D engine and HUD)
 src/xilinx/     the clock wizard (100 MHz to 40 MHz)
 constraints/    densha_top.xdc, pins from the Nexys A7-100T master XDC
-scripts/        build.tcl, program.tcl (batch Vivado), and the build's expected-figure tables
-tools/          the Python model of the game ("twin") and the generators of the VHDL tables
-tests/          pytest checks of the model; tests/vhdl/ runs the VHDL in the nvc simulator
-                and compares it with the model frame by frame
-docs/           BUILD.md (the full build and bench guide), architecture.md
+scripts/        build.tcl and program.tcl (batch Vivado), and the build's expected-figure tables
 images/         pictures for this README
 ```
 
-The Python model in `tools/densha/` computes every frame with the same integer
-arithmetic as the VHDL, so the simulator's pictures are the FPGA's pictures.
-`python3 tools/densha_sim.py` renders them; `pytest tests/` checks the model,
-and `pytest tests/vhdl/` (needs the nvc simulator) checks the VHDL against it.
+### Verification branch
+
+The simulation side of the project is on the
+[`verification`](https://github.com/E231kei500bandai/densha99/tree/verification) branch, to keep
+this one small. It has the same design plus:
+
+- `tools/`: the Python model of the game and the generators of the VHDL tables. The model
+  computes every frame with the same integer arithmetic as the VHDL.
+- `tests/`: pytest checks of the model. `tests/vhdl/` runs the VHDL in the nvc simulator and
+  compares it with the model.
+- `docs/`: the full build and bench guide, and the architecture notes.
 
 ## Images and Video
 
