@@ -229,6 +229,10 @@ and 45 km/h limit of the brake zone (top left), 0 m to go (top centre), the cloc
 score (top right), the power and brake notch bars (P0, B0) with the emergency-brake plate
 (bottom), and the speedometer at 0 km/h (bottom right).*
 
+*Note: this photo is slightly outdated. It is from the first board test on 12-15, before
+the final gameplay changes. In the final version the POWER bar fills from right to left,
+the stop sign stands at the stop line, and the scoring is different.*
+
 ![The Nexys A7-100T as the controller: power and brake switches, LEDs, and the 7-segment display showing speed and metres to go](images/board_controls.jpg)
 
 *The board as the driver's desk, with the emergency brake activated. The two RGB LEDs
@@ -237,6 +241,9 @@ The 7-segment display shows the train slowing through 23 km/h (left four digits)
 1,299 m to go to the next stop (right four). The switches along the bottom are the
 controls: SW15-SW10 are the power notches, SW9-SW2 the brake notches and SW1-SW0 the
 emergency brake.*
+
+*Note: this photo is also slightly outdated, from the same 12-15 test. In the final version
+the emergency brake rests with SW1 up and SW0 down, and flipping both sets it off.*
 
 ## Modifications
 
