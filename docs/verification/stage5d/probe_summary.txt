@@ -1,0 +1,7 @@
+PROBE MODE 0: synthesised (want: synthesises)  PASS
+PROBE MODE 1: synthesised (want: stops on PROBE_CONCURRENT_ASSERT)  ASSERT IGNORED
+PROBE MODE 2: synthesised (want: stops on PROBE_FUNCTION_ASSERT)  ASSERT IGNORED
+PROBE MODE 3: synthesised (want: stops on PROBE_WHILE_ASSERT)  ASSERT IGNORED
+PROBE BOOL: -generic G_B=false taken (default true, given false)  PASS
+PROBE BOOL ALT: -generic G_B=1'b0 taken (default true, given 1'b0)  PASS
+flat build: use -tclargs flat

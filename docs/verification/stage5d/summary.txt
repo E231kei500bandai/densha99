@@ -1,0 +1,38 @@
+
+=========== DENSHA 99 BUILD SUMMARY (Vivado 2026.1) ===========
+Version         Densha 99, commit bcb6d6d93859 (2026-12-16), zip made 2026-12-17
+Pixel clock     25.000 ns = 40.000 MHz                PASS
+Setup timing    WNS 0.121 ns, failing paths 0          PASS
+Hold timing     WHS 0.020 ns                         PASS
+LUTs            45937 of 63400 (72.5 %), LUT-RAM 1837, shift registers 549
+Flip-flops      29176 of 126800 (23.0 %)
+Picture         3D (G_3D true): renderer block RAM 131, want at least the 90 of the frame buffers  PASS
+Block RAM       131 of 135 RAMB36 (RAMB36 107, RAMB18 48); renderer 131, table 126  WARN
+DSP48E1         35 of 240 (renderer 32, table 33; physics 0, DSP or LUT both fine)  PASS
+Engine memories 22 instances as the table (RAMB18 halves); differ: none  PASS
+Engine DSPs     gpu_scene 7/4, gpu_vertex 6/6, gpu_clip 2/2, gpu_setup 14/14, gpu_pixel 2/4, gpu_sky 1/1, densha_render 0/2  WARN
+LUT-RAM         1837 primitives (table 1837, the vertex cache and flags; 1653..2296)  PASS
+Latches         0                                  PASS
+ASYNC_REG FFs   38, all plain flip-flops: 38 (want 2 x 18 inputs + 2 = 38)  PASS
+AUD_PWM driver  OBUFT                              PASS
+VGA in IOB      14 of 14 outputs packed   PASS
+VGA clk-to-out  spread 0.042 ns (min 3.996, max 4.038 over 14 pins)
+VHDL-2008 files 50 of 50                         PASS
+Synthesis log   memory in registers 2 (engine memories 0), latch messages 0  WARN
+   INFO: [Synth 8-5858] RAM pp_reg from Abstract Data Type (record/struct) for this pattern/configuration is not supported. This will most likely be implemented in
+   WARNING: [Synth 8-4767] Trying to implement RAM 'pal_reg' in registers. Block RAM or DRAM implementation is not possible; see log for reasons. [C:/Classwork/D99-
+Removed logic   102 messages (Synth 8-3332, 8-6014; read by eye); first: u_mv/p_r_reg, u_mu/p_r_reg, gen_blocks.ra0_d1_reg, gen_blocks.ra0_d2_reg, gen_blocks.ra0_d1_reg
+Shipped generics 97 checked, not at their defaults: none  PASS
+DRC errors      0                                  PASS
+Methodology     60 warnings (methodology.rpt; read by eye)
+Worst 5 setup paths (start -> end, slack ns):
+   u_render/gen_3d.u_core/u_eng/u_d/u_s/vy_reg[1][0]/C -> u_render/gen_3d.u_core/u_eng/u_d/u_s/evalid_reg[1]_rep/D  0.121
+   u_render/gen_3d.u_core/u_eng/u_d/u_s/vy_reg[1][0]/C -> u_render/gen_3d.u_core/u_eng/u_d/u_s/evalid_reg[2]_rep/D  0.249
+   u_render/gen_3d.u_core/u_eng/u_d/u_s/vy_reg[1][0]/C -> u_render/gen_3d.u_core/u_eng/u_d/u_s/evalid_reg[1]/D  0.368
+   u_render/gen_3d.u_core/u_eng/u_d/u_s/vy_reg[1][0]/C -> u_render/gen_3d.u_core/u_eng/u_d/u_s/evalid_reg[2]/D  0.734
+   u_render/gen_3d.u_core/u_eng/u_d/u_s/vy_reg[1][0]/C -> u_render/gen_3d.u_core/u_eng/u_d/u_s/mid_reg[9]/D  2.437
+Bitstream       vivado_out/densha_top.bit (and densha_top.bin): the routed design
+
+RESULT          PASS (WARN, worth a look: block RAM, engine DSPs, synthesis log)
+CHECK BY EYE:   docs/BUILD.md, section 5
+If anything says FAIL or could not check: zip vivado_out/ with vivado.log and send it.
