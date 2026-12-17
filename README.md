@@ -26,8 +26,8 @@ for every second the train ran above 100 km/h.
 
 ## Expected Behavior
 
-The seven-segment display shows speed (left four digits) and metres to go
-(right four). Inside the docking window it shows the error in centimetres,
+The seven-segment display shows speed (left four digits) and meters to go
+(right four). Inside the docking window it shows the error in centimeters,
 with `-` for short and `o` for over. The LEDs show what the game reads from
 the switches. A skipped switch blinks, and the two RGB LEDs flash red on an
 emergency stop. A PWM tone mixer on the audio jack plays the horn, the
@@ -113,7 +113,7 @@ in the repo folder (the one holding `src/` and `scripts/`):
    ```
 
    Lines starting `===` show the step. The result and a summary go in
-   `vivado_out/`. If timing fails, the script does one extra optimisation pass
+   `vivado_out/`. If timing fails, the script does one extra optimization pass
    by itself.
 2. Turn on the board with the USB cable in PROG/UART, then program it:
 
@@ -173,7 +173,7 @@ All pins are from the Digilent Nexys A7-100T master XDC
 | Port | Pin(s) | Use |
 |---|---|---|
 | `CLK100MHZ` | E3 | 100 MHz oscillator, into the MMCM only |
-| `CPU_RESETN` | C12 | Reset (active low), synchronised. Restarts everything |
+| `CPU_RESETN` | C12 | Reset (active low), synchronized. Restarts everything |
 | `SW[15:10]` | V10, U11, U12, H6, T13, R16 | Power notches P1-P6, raised from SW10 |
 | `SW[9:2]` | U8, T8, R13, U18, T18, R17, R15, M13 | Brake notches B1-B8, raised from SW9 |
 | `SW[1:0]` | L16, J15 | Emergency brake: at rest SW1 up, SW0 down (armed); flip both to dump the brakes |
@@ -184,8 +184,8 @@ All pins are from the Digilent Nexys A7-100T master XDC
 
 | Port | Pin(s) | Use |
 |---|---|---|
-| `VGA_R/G/B[3:0]`, `VGA_HS`, `VGA_VS` | A3 B4 C5 A4 / C6 A5 B6 A6 / B7 C7 D7 D8, B11, B12 | 800x600 at 60 Hz, 12-bit colour |
-| `CA`-`CG`, `DP`, `AN[7:0]` | T10 R10 K16 K13 P15 T11 L18, H15, J17 J18 T9 J14 P14 T14 K2 U13 | 8-digit display: speed and metres to go, stop error, rank and score |
+| `VGA_R/G/B[3:0]`, `VGA_HS`, `VGA_VS` | A3 B4 C5 A4 / C6 A5 B6 A6 / B7 C7 D7 D8, B11, B12 | 800x600 at 60 Hz, 12-bit color |
+| `CA`-`CG`, `DP`, `AN[7:0]` | T10 R10 K16 K13 P15 T11 L18, H15, J17 J18 T9 J14 P14 T14 K2 U13 | 8-digit display: speed and meters to go, stop error, rank and score |
 | `LED[15:0]` | H17 ... V11 | Mirror the switches. A skipped notch blinks. LED9-0 flash on an emergency dump |
 | `LED16_R`, `LED17_R` | N15, N16 | Red channels of the RGB LEDs LD16/LD17: strobe red on an emergency dump (at most 50 % duty) |
 | `AUD_PWM` | A11 | Audio PWM, driven low or released (never driven high) |
@@ -202,7 +202,7 @@ the audio jack as outputs.
 |---|---|
 | `clk_wiz_0` | MMCM: 100 MHz board clock to the 40 MHz pixel clock |
 | `vga_timing` | 800x600 at 60 Hz sync counters, line and frame ticks |
-| `console_input` | 2-FF synchronisers, 10 ms debounce, power/brake notch count, skipped-switch detection, LED drive |
+| `console_input` | 2-FF synchronizers, 10 ms debounce, power/brake notch count, skipped-switch detection, LED drive |
 | `train_physics` | Per-frame speed and position from traction, drag and braking. The train never rolls backwards |
 | `bin2bcd` | Sequential binary-to-BCD for the display numbers |
 | `game_fsm` | Modes, route, signals and limits, ATS, clock, scoring |
@@ -245,7 +245,7 @@ the line, so instead of moving on to the next leg the game ends here: the FINAL 
 panel gives the grade for the whole run (rank E, 2,100 points, finished 29.7 s late),
 and PRESS START asks the player to press BTNC to go back to the start screen and play
 again. Around it is the HUD: the CAUTION signal
-and 45 km/h limit of the brake zone (top left), 0 m to go (top centre), the clock and
+and 45 km/h limit of the brake zone (top left), 0 m to go (top center), the clock and
 score (top right), the power and brake notch bars (P0, B0) with the emergency-brake plate
 (bottom), and the speedometer at 0 km/h (bottom right).*
 
@@ -253,7 +253,7 @@ score (top right), the power and brake notch bars (P0, B0) with the emergency-br
 the final gameplay changes. In the final version the POWER bar fills from right to left,
 the stop sign stands at the stop line, and the scoring is different.*
 
-![The Nexys A7-100T as the controller: power and brake switches, LEDs, and the 7-segment display showing speed and metres to go](images/board_controls.jpg)
+![The Nexys A7-100T as the controller: power and brake switches, LEDs, and the 7-segment display showing speed and meters to go](images/board_controls.jpg)
 
 *The board as the driver's desk, with the emergency brake activated. The two RGB LEDs
 (LD16, LD17) strobe red and the brake LEDs light up to show the emergency brake is on.
@@ -285,10 +285,11 @@ Solo project, built with generative AI. I came up with the game concept and 16-s
 - **12-07:** Cleaned up the HUD to the open cruising-screen layout.
 - **12-15:** Ran the first Vivado build and tested it live on the Nexys A7-100T (VGA TV, 7-seg, switches, and emergency-brake LEDs).
 - **12-16:** Added the Stage 5d gameplay tweaks (curves, timed passes, stop sign, steady-driving bonus) and finished the poster.
+- **12-17:** Built the final Stage 5d bitstream in Vivado (`40 MHz` timing met, `+0.121 ns` WNS), uploaded the release `.bit`, and ran the live board demo.
 
 ### Challenges
 
-- **Fitting on the FPGA:** Moved the HUD line buffers into LUT RAM so the 3D renderer and HUD fit on the Nexys A7-100T alongside BRAM.
+- **Fitting on the FPGA:** Vivado initially inferred the HUD shape/text line buffers as ~34.5k flip-flops and failed placement (`Place 30-487`), while BRAM was already at `131 / 135` RAMB36 tiles. Restructuring those buffers into distributed LUT-RAM brought the routed build down to `45,937 / 63,400` LUTs (`72.5%`, `1,837` LUT-RAM), `29,176 / 126,800` FFs (`23.0%`), and `35 / 240` DSP48E1s, closing `40 MHz` timing with `+0.121 ns` WNS (`0` latches).
 - **Testing before flashing:** Checked every VHDL block pixel-for-pixel against the Python model in simulation before putting it on the board.
 - **Keeping everything in sync:** Put every flip-flop on the same `40 MHz` pixel clock (`1056 × 628` cycles/frame) so there are no clock-domain issues and the game steps once per VGA frame.
 
