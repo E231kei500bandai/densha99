@@ -150,6 +150,10 @@ def mode_cases():
 def clock_cases():
     cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.ARRIVE]
     cases += [("eco%d" % k, R.eco_seq(n, vel)) for k, (n, vel, *_) in enumerate(R.ECO)]     # R155
+    full = R.eco_reset_seq()                           # R157: both resets of fast_r
+    leg1 = GC.Seq()
+    leg1.items = full.items[:full.marks["leg1"]]
+    cases += [("ecoreset_leg1", leg1), ("ecoreset", R.eco_reset_seq(1991))]
     cases.append(("timeover", GC.Seq().to_run().i(10_013, sw=0, pos=1000)))
     for t in (749, 750, 770, 771):                     # R152: the pass window's edges
         cases.append(("pass%d" % t, R._pass_after(t)[0]))    # R152: 76.0 s + 1:30.0 late
@@ -196,6 +200,12 @@ def test_s3_fsm_clock_cases():
         r = last(recs, where, "eco%d" % k)
         score = 10_000 + 2_000 + bonus
         assert r[OFF + F_SCORE] == int(str(score), 16)        # score_bcd, BCD digits
+    # R157: leg 1 after a saturated leg 0 takes the whole bonus (12 000 + 15 000), and so
+    # does a new game's leg 0 (15 000): fast_r cleared at the departure and at calibration
+    r = last(recs, where, "ecoreset_leg1")
+    assert r[OFF + F_MODE] == Mode.M_SCORE and r[OFF + F_SCORE] == 0x027000
+    r = last(recs, where, "ecoreset")                    # leg 1 saturated, then a new game
+    assert r[OFF + F_MODE] == Mode.M_SCORE and r[OFF + F_SCORE] == 0x015000
     for t, ok in ((749, 0), (750, 1), (770, 1), (771, 0)):          # R152, on the VHDL's records
         r = last(recs, where, "pass%d" % t)
         assert r[OFF + F_SCORE] == (0x001000 if ok else 0)

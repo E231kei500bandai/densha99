@@ -416,6 +416,47 @@ def test_steady_holds_out_of_running_and_resets_at_leg_one():
     assert r[s.marks["run1"] - 1][0].mode == Mode.M_DEPART and r[s.marks["run1"] - 1][0].fast == 0
 
 
+def eco_reset_seq(leg1_fast=0):
+    """R155 review (R157): both resets of `fast` seen in the score. Leg 0 runs saturated
+    (eco_seq(1810): fast 300, bonus 0) and stops PERFECT: 12 000. Leg 1 passes far early
+    and stops PERFECT with nothing fast: + 10 000 + 2 000 + 3 000 = 27 000 only if the
+    departure cleared fast (300 kept would pay 0: 24 000). The game ends; BTNC leaves the
+    result, a new game starts from calibration and leg 0 stops PERFECT with nothing fast:
+    15 000 only if the calibration start cleared fast. With leg1_fast = 1991 leg 1 runs
+    at ECO_UV too (330 or more tenths whatever the tick phase: saturated, + 12 000, and
+    fast is 300 at the result), so the calibration start has something to clear."""
+    s = eco_seq(1810)
+    s.i(C.SCORE_HOLD - 1, sw=B1, pos=STOP0).i(sw=B1, pos=STOP0).depart(pos=STOP0)
+    past_pass(s, leg=1)
+    if leg1_fast:
+        s.i(leg1_fast, sw=0, vel=C.ECO_UV, pos=C.PASS_AT[1])
+    s.i(sw=B1, pos=STOP1).stand(STOP1).mark("leg1")
+    s.i(C.SCORE_HOLD, sw=B1, pos=STOP1).i(C.RESULT_HOLD, sw=B1, pos=STOP1).mark("result")
+    s.i(sw=B1, btnc=1, pos=STOP1).i(sw=G.POSTURE)
+    s.to_run()
+    past_pass(s)
+    s.i(sw=B1, pos=STOP0).stand(STOP0).mark("again")
+    return s
+
+
+def test_steady_resets_seen_in_the_score():
+    s = eco_reset_seq()
+    r = play(s)
+    l1 = r[s.marks["leg1"] - 1][0]
+    assert l1.mode == Mode.M_SCORE and l1.leg == 1 and l1.tier == G.PERFECT
+    assert l1.fast == 0 and l1.score == 12_000 + 15_000
+    assert r[s.marks["result"] - 1][0].mode == Mode.M_RESULT
+    g = r[s.marks["again"] - 1][0]
+    assert g.mode == Mode.M_SCORE and g.leg == 0 and g.fast == 0 and g.score == 15_000
+    s = eco_reset_seq(1991)
+    r = play(s)
+    l1 = r[s.marks["leg1"] - 1][0]
+    assert l1.tier == G.PERFECT and l1.fast == 300 and l1.score == 12_000 + 12_000
+    assert r[s.marks["result"] - 1][0].fast == 300
+    g = r[s.marks["again"] - 1][0]
+    assert g.mode == Mode.M_SCORE and g.leg == 0 and g.fast == 0 and g.score == 15_000
+
+
 def test_steady_resets_at_calibration_start():
     st = G.RESET._replace(fast=123)
     st2, _ = G.step(st, GC.inp(sw=G.POSTURE))
@@ -554,7 +595,7 @@ def test_arrival_is_taken_again_at_every_stand():
 
 def last_stand_seq():
     """The first stand early as above; 260 creeping steps; the second stand at step
-    8976: floor(8976 x 0.165792) = 1488, 1.8 s late (R155: still the steady bonus). The first
+    8976: floor(8976 x 0.165792) = 1488, 1.8 s late (R155: no steady bonus). The first
     PASS_STEPS running steps take the pass (R152)."""
     s = past_pass(GC.Seq().to_run())
     s.i(8686 - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
