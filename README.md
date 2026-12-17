@@ -85,6 +85,23 @@ mono audio jack.
 
 ## Steps to Run
 
+### Quick start: the ready-made bitstream
+
+Download [`densha_top.bit`](https://github.com/E231kei500bandai/densha99/releases/latest/download/densha_top.bit)
+(3.5 MB). It is the final version, already built for the Nexys A7-100T / Nexys 4 DDR, so
+there is nothing to compile. Load it one of two ways:
+
+- **With Vivado:** connect the board's PROG/UART port by USB and turn it on. Open the
+  Hardware Manager, choose Open Target > Auto Connect, then Program Device, and pick
+  `densha_top.bit`.
+- **Without Vivado:** copy `densha_top.bit` to the top folder of a FAT32 USB stick or
+  microSD card, as the only `.bit` file on it. Plug it into the board, set jumper JP1
+  (MODE) to USB/SD and jumper JP2 to USB or SD to match, then turn the board on.
+
+Then play as in step 3 below.
+
+### Build it yourself
+
 You need Vivado (2019.1 or later). No GUI clicking is needed. Open a terminal
 in the repo folder (the one holding `src/` and `scripts/`):
 
