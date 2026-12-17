@@ -1,7 +1,7 @@
 ## densha_top.xdc - pins and timing for Densha 99 on the Digilent Nexys A7-100T.
 ##
 ## Drafted with generative AI (Claude Opus, Stage 5 coder session). Starting point:
-## the board's master XDC, /home/opc/ene/materials/cpe487_project/Nexys-A7-100T-Master.xdc.
+## the board's master XDC, Digilent Nexys-A7-100T-Master.xdc.
 ## Each pin line below is that file's line for the port, uncommented and unchanged
 ## (tests/test_s5_xdc.py holds them equal); only the ports densha_top uses are here.
 ## NOT RUN HERE: there is no Vivado on the build machine; the first run is on

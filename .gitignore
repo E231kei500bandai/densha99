@@ -1,0 +1,11 @@
+vivado_out/
+vivado_out_flat/
+.Xil/
+*.jou
+*.log
+tests/vhdl/build/
+__pycache__/
+*.pyc
+.pytest_cache/
+docs/shots/
+dist/

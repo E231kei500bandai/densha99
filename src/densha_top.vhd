@@ -2,7 +2,7 @@
 -- §2, §6; rulings R6, R61, R63).
 --
 -- Drafted with generative AI (Claude Opus, Stage 5 coder session). Starting point:
--- none for the file (the course Lab 3 vga_top, /home/opc/ene/work/cpe-487/lab-3/
+-- none for the file (the course Lab 3 vga_top, course Lab 3 
 -- materials/vga_top.vhd, shows the same pattern of a clock-wizard component feeding
 -- the VGA blocks, which is all that was taken from it). No logic of its own:
 --   * clock: the course clk_wiz_0 wrapper (src/xilinx/), 100 MHz -> exactly 40 MHz;

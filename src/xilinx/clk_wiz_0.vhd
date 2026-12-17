@@ -1,7 +1,7 @@
 -- clk_wiz_0.vhd: the course clock-wizard wrapper, set for exactly 40 MHz (Densha 99, Stage 5a).
 --
 -- Starting point: the CPE 487 Lab 3 file
---   /home/opc/ene/work/cpe-487/lab-3/materials/clk_wiz_0.vhd
+--   course Lab 3 clk_wiz_0.vhd
 -- (Xilinx Clocking Wizard output; its notice is kept below as it requires).
 -- Edited with generative AI (Claude Opus, Stage 5 coder session). What changed:
 --   * the header's output frequency reads 40.000 (it said 108.000, which matched

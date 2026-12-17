@@ -2,7 +2,7 @@
 -- (architecture §2, §6).
 --
 -- Starting point: the course Lab 3 vga_sync.vhd
---   (/home/opc/ene/work/cpe-487/lab-3/materials/vga_sync.vhd).
+--   (course Lab 3 vga_sync.vhd).
 -- Drafted with generative AI (Claude Opus, Stage 1 coder session) from that file.
 -- What changed from the lab file:
 --   * ieee.numeric_std instead of std_logic_unsigned; unsigned counters with

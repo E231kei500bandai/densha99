@@ -1,7 +1,7 @@
 # program.tcl - load the built bitstream into the Nexys A7 over USB (JTAG).
 #
 # Drafted with generative AI (Claude Opus, Stage 5 coder session). Starting point: the
-# course Lab 6 script /home/opc/ene/work/cpe-487/fourth-lab/scripts/program.tcl (the same
+# course Lab 6 script (course Lab 6) program.tcl (the same
 # hardware-manager commands). What changed: the bitstream path, a device found by name
 # pattern instead of the fixed xc7a100t_0, and each step guarded with a plain message.
 # The FPGA forgets the bitstream at power-off; run this again after each power-up

@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT = os.path.dirname(os.path.dirname(HERE))
 SRC = os.path.join(PROJECT, "src")
 BUILD = os.path.join(HERE, "build")
-NVC = shutil.which("nvc") or "/home/opc/.local/bin/nvc"
+NVC = shutil.which("nvc") or "nvc"
 STD = "--std=2008"
 
 

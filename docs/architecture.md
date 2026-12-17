@@ -284,7 +284,7 @@ A 10-bit PWM at 40 MHz / 1,024 = 39,062.5 Hz, which is also the sample rate. Eig
 `densha_top` does the pin: `AUD_PWM <= '0' when aud_bit = '0' else 'Z';` — the board's filter input must never be driven high (reference manual §15). `AUD_SD` is tied to '1'. Whether `AUD_SD` really is an active-low shutdown is from general knowledge, not the manual, and is on the Stage 6 bench checklist.
 
 ### `densha_top` — board pins
-`CLK100MHZ`, `CPU_RESETN`, `SW[15:0]`, `BTNC`, `BTNU`, `LED[15:0]`, `LED16_R`, `LED17_R`, `VGA_R[3:0]`, `VGA_G[3:0]`, `VGA_B[3:0]`, `VGA_HS`, `VGA_VS`, `CA..CG`, `DP`, `AN[7:0]`, `AUD_PWM`, `AUD_SD`. Pin locations come from `/home/opc/ene/materials/cpe487_project/Nexys-A7-100T-Master.xdc` and nowhere else. `BTND` is unassigned in v1 and is not a port.
+`CLK100MHZ`, `CPU_RESETN`, `SW[15:0]`, `BTNC`, `BTNU`, `LED[15:0]`, `LED16_R`, `LED17_R`, `VGA_R[3:0]`, `VGA_G[3:0]`, `VGA_B[3:0]`, `VGA_HS`, `VGA_VS`, `CA..CG`, `DP`, `AN[7:0]`, `AUD_PWM`, `AUD_SD`. Pin locations come from `the Digilent Nexys-A7-100T-Master.xdc` and nowhere else. `BTND` is unassigned in v1 and is not a port.
 
 ---
 

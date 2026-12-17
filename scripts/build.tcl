@@ -1,7 +1,7 @@
 # build.tcl - build the Densha 99 bitstream for the Nexys A7-100T, with no clicking.
 #
 # Drafted with generative AI (Claude Opus, Stage 5 coder session). Starting point: the
-# course Lab 6 script /home/opc/ene/work/cpe-487/fourth-lab/scripts/build.tcl (project
+# course Lab 6 script (course Lab 6) build.tcl (project
 # mode: create_project, add_files, synth_design, opt/place/route, write_bitstream).
 # What changed: non-project flow (no project folder is created), every source read as
 # VHDL-2008 in dependency order, each step guarded so that a failure prints one line

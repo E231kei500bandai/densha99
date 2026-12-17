@@ -14,7 +14,7 @@ import pytest
 from densha import sevenseg as S
 from densha.view import View, Mode, Banner
 
-LEDDEC16 = "/home/opc/ene/work/cpe-487/sixth-lab/materials/Lab-4_leddec16.vhd"
+LEDDEC16 = "materials/Lab-4_leddec16.vhd"   # the course Lab 4 file, not shipped here
 
 # segments lit, by hand (a top, b upper right, c lower right, d bottom, e lower
 # left, f upper left, g middle)
