@@ -13,9 +13,14 @@ from densha.view import Mode, Banner
 _CACHE = {}
 
 
+def steady_game():
+    """R155: a steady driver, coasting at 80 km/h on both legs (not yet in GD.GAMES)."""
+    return GD.fly(GD.Pilot([dict(vmax=80), dict(vmax=80)]))
+
+
 def game(name):
     if name not in _CACHE:
-        _CACHE[name] = GD.GAMES[name]()
+        _CACHE[name] = steady_game() if name == "steady" else GD.GAMES[name]()
     return _CACHE[name]
 
 
@@ -50,11 +55,15 @@ def test_perfect_game():
     _, recs = game("perfect")
     # P6 on the straights, P5 on the curves (R140), B5 to 44 for the zone, coast, then
     # the notch trimmed every frame onto the line (R146); 20 s early as the timetable
-    # intends (R143): 10 000 + 2 000 smooth + 2 000 early + 100 horn a leg
-    assert stops(recs) == [(7845, 0, Banner.BN_PERFECT, 0, 0x0200, 14_100),
-                           (15814, 0, Banner.BN_PERFECT, 0, 0x0209, 28_200)]
+    # intends. R155: flat out, so the steady bonus is nearly or wholly spent: leg 0 runs
+    # 29.4 s above 100 km/h (3 000 - 2 940 = 60), leg 1 30 s or more (0); 10 000 +
+    # 2 000 smooth + 100 horn a leg, no on-time pass. Was 14 100 / 28 200, rank 0 (R143).
+    assert stops(recs) == [(7845, 0, Banner.BN_PERFECT, 0, 0x0200, 12_160),
+                           (15814, 0, Banner.BN_PERFECT, 0, 0x0209, 24_260)]
+    k = entries(recs, Mode.M_SCORE)
+    assert [recs[j].gst.fast for j in k] == [294, 300]
     end = recs[-1]
-    assert end.gst.mode == Mode.M_RESULT and end.out.view.rank == 0
+    assert end.gst.mode == Mode.M_RESULT and end.out.view.rank == 1      # 21 000 <= 24 260 < 29 000
     assert max(r.out.cycles for r in recs) <= 4096
 
 
@@ -64,6 +73,8 @@ def test_overrun_at_steven_then_on():
     assert st[0][2] == Banner.BN_OVERRUN and C.TIER_LATE_MM < st[0][1] < C.BUFFER_MM
     assert st[0][5] == 100                              # the horn, nothing for the stop
     assert st[1][2] == Banner.BN_PERFECT and (st[1][3], st[1][4]) == (0, 0x0207)   # 20.7 s early
+    # R155: leg 1 flat out (fast 300): 10 000 + 2 000 smooth + 0 steady + 100 horn
+    assert st[1][5] == 100 + 12_100 and recs[-1].out.view.rank == 3     # 5 000 <= 12 200 < 13 000
 
 
 def test_through_station_overrun_at_40_continues_and_the_second_stop_can_be_perfect():
@@ -91,6 +102,9 @@ def test_late_game():
     st = stops(recs)
     assert [s[2] for s in st] == [Banner.BN_PERFECT] * 2
     assert [(s[3], s[4]) for s in st] == [(1, 0x0141), (1, 0x0193)]   # 14.1 s, 19.3 s late
+    # R155: P4 never reaches 101 km/h, but the steady bonus is paid only on time, so a
+    # late train takes none: 2 x (10 000 + 2 000 + 100) = 24 200, rank 1 (B)
+    assert [recs[j].gst.fast for j in entries(recs, Mode.M_SCORE)] == [0, 0]
     assert recs[-1].gst.score == 24_200 and recs[-1].out.view.rank == 1
 
 
@@ -109,7 +123,9 @@ def test_overrun_at_the_terminal_ends_the_game_normally():
     assert st[1][2] == Banner.BN_OVERRUN and st[1][1] >= C.BUFFER_MM
     end = recs[-1]
     assert end.gst.mode == Mode.M_RESULT and end.out.view.banner == Banner.BN_OVERRUN
-    assert end.gst.crash == 0 and end.out.view.rank == 2 and end.gst.score == 14_200
+    # R155: leg 0 as the perfect game's (12 160, steady 60), leg 1 the horn's 100: 12 260,
+    # rank 3 (was 14 200, rank 2, with R143's 2 000 early on leg 0)
+    assert end.gst.crash == 0 and end.out.view.rank == 3 and end.gst.score == 12_260
 
 
 def test_ats_game():
@@ -130,6 +146,24 @@ def test_time_over():
     assert C.PASS_TENTHS[0] + C.LATE_MAX_TENTHS == 1660
     assert k - run == 10_013
     assert recs[k].out.view.banner == Banner.BN_TIME_OVER and recs[k].out.view.rank == 4
+
+
+def test_steady_driving_outscores_flat_out():
+    """R155: the steady 80 km/h pilot never runs above 100 km/h: both legs PERFECT,
+    clean, the whole steady bonus and the on-time pass each: 2 x (10 000 + 3 000 +
+    2 000 + 1 000 + 100) = 32 200, the best a game can score, rank 0; the flat-out
+    perfect game takes 24 260, rank 1."""
+    _, recs = game("steady")
+    st = stops(recs)
+    assert [s[2] for s in st] == [Banner.BN_PERFECT] * 2 and [s[3] for s in st] == [0, 0]
+    assert [recs[j].gst.fast for j in entries(recs, Mode.M_SCORE)] == [0, 0]
+    assert max(r.phys.speed_bcd for r in recs) < 0x101
+    assert [s[5] for s in st] == [16_100, 32_200]
+    end = recs[-1]
+    assert end.gst.mode == Mode.M_RESULT and end.out.view.rank == 0
+    fast_end = game("perfect")[1][-1]
+    assert (fast_end.gst.score, fast_end.out.view.rank) == (24_260, 1)
+    assert end.gst.score > fast_end.gst.score
 
 
 @pytest.mark.parametrize("name", ["perfect", "through"])

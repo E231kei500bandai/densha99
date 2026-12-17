@@ -141,7 +141,10 @@ class Pilot(object):
         self.wait = 0
 
     def cruise(self, ps, pos, pl):
-        """R140: the track's limit; P5 on a curve, brake for one ahead."""
+        """R140: the track's limit; P5 on a curve, brake for one ahead. With
+        `vmax` (km/h), coast at or above it (a steady driver, R155)."""
+        if pl["vmax"] and ps.vel >= pl["vmax"] * C.UV_PER_KMH:
+            return throttle(0)
         if not pl["curves"]:
             return throttle(pl["cruise"])
         aim = CURVE_AIM_KMH * C.UV_PER_KMH
@@ -155,7 +158,7 @@ class Pilot(object):
 
     def plan(self):
         d = dict(cruise=6, yellow=5, slow=44, curves=True, final=4, aim=0, late_by=0, short=None, wait=300,
-                 idle=False, trim=True, hold=0)
+                 idle=False, trim=True, hold=0, vmax=None)
         d.update(self.plans[self.leg])
         return d
 

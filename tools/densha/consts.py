@@ -207,12 +207,15 @@ TICKS_PER_STEP = 16             # credited / debited tenths applied per frame (M
 # score; tiers in the order PERFECT, GREAT, LATE, SHORT, OVERRUN (banner_t order)
 TIER_PTS = (10_000, 5_000, 2_000, 0, 0)
 TIER_TENTHS = (100, 50, 0, -50, -100)
-PTS_EARLY_PER_S = 100           # R143: per whole second early at the stand
-EARLY_CAP_S = 30
+# R155 (replaces R143's early bonus): a steady leg, paid at a good stop: ECO_PTS less
+# 10 a tenth of a second run at ECO_UV or more (displayed above 100 km/h), not below 0
+ECO_PTS = 3_000
+ECO_UV = 30_482_166             # the least velocity physics.kmh shows as 101
+ECO_MAX_TENTHS = 300            # the counter saturates where the bonus reaches 0
 PTS_SMOOTH = 2_000              # a leg with no gap-on-apply, no EB dump while moving, no ATS
 PTS_HORN = 100                  # per whistle sign sounded in its window
 PTS_ATS = 1_000                 # taken per ATS trip, saturating at 0
-RANK_PTS = (26_000, 18_500, 11_000, 4_500)    # rank A..D from at least these; else E (R143: x 28,200 / 30,200)
+RANK_PTS = (29_000, 21_000, 13_000, 5_000)    # rank A..D from at least these; else E (R155: best 32,200)
 # speed thresholds in UV, indexed by aspect (A_GREEN, A_YELLOW); each is the least vel
 # whose displayed km/h ((vel * KMH_FROM_UV_K) >> 32) exceeds the limit (overspeed) or
 # reaches limit + 5 (ATS); tests/test_s3_consts.py proves them

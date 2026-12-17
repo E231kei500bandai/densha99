@@ -137,7 +137,7 @@ def tick_early(late, mag):
 Inp = namedtuple("Inp", "sw btnc btnu p b armed dump gap vel pos speed_bcd power_cut frame_ctr")
 St = namedtuple("St", "mode leg wipe mtimer stand still mov acc late clk pend arr arr_late score ats ovl "
                       "tier clean horn crash tover rank btnc_q btnu_q p_prev b_prev gap_prev "
-                      "ok_prev jingle passed pass_ok pass_t")
+                      "ok_prev jingle passed pass_ok pass_t fast")
 Ctl = namedtuple("Ctl", "run_en pos_clr ats_brake strobe_en")
 Snd = namedtuple("Snd", "horn emg_hiss overspeed power_cut gap_blip ok_chirp jingle jingle_go")
 Out = namedtuple("Out", "ctl view snd cycles")
@@ -145,7 +145,7 @@ Out = namedtuple("Out", "ctl view snd cycles")
 RESET = St(mode=Mode.M_CALIB, leg=0, wipe=0, mtimer=0, stand=0, still=0, mov=0, acc=0, late=0,
            clk=0, pend=0, arr=0, arr_late=0, score=0, ats=0, ovl=0, tier=0, clean=0, horn=0, crash=0, tover=0,
            rank=0, btnc_q=1, btnu_q=0, p_prev=0, b_prev=0, gap_prev=0, ok_prev=0,
-           jingle=Jingle.J_NONE, passed=0, pass_ok=0, pass_t=C.PASS_BANNER_FRAMES)
+           jingle=Jingle.J_NONE, passed=0, pass_ok=0, pass_t=C.PASS_BANNER_FRAMES, fast=0)
 CTL_RESET = Ctl(0, 1, 0, 0)
 SND_ZERO = Snd(0, 0, 0, 0, 0, 0, Jingle.J_NONE, 0)
 RUNNING = (Mode.M_RUN, Mode.M_APPROACH)
@@ -216,15 +216,11 @@ def limit_index(appr, pos):
     return 2 if appr else (1 if on_curve(pos) else 0)
 
 
-def early_bonus(late, arr):
-    """R143: PTS_EARLY_PER_S per whole second early at the stand, at most EARLY_CAP_S.
-    Seconds from BCD M:SS.T by shifts and adds: M x 60 + S1 x 10 + S0."""
-    if late:
-        return 0
-    d = _digits(arr)
-    secs = (d[0] << 6) - (d[0] << 2) + (d[1] << 3) + (d[1] << 1) + d[2]
-    secs = min(secs, C.EARLY_CAP_S)
-    return (secs << 6) + (secs << 5) + (secs << 2)       # x 100
+def eco_bonus(fast):
+    """R155: ECO_PTS less 10 a tenth run above 100 km/h (x 10 = x 8 + x 2); the
+    counter saturates at ECO_MAX_TENTHS, where this is 0."""
+    hw.u(fast, 9, "fast")
+    return C.ECO_PTS - ((fast << 3) + (fast << 1))
 
 
 # ------------------------------------------------------------------- step
@@ -236,12 +232,14 @@ def step(s, i):
     # G1
     dist, e, ae = geometry(s.leg, i.pos)
     # G2: the running clock
-    acc, late, clk = s.acc, s.late, s.clk
+    acc, late, clk, fast = s.acc, s.late, s.clk, s.fast
     if m in RUNNING:
         acc = hw.add(acc, C.FRAME_CYCLES, ACC_BITS, name="acc")
         if acc >= C.TENTH_CYCLES:
             acc = hw.u(acc - C.TENTH_CYCLES, ACC_BITS, "acc")
             late, clk = tick_late(late, clk)
+            if i.vel >= C.ECO_UV and fast < C.ECO_MAX_TENTHS:     # R155: a tenth run fast
+                fast += 1
     # G3: pending credit / debit, one per cycle
     pend = hw.s(s.pend, PEND_BITS, "pend")
     if m in (Mode.M_DEPART, Mode.M_SCORE) or m in RUNNING:     # R152: the pass credit rolls in running
@@ -293,6 +291,7 @@ def step(s, i):
             arr, arr_late, score = 0, 0, 0
             passed = pass_ok = 0
             pass_t = C.PASS_BANNER_FRAMES
+            fast = 0
             ats = ovl = tier = horn = crash = tover = rank = 0
             clean = 1
             jingle, go = Jingle.J_DEPART, 1
@@ -352,8 +351,8 @@ def step(s, i):
             t = tier_of(e)
             ok = t in TIER_OK
             score = add(C.TIER_PTS[t])
-            if ok:
-                score = add(early_bonus(arr_late, arr))     # R143
+            if ok and not arr_late:
+                score = add(eco_bonus(fast))                # R155: steady and on time
             if ok and clean:
                 score = add(C.PTS_SMOOTH)
             pend = C.TIER_TENTHS[t]
@@ -375,7 +374,7 @@ def step(s, i):
                 if not late:
                     clk = 0                             # an early train waits (R53)
                 pend = hw.rom(C.PASS_TENTHS, leg, "PASS_TENTHS")      # R152
-                passed = pass_ok = 0
+                passed = pass_ok = fast = 0
                 clean = 1
                 jingle, go = Jingle.J_DEPART, 1
     elif m == Mode.M_RESULT:
@@ -394,7 +393,7 @@ def step(s, i):
             ovl=ovl, tier=tier, clean=clean, horn=horn, crash=crash, tover=tover, rank=rank,
             btnc_q=i.btnc, btnu_q=i.btnu, p_prev=i.p, b_prev=i.b, gap_prev=i.gap,
             ok_prev=ok_now, jingle=jingle, passed=passed, pass_ok=pass_ok,
-            pass_t=hw.u(pass_t, 7, "pass_t"))
+            pass_t=hw.u(pass_t, 7, "pass_t"), fast=hw.u(fast, 9, "fast"))
 
     # G7 controls (from the new mode)
     running = mode in RUNNING

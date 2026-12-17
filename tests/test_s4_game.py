@@ -107,4 +107,5 @@ def test_result_row_comes_from_a_real_game(recs):
     row = [r for r in L.display_rows() if r[0].startswith("result")][0]
     g, _ = S.format_view(last)
     assert row[1] == [S.decode(x) for x in g]
-    assert last.rank == 0 and last.score_bcd == 0x028200      # a perfect game (R143): rank S
+    # the flat-out perfect game: 24 260, rank B (R155: was 28 200, rank A under R143)
+    assert last.rank == 1 and last.score_bcd == 0x024260

@@ -71,9 +71,11 @@ def test_bounds_that_are_asserted_instead_of_clamped():
     assert max(C.LEG_TENTHS) + max(C.TIER_TENTHS) < 5999
     assert C.LATE_MAX_TENTHS - min(C.TIER_TENTHS) < 5999
     # the most one game can score fits six digits and 20 bits
-    best = len(G.STOPS) * (max(C.TIER_PTS) + C.PTS_EARLY_PER_S * C.EARLY_CAP_S
-                           + C.PTS_SMOOTH) + len(C.WHISTLE) * C.PTS_HORN
-    assert best == 30_200 and best < 10 ** 6 and best < 1 << G.SCORE_BITS
+    # (R152's on-time pass, one a leg, was missing here before R155)
+    assert len(C.PASS_AT) == len(G.STOPS)
+    best = (len(G.STOPS) * (max(C.TIER_PTS) + C.ECO_PTS + C.PTS_SMOOTH + C.PTS_PASS)
+            + len(C.WHISTLE) * C.PTS_HORN)
+    assert best == 32_200 and G.eco_bonus(0) == C.ECO_PTS             # R155 and best < 10 ** 6 and best < 1 << G.SCORE_BITS
     # the accumulator meets TENTH_CYCLES exactly only at a multiple of 31 250 running
     # frames, which no game reaches (TIME OVER first): >= and > are the same machine
     run_max = len(C.LEG_TENTHS) * ((max(C.LEG_TENTHS) + C.LATE_MAX_TENTHS + 1) * 4_000_000

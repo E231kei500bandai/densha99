@@ -2,7 +2,7 @@
 -- Source of truth: tools/densha/consts.py and tools/densha/tables.py.
 -- camera C
 -- renamed (collide with densha_pkg): A_GREEN -> C_A_GREEN, A_RED -> C_A_RED, A_YELLOW -> C_A_YELLOW
--- inputs sha256 6dbf2c453aef2c64bf26e49ef221af1d2f87944a825b223d7dbfd936a1921bfe
+-- inputs sha256 c435960521547f6d45b2f28bdfe65bd4218438b855e89633a6c2756d947a2577
 --
 -- Arrays are ROMs: read them through a register (architecture §7a). Small ones
 -- become LUTs; which one infers what is stated where the renderer reads it.
@@ -166,13 +166,14 @@ package densha_const_pkg is
      10000, 5000, 2000, 0, 0);
   constant TIER_TENTHS : int_array(0 to 4) := (
      100, 50, 0, -50, -100);
-  constant PTS_EARLY_PER_S : integer := 100;
-  constant EARLY_CAP_S : integer := 30;
+  constant ECO_PTS : integer := 3000;
+  constant ECO_UV : integer := 30482166;
+  constant ECO_MAX_TENTHS : integer := 300;
   constant PTS_SMOOTH : integer := 2000;
   constant PTS_HORN : integer := 100;
   constant PTS_ATS : integer := 1000;
   constant RANK_PTS : int_array(0 to 3) := (
-     26000, 18500, 11000, 4500);
+     29000, 21000, 13000, 5000);
   constant OVERSPEED_UV : int_array(0 to 2) := (
      36518238, 28973148, 13882967);
   constant ATS_UV : int_array(0 to 2) := (

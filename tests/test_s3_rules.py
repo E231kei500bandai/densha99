@@ -173,7 +173,7 @@ def test_tier_boundaries_leg0(e, banner, pts):
     r = play(s)
     st, out = r[-1]
     assert st.mode == Mode.M_SCORE and out.view.banner == banner
-    # arrival is early by far more than 30 s: the capped bonus +3000 (R143); clean: +2000
+    # never at ECO_UV: the whole steady bonus +3000 (R155); clean: +2000
     ok = banner in (Banner.BN_PERFECT, Banner.BN_GREAT, Banner.BN_LATE)
     assert st.score == pts + (2000 + 3000 if ok else 0)
     assert r[-2][0].mode == Mode.M_APPROACH       # 59 standing steps were not enough
@@ -313,29 +313,115 @@ def ontime_seq(n_run, e=0):
     return s
 
 
-EARLY = [  # n_run, late, arr, bonus (R143: 100 a whole second early, at most 30 s)
-    (7057, 0, 0x0301, 3000),   # floor(7057 x 0.165792) = 1169: 30.1 s early, capped
-    (7058, 0, 0x0300, 3000),   # 1170: 30.0 s
-    (7064, 0, 0x0299, 2900),   # 1171: 29.9 s: 29 whole seconds
-    (8807, 0, 0x0010, 100),    # 1460: 1.0 s
-    (8813, 0, 0x0009, 0),      # 1461: 0.9 s
-    (8873, 1, 0x0001, 0),      # 1471: 0.1 s late
+ARRIVE = [  # n_run, late, arr: the arrival snapshot (R155: no longer paid for)
+    (7057, 0, 0x0301),   # floor(7057 x 0.165792) = 1169: 30.1 s early
+    (7058, 0, 0x0300),   # 1170: 30.0 s
+    (7064, 0, 0x0299),   # 1171: 29.9 s
+    (8807, 0, 0x0010),   # 1460: 1.0 s
+    (8813, 0, 0x0009),   # 1461: 0.9 s
+    (8873, 1, 0x0001),   # 1471: 0.1 s late
 ]
 
 
-@pytest.mark.parametrize("n_run,late,arr,bonus", EARLY)
-def test_early_bonus(n_run, late, arr, bonus):
+@pytest.mark.parametrize("n_run,late,arr", ARRIVE)
+def test_arrival_snapshot_and_earliness_pays_nothing(n_run, late, arr):
+    """R155 replaced R143's early bonus: earliness pays nothing; a train that never ran
+    fast (vel 0 throughout) takes the whole steady bonus, 3 000, if it is not late."""
     s = ontime_seq(n_run)
     r = play(s)
     st = r[-1][0]
-    assert st.mode == Mode.M_SCORE and st.arr == arr
+    assert st.mode == Mode.M_SCORE and st.arr == arr and st.fast == 0
     assert r[s.marks["snap"]][0].late == late            # the clock's side at the snapshot
-    assert st.score == 10_000 + 2_000 + bonus
+    assert st.score == 10_000 + 2_000 + (0 if late else 3_000)
 
 
-def test_early_bonus_needs_a_good_stop():
+def eco_seq(n_fast, vel=C.ECO_UV, e=0, n_run=2200):
+    """R155: the pass, then n_fast running steps at `vel` on the straight (green limit
+    121, so no overspeed), then standing still until running step n_run, which arrives
+    at STOP0 + e. Running steps PASS_STEPS + 1 .. PASS_STEPS + n_fast = 122 .. 121 + n
+    hold floor((121 + n) x 0.165792) - floor(121 x 0.165792) = floor((121 + n) x
+    0.165792) - 20 clock ticks."""
+    s = past_pass(GC.Seq().to_run())
+    s.i(n_fast, sw=0, vel=vel, pos=C.PASS_AT[0]).mark("fast")
+    s.i(n_run - 2 - PASS_STEPS - n_fast, sw=0, pos=C.PASS_AT[0])
+    s.i(sw=B1, pos=STOP0 + e).mark("snap")
+    s.stand(STOP0 + e)
+    return s
+
+
+ECO = [  # n_fast, vel, fast, bonus (R155: 3 000 less 10 a tenth at ECO_UV or more, at most 300)
+    (1991, C.ECO_UV - 1, 0, 3000),   # displayed 100 km/h: never counts
+    (5, C.ECO_UV, 0, 3000),          # 126 x 0.165792 = 20.89: no tick in them
+    (6, C.ECO_UV, 1, 2990),          # 127 x = 21.06: one
+    (1804, C.ECO_UV, 299, 10),       # 1925 x = 319.15
+    (1809, C.ECO_UV, 299, 10),       # 1930 x = 319.98
+    (1810, C.ECO_UV, 300, 0),        # 1931 x = 320.14
+    (1991, C.ECO_UV, 300, 0),        # 2112 x = 350.15: 330 tenths, saturated at 300
+]
+
+
+@pytest.mark.parametrize("fast,bonus", [(0, 3000), (1, 2990), (2, 2980), (150, 1500), (299, 10), (300, 0)])
+def test_eco_bonus(fast, bonus):
+    assert G.eco_bonus(fast) == bonus
+
+
+def test_eco_threshold_is_the_least_velocity_shown_above_100():
+    assert C.ECO_MAX_TENTHS * 10 == C.ECO_PTS
+    assert ((C.ECO_UV * C.KMH_FROM_UV_K) >> 32) == 101
+    assert (((C.ECO_UV - 1) * C.KMH_FROM_UV_K) >> 32) == 100
+
+
+@pytest.mark.parametrize("n_fast,vel,fast,bonus", ECO)
+def test_steady_bonus(n_fast, vel, fast, bonus):
+    s = eco_seq(n_fast, vel)
+    r = play(s)
+    assert r[s.marks["fast"] - 1][0].fast == fast
+    assert r[s.marks["snap"] - 1][0].fast == fast        # nothing counted standing
+    st = r[-1][0]
+    assert st.mode == Mode.M_SCORE and st.tier == G.PERFECT and st.clean == 1
+    assert st.fast == fast and st.score == 10_000 + 2_000 + bonus
+
+
+def test_steady_counts_in_the_brake_zone():
+    """M_APPROACH is running: 12 steps at ECO_UV 100 m from the stop are 2 tenths
+    (running steps 2 .. 13: floor(13 x 0.165792) - floor(1 x 0.165792) = 2)."""
+    s = GC.Seq().to_run().i(sw=0, pos=STOP0 - 100_000).mark("in")
+    s.i(12, sw=0, vel=C.ECO_UV, pos=STOP0 - 100_000).mark("out")
+    r = play(s)
+    assert r[s.marks["in"] - 1][0].mode == Mode.M_APPROACH and r[s.marks["in"] - 1][0].fast == 0
+    assert r[s.marks["out"] - 1][0].mode == Mode.M_APPROACH and r[s.marks["out"] - 1][0].fast == 2
+
+
+def test_steady_bonus_needs_a_good_stop():
     st = play(ontime_seq(8686, e=-1500))[-1][0]
-    assert st.tier == G.SHORT and st.score == 0
+    assert st.tier == G.SHORT and st.fast == 0 and st.score == 0
+    st = play(eco_seq(6, e=-1500))[-1][0]
+    assert st.tier == G.SHORT and st.fast == 1 and st.score == 0
+    st = play(eco_seq(6, e=1500))[-1][0]                 # 1.5 m long: LATE pays it
+    assert st.tier == G.LATE and st.score == 2_000 + 2_990 + 2_000
+
+
+def test_steady_holds_out_of_running_and_resets_at_leg_one():
+    """Leg 0 runs 1 tenth fast and stops PERFECT; the score hold and M_DEPART at ECO_UV
+    count nothing (no clock); the departure to leg 1 clears it."""
+    s = eco_seq(6)
+    s.i(C.SCORE_HOLD - 1, sw=B1, vel=C.ECO_UV, pos=STOP0).mark("held")
+    s.i(sw=B1, vel=C.ECO_UV, pos=STOP0).mark("depart1")
+    s.i(C.DEPART_FRAMES - 1, sw=G.POSTURE, vel=C.ECO_UV, pos=STOP0).mark("run1")
+    r = play(s)
+    h = r[s.marks["held"] - 1][0]
+    assert h.mode == Mode.M_SCORE and h.fast == 1
+    d = r[s.marks["depart1"] - 1][0]
+    assert d.mode == Mode.M_DEPART and d.leg == 1 and d.fast == 0
+    assert r[s.marks["run1"] - 1][0].mode == Mode.M_DEPART and r[s.marks["run1"] - 1][0].fast == 0
+
+
+def test_steady_resets_at_calibration_start():
+    st = G.RESET._replace(fast=123)
+    st2, _ = G.step(st, GC.inp(sw=G.POSTURE))
+    assert st2.mode == Mode.M_CALIB and st2.fast == 123                # no press: kept
+    st3, _ = G.step(st2, GC.inp(sw=G.POSTURE, btnc=1))
+    assert st3.mode == Mode.M_DEPART and st3.fast == 0
 
 
 def test_time_over_at_ninety_seconds_late():
@@ -411,7 +497,7 @@ def test_a_finished_course_is_never_time_over():
     assert (st.late, st.clk) == (1, 0x1320)
     assert st.mode == Mode.M_RESULT and r[-2][0].mode == Mode.M_SCORE
     assert out.view.banner == Banner.BN_SHORT and st.tover == 0
-    assert st.score == 15_000 and out.view.rank == 2          # 11 000 <= 15 000 < 18 500
+    assert st.score == 15_000 and out.view.rank == 2          # 13 000 <= 15 000 < 21 000 (R155)
 
 
 def stand_then_brake_seq():
@@ -437,7 +523,8 @@ def test_arrival_is_when_the_train_stands_not_when_the_brake_goes_on():
     assert r[s.marks["brake"] - 1][0].clk == 0x0019 and r[s.marks["brake"] - 1][0].late == 1
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
-    assert st.arr == 0x0030 and st.score == 10_000 + 300 + 2_000
+    # R155: the steady bonus, not the earliness, is paid: vel never reaches ECO_UV
+    assert st.arr == 0x0030 and st.fast == 0 and st.score == 10_000 + 3_000 + 2_000
 
 
 def restand_seq():
@@ -462,12 +549,12 @@ def test_arrival_is_taken_again_at_every_stand():
     assert r[s.marks["second"] - 1][0].arr == 0x0025 and r[s.marks["second"] - 1][0].late == 0
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and st.arr == 0x0025
-    assert st.score == 10_000 + 200 + 2_000
+    assert st.fast == 0 and st.score == 10_000 + 3_000 + 2_000         # R155: steady, not early
 
 
 def last_stand_seq():
     """The first stand early as above; 260 creeping steps; the second stand at step
-    8976: floor(8976 x 0.165792) = 1488, 1.8 s late: no early bonus. The first
+    8976: floor(8976 x 0.165792) = 1488, 1.8 s late (R155: still the steady bonus). The first
     PASS_STEPS running steps take the pass (R152)."""
     s = past_pass(GC.Seq().to_run())
     s.i(8686 - 2 - PASS_STEPS, sw=0, pos=C.PASS_AT[0])
@@ -481,7 +568,7 @@ def test_arrival_on_time_needs_the_last_stand_on_time():
     r = play(last_stand_seq())
     st = r[-1][0]
     assert st.mode == Mode.M_SCORE and r[-2][0].mode == Mode.M_APPROACH
-    assert (st.arr, st.late, st.score) == (0x0018, 1, 12_000)
+    assert (st.arr, st.late, st.fast, st.score) == (0x0018, 1, 0, 12_000)     # 10 000 + 2 000; late: no steady bonus
 
 
 def still_seq(n):
@@ -494,7 +581,7 @@ def test_ten_seconds_standing_without_a_brake_is_judged(n, mode):
     st, out = play(still_seq(n))[-1]
     assert st.mode == mode and st.stand == 0
     if mode == Mode.M_SCORE:
-        # 4 cm short: GREAT (R146); far early: +3000
+        # 4 cm short: GREAT (R146); steady: +3000 (R155)
         assert out.view.banner == Banner.BN_GREAT and st.score == 10_000 and st.still == 0
     else:
         assert st.still == 599
@@ -579,7 +666,7 @@ def test_ats_on_a_curve(vel, ovr, trip):
 
 
 def test_ats_releases_when_no_longer_overspeed_and_costs_1000_once():
-    s = leg1_seq()                                       # score 12 000 after leg 0
+    s = leg1_seq()                                       # score 15 000 after leg 0 (R155)
     s.i(sw=0, vel=G_ATS, pos=STOP0 + 1000).i(3, sw=0, vel=G_ATS, pos=STOP0 + 2000)
     s.i(sw=0, vel=G_OVR, pos=STOP0 + 3000).mark("on")
     s.i(sw=0, vel=G_OVR - 1, pos=STOP0 + 4000).mark("off")
@@ -632,7 +719,7 @@ def smooth_leg(words):
 
 
 def test_smooth_bonus():
-    # every leg here is far early: +3000 (R143)
+    # every leg here runs below ECO_UV: +3000 (R155)
     assert smooth_leg([]) == 15_000
     assert smooth_leg([(0x0280, 0)]) == 13_000                     # SW9+SW7 applied: gap
     assert smooth_leg([(0x0380, 0), (0x0180, 0)]) == 15_000        # B3, SW9 released first
@@ -641,8 +728,8 @@ def test_smooth_bonus():
     assert smooth_leg([(EB, 0)]) == 15_000                         # EB at rest
 
 
-@pytest.mark.parametrize("score,rank", [(26_000, 0), (25_999, 1), (18_500, 1), (18_499, 2),
-                                        (11_000, 2), (10_999, 3), (4_500, 3), (4_499, 4), (0, 4)])
+@pytest.mark.parametrize("score,rank", [(29_000, 0), (28_999, 1), (21_000, 1), (20_999, 2),      # R155
+                                        (13_000, 2), (12_999, 3), (5_000, 3), (4_999, 4), (0, 4)])
 def test_rank_bands(score, rank):
     assert G.rank_of(score, 0, 0) == rank
     assert G.rank_of(score, 1, 0) == 4 and G.rank_of(score, 0, 1) == 4

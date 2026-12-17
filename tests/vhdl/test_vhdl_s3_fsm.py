@@ -148,7 +148,8 @@ def mode_cases():
 
 
 def clock_cases():
-    cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.EARLY]
+    cases = [("ontime%d" % n, R.ontime_seq(n)) for n, *_ in R.ARRIVE]
+    cases += [("eco%d" % k, R.eco_seq(n, vel)) for k, (n, vel, *_) in enumerate(R.ECO)]     # R155
     cases.append(("timeover", GC.Seq().to_run().i(10_013, sw=0, pos=1000)))
     for t in (749, 750, 770, 771):                     # R152: the pass window's edges
         cases.append(("pass%d" % t, R._pass_after(t)[0]))    # R152: 76.0 s + 1:30.0 late
@@ -189,8 +190,10 @@ def test_s3_fsm_modes_reset_missing_and_double_steps():
 def test_s3_fsm_clock_cases():
     seq, where = concat(clock_cases())
     recs, max_cyc = check(seq, "s3_fsm_clock")
-    for n, late, arr, bonus in R.EARLY:
-        r = last(recs, where, "ontime%d" % n)
+    for n, late, arr in R.ARRIVE:                        # R155: earliness pays nothing
+        assert last(recs, where, "ontime%d" % n)[OFF + F_SCORE] == (0x012000 if late else 0x015000)
+    for k, (n, vel, fast, bonus) in enumerate(R.ECO):    # R155: the steady bonus
+        r = last(recs, where, "eco%d" % k)
         score = 10_000 + 2_000 + bonus
         assert r[OFF + F_SCORE] == int(str(score), 16)        # score_bcd, BCD digits
     for t, ok in ((749, 0), (750, 1), (770, 1), (771, 0)):          # R152, on the VHDL's records
@@ -222,8 +225,8 @@ def test_s3_fsm_r56_cases():
     assert r[OFF + F_MODE] == Mode.M_RESULT and r[OFF + F_BANNER] == Banner.BN_SHORT
     names = [f[0] for f in FIELDS]
     assert r[OFF + F_SCORE] == 0x015000 and r[OFF + names.index("rank")] == 2
-    assert last(recs, where, "stand_brake")[OFF + F_SCORE] == 0x012300
-    assert last(recs, where, "last_stand")[OFF + F_SCORE] == 0x012000
+    assert last(recs, where, "stand_brake")[OFF + F_SCORE] == 0x015000      # R155: steady, not early
+    assert last(recs, where, "last_stand")[OFF + F_SCORE] == 0x012000        # late: no steady bonus
     assert last(recs, where, "still599")[OFF + F_MODE] == Mode.M_APPROACH
     assert last(recs, where, "still600")[OFF + F_MODE] == Mode.M_SCORE
     assert last(recs, where, "still_brake49")[OFF + F_MODE] == Mode.M_APPROACH

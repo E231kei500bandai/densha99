@@ -264,23 +264,13 @@ architecture rtl of game_fsm is
     return false;
   end function;
 
-  -- R143: 100 points a whole second early, at most EARLY_CAP_S; 0 when late.
-  -- Seconds = M x 60 + S1 x 10 + S0 by shifts and adds; x 100 = x 64 + x 32 + x 4.
-  function early_bonus(late : std_logic; arr : unsigned(15 downto 0)) return unsigned is
-    variable sec : unsigned(9 downto 0);
-    variable m, s1, s0 : unsigned(9 downto 0);
+  -- R155: ECO_PTS less 10 a tenth run above 100 km/h (x 10 = x 8 + x 2); fast saturates
+  -- at ECO_MAX_TENTHS, where this is 0.
+  function eco_bonus(fast : unsigned(8 downto 0)) return unsigned is
+    variable f : unsigned(19 downto 0);
   begin
-    if late = '1' then
-      return to_unsigned(0, 20);
-    end if;
-    m := resize(arr(15 downto 12), 10);
-    s1 := resize(arr(11 downto 8), 10);
-    s0 := resize(arr(7 downto 4), 10);
-    sec := shift_left(m, 6) - shift_left(m, 2) + shift_left(s1, 3) + shift_left(s1, 1) + s0;
-    if sec > EARLY_CAP_S then
-      sec := to_unsigned(EARLY_CAP_S, 10);
-    end if;
-    return shift_left(resize(sec, 20), 6) + shift_left(resize(sec, 20), 5) + shift_left(resize(sec, 20), 2);
+    f := resize(fast, 20);
+    return to_unsigned(ECO_PTS, 20) - (shift_left(f, 3) + shift_left(f, 1));
   end function;
 
   function b(x : boolean) return std_logic is
@@ -317,6 +307,7 @@ architecture rtl of game_fsm is
   signal arr_r     : unsigned(15 downto 0) := (others => '0');
   signal arr_late_r : std_logic := '0';                                -- R143
   signal oncur_r, cwarn_r : std_logic := '0';     -- R140: i_pos on / near a curve (S_GEO)
+  signal fast_r    : unsigned(8 downto 0) := (others => '0');   -- R155: tenths run above 100 km/h
   signal passed_r, pass_ok_r : std_logic := '0';   -- R152: this leg's pass judged; on time
   signal pass_t_r  : unsigned(6 downto 0) := to_unsigned(PASS_BANNER_FRAMES, 7);  -- frames since
   signal score_r   : unsigned(SCORE_BITS - 1 downto 0) := (others => '0');
@@ -373,7 +364,7 @@ begin
     report "a tier's time does not drain inside M_SCORE" severity failure;
   assert max_leg + TIER_TENTHS(0) < 5999 and LATE_MAX_TENTHS - TIER_TENTHS(4) < 5999
     report "the clock could pass 9:59.9" severity failure;
-  assert 2 * (TIER_PTS(0) + PTS_EARLY_PER_S * EARLY_CAP_S + PTS_SMOOTH) + WHISTLE'length * PTS_HORN < 2 ** SCORE_BITS
+  assert 2 * (TIER_PTS(0) + ECO_PTS + PTS_SMOOTH + PTS_PASS) + WHISTLE'length * PTS_HORN < 2 ** SCORE_BITS
     report "a game's score does not fit 20 bits" severity failure;
   assert DOCK_MM < 2 ** CMA_BITS report "cm operand" severity failure;
   assert STAND_FRAMES < 63 and STAND_FRAMES < STAND_MAX_FRAMES and STAND_MAX_FRAMES < 1023
@@ -383,8 +374,8 @@ begin
   assert LEG_TENTHS'length = 2 and TIER_PTS'length = 5 and TIER_TENTHS'length = 5
     and RANK_PTS'length = 4 and OVERSPEED_UV'length = 3 and ATS_UV'length = 3
     report "game table shape" severity failure;
-  assert PTS_EARLY_PER_S = 100 and EARLY_CAP_S < 60 report "early_bonus is x 100 under a minute"
-    severity failure;
+  assert ECO_PTS = 10 * ECO_MAX_TENTHS and ECO_MAX_TENTHS < 512
+    report "eco_bonus reaches 0 where fast saturates, in 9 bits" severity failure;
 
   bcd_start <= '1' when seq = S_BCD else '0';
   dm_bin <= prod_m(DIV1000_S + DISTM_BITS - 1 downto DIV1000_S);
@@ -451,7 +442,7 @@ begin
         acc_r <= (others => '0'); late_r <= '0'; clk_r <= (others => '0');
         pend_r <= (others => '0'); arr_r <= (others => '0'); arr_late_r <= '0';
         oncur_r <= '0'; cwarn_r <= '0';
-        passed_r <= '0'; pass_ok_r <= '0'; pass_t_r <= to_unsigned(PASS_BANNER_FRAMES, 7);
+        passed_r <= '0'; pass_ok_r <= '0'; fast_r <= (others => '0'); pass_t_r <= to_unsigned(PASS_BANNER_FRAMES, 7);
         score_r <= (others => '0'); ats_r <= '0'; ovl_r <= '0'; clean_r <= '0';
         crash_r <= '0'; tover_r <= '0'; tier_r <= 0; horn_r <= (others => '0');
         rank_r <= (others => '0'); btnc_q <= '1'; btnu_q <= '0';
@@ -483,6 +474,9 @@ begin
               v_acc := acc_r + to_unsigned(FRAME_CYCLES, ACC_BITS);
               if v_acc >= to_unsigned(TENTH_CYCLES, ACC_BITS) then
                 acc_r <= v_acc - to_unsigned(TENTH_CYCLES, ACC_BITS);
+                if i_vel >= to_unsigned(ECO_UV, 26) and fast_r < ECO_MAX_TENTHS then
+                  fast_r <= fast_r + 1;                  -- R155: a tenth run fast
+                end if;
                 if late_r = '1' then
                   clk_r <= bcd_inc(clk_r);
                 elsif clk_r = 0 then
@@ -573,7 +567,7 @@ begin
                   v_stand := (others => '0');
                   v_acc := (others => '0'); v_late := '0'; v_clk := (others => '0');
                   v_pend := to_signed(PASS_TENTHS(0), PEND_BITS);      -- R152: to the pass
-                  v_passed := '0'; v_pass_ok := '0';
+                  v_passed := '0'; v_pass_ok := '0'; fast_r <= (others => '0');
                   v_pass_t := to_unsigned(PASS_BANNER_FRAMES, 7);
                   v_still := (others => '0'); v_arr := (others => '0'); v_arr_late := '0';
                   v_score := (others => '0');
@@ -678,8 +672,8 @@ begin
                   t := tier_of(e_r);
                   good := t = T_PERFECT or t = T_GREAT or t = T_LATE;
                   v_score := v_score + TIER_PTS(t);
-                  if good then
-                    v_score := v_score + early_bonus(v_arr_late, v_arr);   -- R143
+                  if good and v_arr_late = '0' then                     -- steady and on time
+                    v_score := v_score + eco_bonus(fast_r);                -- R155
                   end if;
                   if good and v_clean = '1' then
                     v_score := v_score + PTS_SMOOTH;
@@ -713,7 +707,7 @@ begin
                       v_clk := (others => '0');            -- an early train waits (R53)
                     end if;
                     v_pend := to_signed(PASS_TENTHS(1), PEND_BITS);    -- R152
-                    v_passed := '0'; v_pass_ok := '0';
+                    v_passed := '0'; v_pass_ok := '0'; fast_r <= (others => '0');
                     v_clean := '1';
                     v_jingle := J_DEPART; v_go := '1';
                   end if;
