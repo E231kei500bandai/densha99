@@ -247,7 +247,7 @@ the emergency brake rests with SW1 up and SW0 down, and flipping both sets it of
 
 ## Modifications
 
-- **Lab 3 (VGA):** Took Lab 3's `vga_sync` and clock and upgraded it for `800×600 @ 60 Hz` capabilities, with a consistent `40 MHz` clock to avoid sync issues. I fixed the hsync/vsync widths and added line/frame ticks (`src/vga_timing.vhd`).
+- **Lab 3 (VGA):** Took Lab 3's `vga_sync` and clock and upgraded it for `800×600 @ 60 Hz` capabilities, with a consistent `40 MHz` clock to avoid sync issues. Fixed the off-by-one hsync/vsync pulse widths from the lab file and added line/frame ticks (`src/vga_timing.vhd`).
 - **Lab 4 (7-Seg):** Expanded Lab 4's `leddec16` into an 8-digit display (`src/seven_seg_mux.vhd`) so it could show numbers for both speed and meters to go (and other features in the game).
 - **New modules:** 16-switch debouncing and notch decoding (`src/console_input.vhd`), train simulation physics (`src/train_physics.vhd`), the station/ATS/scoring FSM (`src/game_fsm.vhd`), the 3D renderer and HUD (`src/gpu_*.vhd`), and audio synth (`src/audio_pwm.vhd`).
 
@@ -255,7 +255,7 @@ the emergency brake rests with SW1 up and SW0 down, and flipping both sets it of
 
 ### Responsibilities
 
-The entire project was created by me with the help of generative AI. I came up with the idea, chose the 3D look and HUD layout, set the gameplay and scoring rules, and handled the Vivado builds and Nexys A7-100T board tests. I used generative AI to help draft the VHDL, ROM tables, and testbenches (summarized below).
+Solo project, built with generative AI. I came up with the game concept and 16-switch controller mapping, directed the 2D-to-3D renderer switch, HUD layout, and gameplay/scoring rules, and handled the Vivado builds and Nexys A7-100T board tests. Generative AI (Claude) was used to generate and iterate on the VHDL modules, ROM/LUT tables, Python reference model, testbenches, and README draft (see Credits & AI Use below and individual source file headers).
 
 ### Timeline
 
@@ -275,4 +275,4 @@ The entire project was created by me with the help of generative AI. I came up w
 ## Credits & AI Use
 
 - **Course & Board Starting Points:** Lab 3 (`vga_sync.vhd`, `vga_top.vhd`, `clk_wiz_0`), Lab 4 (`leddec16.vhd`), Lab 5 (`tone.vhd`), Lab 6 (`build.tcl`, `program.tcl`), and the Digilent Nexys A7-100T Master XDC (`constraints/densha_top.xdc`).
-- **Generative AI Use:** Generative AI (Claude) was used to draft VHDL, ROM/LUT generators, Python reference model & testbench scaffolding, and to assist with README formatting and Vivado/LUT-RAM troubleshooting.
+- **Generative AI Use:** Generative AI (Claude) was used to generate and iterate on the VHDL modules, ROM/LUT generators, Python reference model, testbenches, and README draft, as well as for Vivado/LUT-RAM troubleshooting. Individual `.vhd` and `.tcl` file headers also list their course-lab starting points (where applicable) and AI drafting provenance.
